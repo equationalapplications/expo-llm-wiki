@@ -165,14 +165,18 @@ harmonization review):
    (§5.3 of the durable spec): any hook-gated process sets it in setup's
    prelude before its first drain, so under gate `'none'` a marker UNSET
    means no hook owner has claimed the store (trim safe, per the owner
-   ruling) and a marker SET means warn, never trim. The accepted residual
-   window is explicit: a hook-gated process that has not yet run setup
-   (pre-setup pass, upgraded store) also leaves the marker UNSET, and rows
-   trimmed during that window are rows that process would later owe — the
-   owner's ruling accepts exactly this window (UNSET → cap/trim safe;
-   SET → loud diagnostic, never a silent drop); it is bounded by setup's
-   prelude running at process start and surfaced by the valve's documented
-   behavior, not hidden.
+   ruling) and a marker SET means warn, never trim. The safety premise is
+   trigger-level, not ruling-level only: rows enter the ledger through the
+   soft-delete trigger (fires on any soft delete, hookless or not) and the
+   hard-delete trigger, which enqueues ONLY while the marker is SET
+   (`schema.ts:217`); a hookless store never sends facts to any external
+   index, so rows existing under an UNSET marker are facts no index has
+   ever held and the trim deletes nothing owed. A hook-gated process's own
+   rows are created and drained while its marker is SET; a process that
+   exits without draining leaves the marker SET, so later hookless passes
+   warn instead of trimming. The one residual case — a host hand-clearing
+   the meta key under a live index — is outside the engine's model (the
+   meta key is host-owned state; §5.3 documents the store-wide contract).
    A bulk import, embedder switch, or quiet period after a consolidation
    burst must still not strand the backlog behind a no-deletes path.
 3. **Entity scoping (INTENT rule 3):** the ledger carries `entity_id`
