@@ -93,7 +93,8 @@ Stores one mutable fact in one transaction, with no text-generation (LLM) call, 
 | `storeSource(entityId, { sourceRef, sourceHash, text })` | `Promise<StoreSourceResult>` — refusals return `{ stored: false, diagnostics }`; a busy lock throws. Added in 9.2.0. [Source text store](/expo-llm-wiki/guides/source-store/) |
 | `getStoredSource(entityId, sourceRef)` | `Promise<StoredSource \| null>` — the text exactly as handed |
 | `listStoredSources(entityId, opts?)` | `Promise<StoredSourceSummary[]>` — keyset paging on `source_ref` order via `opts: { afterSourceRef?, limit? }`; default limit 200; invalid args throw |
-| `hasStoredSource(entityId, sourceRef)` | `Promise<boolean>` — point probe; hash-blind; normalize-first, blank → false || `findSourceRefsByHash(entityId, sourceHash)` | `Promise<string[]>` |
+| `hasStoredSource(entityId, sourceRef)` | `Promise<boolean>` — point probe; hash-blind; normalize-first, blank → false |
+| `findSourceRefsByHash(entityId, sourceHash)` | `Promise<string[]>` |
 | `listEntityIds({ prefix? }?)` | `Promise<string[]>` |
 
 `listSourceRefs()` returns one row per live `sourceRef`: soft-deleted rows and rows with a null

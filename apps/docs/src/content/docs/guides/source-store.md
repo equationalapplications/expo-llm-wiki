@@ -92,6 +92,8 @@ const exists = await wiki.hasStoredSource('user-123', 'handbook.md');
 // true if the ref is stored, false otherwise — no throw on a blank ref
 ```
 
+## Compare the store with ingested facts
+
 `listSourceRefs()` puts the store and the fact rows side by side. Its `stored` field has three
 states:
 

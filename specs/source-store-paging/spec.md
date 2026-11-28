@@ -443,7 +443,3 @@ No dependency is added. `package.json` is untouched.
   `packages/core/__tests__/sourceStoreRead.test.ts`, printed via
   `console.info`; single run, no averaging). These supersede the
   Evidence section's planning figures.
-- (The completing PR records here: repo-run timings for
-  the paged query and the point probe against the seeded scratch
-  database, superseding the Evidence section's planning-session plan-pin
-  figures; and any owner rulings taken during the cycle.)
