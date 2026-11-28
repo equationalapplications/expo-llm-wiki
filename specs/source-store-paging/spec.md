@@ -5,7 +5,11 @@ folded, commit `e4aa561c`. R2 (rung 2, sonnet depth-xhigh, reviewed head
 `e4aa561c`): 2 MAJOR + 4 MINOR, all adjudicated REAL (doc cites verified
 live), folded commit `b99a7e37`. R3 (rung 3, haiku depth-max, reviewed
 head `b99a7e37`): 1 MAJOR (lossy-normalization contract, probe + cursor)
-+ 4 MINOR, all adjudicated REAL, folded this revision.
++ 4 MINOR, all adjudicated REAL, folded this revision. R4 (delta rung,
+haiku depth-high over r3, reviewed head `070cb82f`): MAJOR confirmed
+FIXED; residual test-plan completions folded — named `Invalid limit`
+message + assertions for all three throws, lossy-cursor page test,
+unknown-key test, facade `assertEntityId` tests.
 **Date:** 2026-11-28.
 **Stage:** spec-only PR. `plan.md` and `LEDGER.md` open in this folder at
 implementation start, per `specs/README.md` step 2 — deferred, not omitted.
@@ -131,8 +135,8 @@ The result element type stays `StoredSourceSummary`
   negative, `NaN`, `Infinity`, `1e20`, `Number.MAX_VALUE`, a non-number —
   because none is a safe integer of at least 1. No floor, no clamp, no
   upper bound beyond safe-integer range: a value beyond int64 range would
-  surface as an opaque driver error on `LIMIT ?`, so it throws here as an
-  invalid argument instead. Rationale: a paging call with an unusable
+  surface as an opaque driver error on `LIMIT ?`, so it throws
+  `new Error('Invalid limit')` here as an invalid argument instead. Rationale: a paging call with an unusable
   limit must not silently degrade to the full listing the call exists to
   avoid, and must not die in the driver.
 - **`opts` must be `undefined` or an object.** `null` or a non-object
@@ -307,6 +311,8 @@ No dependency is added. `package.json` is untouched.
    - Opts absent: full listing identical, row for row, to a fixture built
      from `storeSource` calls — the byte-identical rule-2 pin.
    - `opts = {}`: same as absent.
+   - Unknown key: `{ cursor: 'x' }` returns the full listing, row for
+     row identical to `{}` — the ignore rule above is pinned.
    - Default-limit pin: seed more than 200 documents, call with only
      `afterSourceRef` set (no `limit`) and assert exactly 200 rows in
      order — the default exists and applies.
@@ -314,18 +320,27 @@ No dependency is added. `package.json` is untouched.
      `{ limit: undefined }` and `{ afterSourceRef: undefined }` each
      return every row, not a 200-row page — the absent rule is real,
      not a truncation in disguise.
+   - Lossy cursor: store `'ab.md'`, page with
+     `afterSourceRef: 'a/b.md'`, and assert the page starts at the row
+     after `'ab.md'` — the cursor answered for its normalized form.
 4. **Invalid arguments.** `limit` of 0, −1, `NaN`, `Infinity`, `1e20`,
-   `Number.MAX_VALUE`, and `'10'` each throw before any query; `afterSourceRef` of `''`,
+   `Number.MAX_VALUE`, and `'10'` each throw before any query, asserting
+   the message `Invalid limit`; a non-string `afterSourceRef` and
+   `'///'` assert `Invalid afterSourceRef`; `opts` of `null` and `42`
+   assert `Invalid opts`; `afterSourceRef` of `''`,
    `'///'` (normalizes away), and a non-string each throw, asserting the
    message `Invalid afterSourceRef`. This follows
    the engine's rule-6 convention (source-store §7): policy refusals
    return results, invalid arguments throw — and a paging cursor or limit
    is an argument, not a policy question.
-5. **`hasStoredSource` behavior.** Stored ref → `true`. Never-stored ref →
+5. **`hasStoredSource` behavior and the passthrough guards.** Stored ref → `true`. Never-stored ref →
    `false`. Blank or normalizes-away ref (`''`, `'///'`) → `false`, no
    throw. Lossy-but-non-empty input answers for its normalized form:
    store `'ab.md'`, probe `'a/b.md'` → `true` — and assert the probe
-   equals `getStoredSource`'s behavior on the same input. Ref stored under a different entity → `false`. A changed copy
+   equals `getStoredSource`'s behavior on the same input. Facade-level:
+   both `WikiMemory` passthroughs throw on a bad `entityId` — the
+   `assertEntityId` guard the Proposed change pins is under test, not
+   prose. Ref stored under a different entity → `false`. A changed copy
    (same ref, new hash, re-stored) → `true` — pinned by the schema: the
    UNIQUE index on `(entity_id, source_ref)` (`schema.ts:358`) makes one
    row per pair the only possible state, so a second hash per ref cannot
