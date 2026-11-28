@@ -302,7 +302,7 @@ message template (the `MESSAGE` record, same file `:80-139`).
   shipped §5.3 behavior and its physical-store rationale is pinned in the
   drain contract, not introduced by this lane.
 - **Rule 6 (honest reporting):** "Nothing is dropped silently, except
-  the unclaimed-ledger-row removals described below" The SET branch of
+  the unclaimed-ledger-row removals described below." The SET branch of
   the valve drops nothing and warns (above the 500-row alert threshold);
   the UNSET branch silently bounds unclaimed rows — the pinned exception
   (see the honesty note in the harmonization pins and the INTENT rule 6

@@ -245,18 +245,19 @@ LLM-pass diagnostics when a duplicate-hash race rolls back its write.
 before a throw is still accurate.
 
 Under an unset marker, ledger rows leave silently when their facts are
-hard-deleted: the prune's own deletes take their rows, and the hard-delete
-trigger drops rows for facts deleted outside prune. Those rows are
-unclaimed — no live drain target owes their removal — so they go without a
-diagnostic. During a hookless prune, an unset marker means no hook has claimed the
-ledger (unclaimed is not owed-nothing: a just-configured hook's pre-setup
-rows sit in this window), so the engine bounds it silently, trimming toward
-a per-entity cap in bounded chunks; a set marker means the rows are owed
-— they are retained, with a warning about backlogs above the threshold
-on host-owned prune passes. Nothing owed to a claimed store is ever
-dropped silently while the claim holds — a force drain releases the
-claim store-wide (the host's decommission decision). Amended 2026-11-28
-(owner valve ruling, issue #487) — see Amendments.
+hard-deleted: the hookless prune's own deletes take their rows, and the
+hard-delete trigger drops rows for facts deleted outside prune, whichever
+process runs it. Unclaimed is not owed-nothing: a hook configured but not
+yet set up can have a live drain target for rows in this window — the
+owner's valve ruling accepts their bounded, silent trim. During a hookless
+prune, an unset marker means no hook has claimed the ledger, so the engine
+bounds it silently, trimming toward a per-entity cap in bounded chunks; a
+set marker means the rows are owed — they are retained, with a warning
+about backlogs above the threshold on host-owned prune passes. Nothing
+owed to a claimed store is ever dropped silently while the claim holds — a
+force drain releases the claim store-wide (the host's decommission
+decision). Confirmed rows are completed obligations, not silent drops.
+Amended 2026-11-28 (owner valve ruling, issue #487) — see Amendments.
 
 *Why:* the host cannot fix what it cannot see, and a draft a person can
 review is worth more than a silent rejection.
@@ -485,10 +486,10 @@ break the erasure promise through the export door.
   bounded trim. The valve trim is ruled by the owner's valve ruling
   (msgs 1576078199958405121 / 1576081158758998158) — bounded chunks,
   `vector_removals_backlog` above the threshold on a marked store; the
-  numbers live in the owning spec. Both shipped-behavior paths are
-  explicitly ratified by the owner (Kurt VanDusen, 2026-11-28, PR #493
-  thread) as part of this amendment; confirmed rows are completed
-  obligations, not silent drops. Recorded with
+  numbers live in the owning spec. Both shipped-behavior paths — the
+  pruned-fact rows and the trigger's drops — are explicitly ratified by
+  the owner (Kurt VanDusen, 2026-11-28, PR #493 thread, msg
+  1576317435882250382). Recorded with
   `specs/vector-removal-drain/` (issue #487, PR #493). Why: rule 6
   read as an absolute while the shipped engine removes unclaimed rows
   without a diagnostic; the amendment names those removals instead of
