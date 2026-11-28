@@ -67,7 +67,7 @@ const list = await wiki.listStoredSources('user-123');
 
 ## Page through the listing
 
-Added after 9.19.0. A large namespace can be walked in pages. `afterSourceRef` is the last `sourceRef` of the
+Added in 9.20.0. A large namespace can be walked in pages. `afterSourceRef` is the last `sourceRef` of the
 previous page; the next page starts after it in `source_ref` order. `limit`
 defaults to 200. Paging starts only when a defined `afterSourceRef` or
 `limit` is present; `{}` or `{ limit: undefined }` returns the full listing.
@@ -88,7 +88,7 @@ Call with no `opts` for the full listing, exactly as before. An invalid `afterSo
 
 ## Check one ref exists
 
-Added after 9.19.0. `hasStoredSource` answers one bit without returning text. It is hash-blind: the ref under
+Added in 9.20.0. `hasStoredSource` answers one bit without returning text. It is hash-blind: the ref under
 whatever hash is stored counts as stored. Refs normalize first, and a blank ref is `false`.
 
 ```ts
