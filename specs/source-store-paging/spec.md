@@ -20,8 +20,11 @@ with API additivity on semver, `null` keys defined-and-throwing + tests,
 Test plan §4 deduped with spy proof, default-limit test names its
 cursor, perf test declared record-only.
 **Date:** 2026-11-28.
-**Stage:** spec-only PR. `plan.md` and `LEDGER.md` open in this folder at
-implementation start, per `specs/README.md` step 2 — deferred, not omitted.
+**Stage:** implementation complete on this PR (2026-11-28). `plan.md`
+and `LEDGER.md` lived in this folder during implementation and were
+deleted at the cleanup commit per `specs/README.md` step 4 — auditable
+in this PR's own history (opened `776ea934`, ticked per task, deleted
+`b6c4dbd7`).
 **Base:** `17cf61d5` (branch `spec/491-source-store-paging`).
 **Intent check:** INTENT rule 2 ("Your database stays yours") is touched
 only in its own domain: no schema change — no new table, column, or
