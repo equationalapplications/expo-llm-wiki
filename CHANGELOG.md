@@ -1,3 +1,10 @@
+## [9.20.0](https://github.com/equationalapplications/expo-llm-wiki/compare/v9.19.0...v9.20.0) (2026-11-28)
+
+### Features
+
+* **source-store:** hasStoredSource point probe + WikiMemory guards (spec §7, plan T2) ([014c17e](https://github.com/equationalapplications/expo-llm-wiki/commit/014c17ece0b6cb36465b47162e7cb258eb2fb3a3))
+* **source-store:** paged listStoredSources keyset variant (spec §7, plan T1) ([647f02e](https://github.com/equationalapplications/expo-llm-wiki/commit/647f02e93b17f3ff2b041393026c1954159731a4))
+
 ## [9.19.0](https://github.com/equationalapplications/expo-llm-wiki/compare/v9.18.1...v9.19.0) (2026-11-28)
 
 ### Features
