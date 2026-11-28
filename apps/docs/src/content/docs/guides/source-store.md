@@ -67,7 +67,9 @@ const list = await wiki.listStoredSources('user-123');
 ## Page through the listing
 
 A large namespace can be walked in pages. `afterSourceRef` is the last `sourceRef` of the
-previous page; the next page starts after it in `source_ref` order. `limit` defaults to 200.
+previous page; the next page starts after it in `source_ref` order. `limit`
+defaults to 200. Paging starts only when a defined `afterSourceRef` or
+`limit` is present; `{}` or `{ limit: undefined }` returns the full listing.
 
 ```ts
 const all = [];
