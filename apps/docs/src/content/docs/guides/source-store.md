@@ -9,13 +9,15 @@ Ingest stores *facts extracted from* a document, not the document itself. The so
 lets you keep the verbatim text too, so you can quote it back — grounding quotes, a passage window
 around a fact, or provenance for a review UI.
 
-Two releases are involved:
+Three releases are involved:
 
 - **9.1.0** added *source pointers* on librarian facts — a stored reference to the event a fact came
   from, plus its grounding-verified quote. See [OKF import & export → What round-trips](/expo-llm-wiki/guides/okf/#what-round-trips).
 - **9.2.0** added the store itself: `storeSource()`, `getStoredSource()`, `listStoredSources()`,
   stored passages in `read()`, and stored text in dumps. Everything below is 9.2.0 unless a
   section says otherwise.
+- **9.20.0** added paged `listStoredSources` (keyset on `source_ref` order, default limit 200) and
+  the `hasStoredSource` point probe. Sections below mark these "Added in 9.20.0".
 
 For the vocabulary — *Sources* as a memory layer beside facts and events — see the
 [glossary](/expo-llm-wiki/reference/glossary/).
