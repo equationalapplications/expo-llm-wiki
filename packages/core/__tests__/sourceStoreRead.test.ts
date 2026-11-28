@@ -1,11 +1,11 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WikiMemory } from '../src/WikiMemory';
 import { SourceStoreService, listStoredSourcesSql } from '../src/services/SourceStoreService';
 import { openTestDatabase } from './helpers/sqliteAdapter';
-import type { SQLiteAdapter, WikiOptions } from '../src/types';
+import type { ListStoredSourcesOptions, SQLiteAdapter, WikiOptions } from '../src/types';
 
 const PREFIX = 'llm_wiki_';
 const E = 'ent1';
@@ -259,5 +259,347 @@ describe('listSourceRefs stored three-state (spec §4)', () => {
     expect(refs).toHaveLength(1);
     expect(refs[0]).toMatchObject({ sourceRef: 'a.md', factCount: 1, stored: null });
     expect(await svc.getStoredSource(E, 'a.md')).toBeNull();
+  });
+});
+
+describe('listStoredSources paged listing (spec source-store-paging §1-§4)', () => {
+  const SHIPPED_SQL = `SELECT d.source_ref, d.source_hash, d.char_count, d.created_at,
+              (SELECT COUNT(*) FROM ${PREFIX}source_passages p
+                WHERE p.document_id = d.id AND +p.entity_id = d.entity_id) AS passage_count
+       FROM ${PREFIX}source_documents d
+       WHERE d.entity_id = ?
+       ORDER BY d.source_ref COLLATE BINARY`;
+
+  // §1: the no-args builder output equals the shipped SQL string exactly.
+  it('builder with no paging args returns the byte-identical shipped SQL string', () => {
+    expect(listStoredSourcesSql(PREFIX)).toBe(SHIPPED_SQL);
+  });
+
+  // RED pin 1 (plan r1-M1): cursor shape — predicate between WHERE and ORDER BY, LIMIT after ORDER BY.
+  it('builder with { hasCursor: true } pins the cursor predicate before ORDER BY and LIMIT after it', () => {
+    const expected = `SELECT d.source_ref, d.source_hash, d.char_count, d.created_at,
+              (SELECT COUNT(*) FROM ${PREFIX}source_passages p
+                WHERE p.document_id = d.id AND +p.entity_id = d.entity_id) AS passage_count
+       FROM ${PREFIX}source_documents d
+       WHERE d.entity_id = ?
+         AND d.source_ref > ?
+       ORDER BY d.source_ref COLLATE BINARY
+       LIMIT ?`;
+    expect(listStoredSourcesSql(PREFIX, { hasCursor: true })).toBe(expected);
+  });
+
+  // RED pin 2 (plan r2-M1, r3 hasLimit dropped): limit-only first page — no predicate, LIMIT after ORDER BY.
+  it('builder with { hasCursor: false } drops the predicate and keeps LIMIT after ORDER BY', () => {
+    const expected = `SELECT d.source_ref, d.source_hash, d.char_count, d.created_at,
+              (SELECT COUNT(*) FROM ${PREFIX}source_passages p
+                WHERE p.document_id = d.id AND +p.entity_id = d.entity_id) AS passage_count
+       FROM ${PREFIX}source_documents d
+       WHERE d.entity_id = ?
+       ORDER BY d.source_ref COLLATE BINARY
+       LIMIT ?`;
+    expect(listStoredSourcesSql(PREFIX, { hasCursor: false })).toBe(expected);
+  });
+
+  // RED pin 3: EQP pin for BOTH paged shapes (spec Test plan §2).
+  it('paged plan pins: seeks idx_source_documents_ref, no TEMP B-TREE, no entity-index count', async () => {
+    const { db } = await setup();
+    for (const [paging, bindings] of [
+      [{ hasCursor: true }, [E, 'cursor', 200]],
+      [{ hasCursor: false }, [E, 200]],
+    ] as [{ hasCursor: boolean } | undefined, unknown[]][]) {
+      const plan = await db.getAllAsync<{ detail: string }>(
+        `EXPLAIN QUERY PLAN ${listStoredSourcesSql(PREFIX, paging)}`,
+        bindings,
+      );
+      const details = plan.map((r) => r.detail);
+      const outer = details.find((d) => d.includes('idx_source_documents_ref'))!;
+      expect(outer).toBeTruthy();
+      expect(outer).toContain('(entity_id=? AND source_ref>?)');
+      expect(details.join('\n')).toContain('idx_source_passages_doc');
+      expect(details.join('\n')).not.toContain('TEMP B-TREE');
+      expect(details.some((d) => d.includes('idx_source_passages_entity'))).toBe(false);
+    }
+  });
+
+  // RED pin 4: behavioral limit-only first page (spec Test plan §2/§3).
+  it('limit-only paging returns the first two rows in COLLATE BINARY order', async () => {
+    const { svc } = await setup();
+    await svc.storeSource(E, { sourceRef: 'c.md', sourceHash: H3, text: 'x' });
+    await svc.storeSource(E, { sourceRef: 'a.md', sourceHash: H1, text: 'x' });
+    await svc.storeSource(E, { sourceRef: 'b.md', sourceHash: H2, text: 'x' });
+    const page = await svc.listStoredSources(E, { limit: 2 });
+    expect(page.map((s) => s.sourceRef)).toEqual(['a.md', 'b.md']);
+  });
+
+  // §3 paging semantics, all through the public method.
+  it('first page returns limit rows in source_ref COLLATE BINARY order', async () => {
+    const { svc } = await setup();
+    for (const ref of ['c.md', 'a.md', 'b.md', 'd.md']) {
+      await svc.storeSource(E, { sourceRef: ref, sourceHash: H1, text: 'x' });
+    }
+    const page = await svc.listStoredSources(E, { limit: 3 });
+    expect(page.map((s) => s.sourceRef)).toEqual(['a.md', 'b.md', 'c.md']);
+  });
+
+  it('exact boundary: N stored rows with limit N returns one page with all N rows', async () => {
+    const { svc } = await setup();
+    const refs = ['a.md', 'b.md', 'c.md'];
+    for (const ref of refs) await svc.storeSource(E, { sourceRef: ref, sourceHash: H1, text: 'x' });
+    const page = await svc.listStoredSources(E, { limit: refs.length });
+    expect(page.map((s) => s.sourceRef)).toEqual(refs);
+  });
+
+  it('afterSourceRef past the end returns an empty array, not an error', async () => {
+    const { svc } = await setup();
+    await svc.storeSource(E, { sourceRef: 'a.md', sourceHash: H1, text: 'x' });
+    const full = await svc.listStoredSources(E);
+    const page = await svc.listStoredSources(E, { afterSourceRef: full[full.length - 1].sourceRef, limit: 10 });
+    expect(page).toEqual([]);
+  });
+
+  it('limit = 1 walk: each page starts strictly after the previous page ends under COLLATE BINARY', async () => {
+    const { svc } = await setup();
+    const refs = ['a.md', 'ab.md', 'b.md', 'bc.md', 'c.md', 'd.md'];
+    for (const ref of refs) await svc.storeSource(E, { sourceRef: ref, sourceHash: H1, text: 'x' });
+    const walked: string[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < refs.length + 1; page++) {
+      const rows = await svc.listStoredSources(E, { afterSourceRef: cursor, limit: 1 });
+      if (rows.length === 0) break;
+      expect(rows).toHaveLength(1);
+      const ref = rows[0].sourceRef;
+      if (cursor !== undefined) expect(ref > cursor).toBe(true);
+      walked.push(ref);
+      cursor = ref;
+    }
+    expect(walked).toEqual([...refs].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)));
+  });
+
+  it('limit = 1 walk covers every ref exactly once on a quiescent store', async () => {
+    const { svc } = await setup();
+    const refs = ['a.md', 'ab.md', 'b.md', 'c.md'];
+    for (const ref of refs) await svc.storeSource(E, { sourceRef: ref, sourceHash: H1, text: 'x' });
+    const full = await svc.listStoredSources(E);
+    const walked: string[] = [];
+    let cursor: string | undefined;
+    for (;;) {
+      const rows = await svc.listStoredSources(E, { afterSourceRef: cursor, limit: 1 });
+      if (rows.length === 0) break;
+      walked.push(rows[0].sourceRef);
+      cursor = rows[0].sourceRef;
+    }
+    expect(walked).toEqual(full.map((s) => s.sourceRef));
+    expect(new Set(walked).size).toBe(walked.length);
+  });
+
+  it('no snapshot: insert below the cursor is missed, insert above the cursor appears', async () => {
+    const { svc } = await setup();
+    for (const ref of ['a.md', 'b.md', 'c.md']) {
+      await svc.storeSource(E, { sourceRef: ref, sourceHash: H1, text: 'x' });
+    }
+    const page1 = await svc.listStoredSources(E, { limit: 1 });
+    expect(page1.map((s) => s.sourceRef)).toEqual(['a.md']);
+    const cursor = page1[0].sourceRef;
+    // Below the cursor (before 'a.md' in BINARY order): normalization keeps
+    // '-' valid, and '-' < 'a', so a later walk starting at the same cursor misses it.
+    await svc.storeSource(E, { sourceRef: '-0.md', sourceHash: H2, text: 'x' });
+    // Above the cursor: appears in the walk.
+    await svc.storeSource(E, { sourceRef: 'b2.md', sourceHash: H3, text: 'x' });
+    const page2 = await svc.listStoredSources(E, { afterSourceRef: cursor, limit: 10 });
+    expect(page2.map((s) => s.sourceRef)).toEqual(['b.md', 'b2.md', 'c.md']);
+    // And a fresh walk that restarts before the missed row sees it.
+    const restart = await svc.listStoredSources(E, { limit: 10 });
+    expect(restart.map((s) => s.sourceRef)).toEqual(['-0.md', 'a.md', 'b.md', 'b2.md', 'c.md']);
+  });
+
+  it('opts absent returns a listing identical row-for-row to a fixture built from storeSource calls', async () => {
+    const { svc } = await setup();
+    const refs = ['a.md', 'ab.md', 'b.md'];
+    const storedAt: Record<string, number> = {};
+    for (const ref of refs) {
+      const r = await svc.storeSource(E, { sourceRef: ref, sourceHash: H1, text: 'x' });
+      storedAt[ref] = r.storedAt;
+    }
+    const listed = await svc.listStoredSources(E);
+    const fixture = refs.map((ref) => ({
+      sourceRef: ref,
+      sourceHash: H1,
+      charCount: 1,
+      passageCount: 0,
+      storedAt: storedAt[ref],
+    }));
+    expect(listed).toEqual(fixture);
+  });
+
+  it('opts = {} behaves exactly like absent opts', async () => {
+    const { svc } = await setup();
+    for (const ref of ['a.md', 'b.md', 'c.md']) {
+      await svc.storeSource(E, { sourceRef: ref, sourceHash: H1, text: 'x' });
+    }
+    expect(await svc.listStoredSources(E, {})).toEqual(await svc.listStoredSources(E));
+  });
+
+  it('undefined-key shapes all return the full listing over ≥201 docs', async () => {
+    const { db, svc } = await setup();
+    await db.execAsync('BEGIN');
+    try {
+      for (let i = 0; i < 201; i++) {
+        await db.runAsync(
+          `INSERT INTO ${PREFIX}source_documents
+            (id, entity_id, source_ref, source_hash, text, text_hash, char_count, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [`ud-${i}`, E, `u${String(i).padStart(4, '0')}.md`, String(i).padStart(64, '0'), 'x', String(i).padStart(64, '1'), 1, 1000 + i],
+        );
+      }
+      await db.execAsync('COMMIT');
+    } catch (err) {
+      try { await db.execAsync('ROLLBACK'); } catch { /* no active tx */ }
+      throw err;
+    }
+    const full = await svc.listStoredSources(E);
+    expect(full.length).toBeGreaterThanOrEqual(201);
+    expect(await svc.listStoredSources(E, { afterSourceRef: undefined })).toEqual(full);
+    expect(await svc.listStoredSources(E, { limit: undefined })).toEqual(full);
+    expect(await svc.listStoredSources(E, { afterSourceRef: undefined, limit: undefined })).toEqual(full);
+  });
+
+  it('default limit: 251 docs seeded, cursor \'-\', exactly 200 rows starting at d0000.md', async () => {
+    const { db, svc } = await setup();
+    await db.execAsync('BEGIN');
+    try {
+      for (let i = 0; i < 251; i++) {
+        const ref = `d${String(i).padStart(4, '0')}.md`;
+        await db.runAsync(
+          `INSERT INTO ${PREFIX}source_documents
+            (id, entity_id, source_ref, source_hash, text, text_hash, char_count, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [`dl-${i}`, E, ref, String(i).padStart(64, '0'), 'x', String(i).padStart(64, '1'), 1, 1000 + i],
+        );
+      }
+      await db.execAsync('COMMIT');
+    } catch (err) {
+      try { await db.execAsync('ROLLBACK'); } catch { /* no active tx */ }
+      throw err;
+    }
+    const page = await svc.listStoredSources(E, { afterSourceRef: '-' });
+    expect(page).toHaveLength(200);
+    expect(page[0].sourceRef).toBe('d0000.md');
+    expect(page[199].sourceRef).toBe('d0199.md');
+  });
+
+  it('lossy cursor: \'a/b.md\' answers for its normalized form \'ab.md\'', async () => {
+    const { svc } = await setup();
+    for (const ref of ['aa.md', 'ab.md', 'ac.md']) {
+      await svc.storeSource(E, { sourceRef: ref, sourceHash: H1, text: 'x' });
+    }
+    const page = await svc.listStoredSources(E, { afterSourceRef: 'a/b.md', limit: 10 });
+    expect(page.map((s) => s.sourceRef)).toEqual(['ac.md']);
+  });
+
+  it('unknown key { cursor: \'x\' } is ignored and returns the full listing', async () => {
+    const { svc } = await setup();
+    for (const ref of ['a.md', 'b.md']) {
+      await svc.storeSource(E, { sourceRef: ref, sourceHash: H1, text: 'x' });
+    }
+    const unknownKey = { cursor: 'x' } as unknown as ListStoredSourcesOptions;
+    expect(await svc.listStoredSources(E, unknownKey)).toEqual(await svc.listStoredSources(E, {}));
+  });
+
+  // §4 invalid arguments: named throws before any query (spy proof), one clause.
+  describe('invalid arguments throw before any query', () => {
+    async function spiedSetup() {
+      const ctx = await setup();
+      vi.spyOn(ctx.db, 'getAllAsync');
+      vi.spyOn(ctx.db, 'getFirstAsync');
+      vi.spyOn(ctx.db, 'runAsync');
+      return ctx;
+    }
+
+    function expectNoQueries(ctx: { db: SQLiteAdapter }): void {
+      expect(vi.mocked(ctx.db.getAllAsync)).not.toHaveBeenCalled();
+      expect(vi.mocked(ctx.db.getFirstAsync)).not.toHaveBeenCalled();
+      expect(vi.mocked(ctx.db.runAsync)).not.toHaveBeenCalled();
+    }
+
+    // Restore spies per test (try/finally — the vitest import line may only gain `vi`).
+    const badLimits: unknown[] = [0, -1, Number.NaN, Number.POSITIVE_INFINITY, 1e20, Number.MAX_VALUE, '10'];
+
+    it('invalid limit throws Invalid limit for every bad shape, before any query', async () => {
+      const { db, svc } = await spiedSetup();
+      try {
+        await svc.storeSource(E, { sourceRef: 'a.md', sourceHash: H1, text: 'x' });
+        for (const bad of badLimits) {
+          vi.mocked(db.getAllAsync).mockClear();
+          vi.mocked(db.getFirstAsync).mockClear();
+          vi.mocked(db.runAsync).mockClear();
+          const opts = { limit: bad } as unknown as ListStoredSourcesOptions;
+          await expect(svc.listStoredSources(E, opts)).rejects.toThrow('Invalid limit');
+          expectNoQueries({ db });
+        }
+      } finally {
+        vi.restoreAllMocks();
+      }
+    });
+
+    it('invalid afterSourceRef throws Invalid afterSourceRef, before any query', async () => {
+      const { db, svc } = await spiedSetup();
+      try {
+        await svc.storeSource(E, { sourceRef: 'a.md', sourceHash: H1, text: 'x' });
+        for (const bad of ['', '///', '   ', 42, null]) {
+          vi.mocked(db.getAllAsync).mockClear();
+          vi.mocked(db.getFirstAsync).mockClear();
+          vi.mocked(db.runAsync).mockClear();
+          const opts = { afterSourceRef: bad } as unknown as ListStoredSourcesOptions;
+          await expect(svc.listStoredSources(E, opts)).rejects.toThrow('Invalid afterSourceRef');
+          expectNoQueries({ db });
+        }
+      } finally {
+        vi.restoreAllMocks();
+      }
+    });
+
+    it('opts null or non-object throws Invalid opts, before any query', async () => {
+      const { db, svc } = await spiedSetup();
+      try {
+        await svc.storeSource(E, { sourceRef: 'a.md', sourceHash: H1, text: 'x' });
+        for (const bad of [null, 42]) {
+          vi.mocked(db.getAllAsync).mockClear();
+          vi.mocked(db.getFirstAsync).mockClear();
+          vi.mocked(db.runAsync).mockClear();
+          await expect(svc.listStoredSources(E, bad as unknown as ListStoredSourcesOptions)).rejects.toThrow('Invalid opts');
+          expectNoQueries({ db });
+        }
+      } finally {
+        vi.restoreAllMocks();
+      }
+    });
+
+    it('an array is not an accepted opts object — Invalid opts', async () => {
+      const { db, svc } = await spiedSetup();
+      try {
+        await svc.storeSource(E, { sourceRef: 'a.md', sourceHash: H1, text: 'x' });
+        await expect(svc.listStoredSources(E, [] as unknown as ListStoredSourcesOptions)).rejects.toThrow('Invalid opts');
+        expectNoQueries({ db });
+      } finally {
+        vi.restoreAllMocks();
+      }
+    });
+
+    it('null option keys throw — null is a defined value, not absent', async () => {
+      const { db, svc } = await spiedSetup();
+      try {
+        await svc.storeSource(E, { sourceRef: 'a.md', sourceHash: H1, text: 'x' });
+        vi.mocked(db.getAllAsync).mockClear();
+        vi.mocked(db.getFirstAsync).mockClear();
+        vi.mocked(db.runAsync).mockClear();
+        await expect(svc.listStoredSources(E, { afterSourceRef: null } as unknown as ListStoredSourcesOptions))
+          .rejects.toThrow('Invalid afterSourceRef');
+        await expect(svc.listStoredSources(E, { limit: null } as unknown as ListStoredSourcesOptions))
+          .rejects.toThrow('Invalid limit');
+        expectNoQueries({ db });
+      } finally {
+        vi.restoreAllMocks();
+      }
+    });
   });
 });
