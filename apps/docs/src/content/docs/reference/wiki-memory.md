@@ -59,7 +59,7 @@ Stores one mutable fact in one transaction, with no text-generation (LLM) call, 
 | `confidence` | `'certain' \| 'inferred' \| 'tentative'` | `'certain'` |
 | `source_type` | `'user_stated' \| 'user_confirmed'` | `'user_stated'` |
 | `okf_type` | `string \| null` | `null` |
-| `valid_from` | epoch ms, finite and >= 0 | since `created_at` |
+| `valid_from` | epoch ms, finite and >= 0 | `created_at` |
 
 - **Validation.** Throws `TypeError` before anything is written. An explicit `null` for `confidence` or `source_type` is rejected; omit the field to take the default. Nothing is clipped; length limits are the host's.
 - **`okf_type`.** Follows the `upsertGraph` rule: the manifest's canonical slug when known, `WikiStrictOntologyViolation` under strict mode otherwise, and `null` otherwise.
@@ -77,8 +77,6 @@ Stores one mutable fact in one transaction, with no text-generation (LLM) call, 
 | `history(entityId, factId)` | `Promise<WikiFact[]>` | [Temporal](/expo-llm-wiki/guides/temporal-facts/) |
 | `getMemoryBundle(entityId)` | `Promise<MemoryBundle>` | All non-deleted facts, tasks and edges, plus the 10 newest unforgotten events. Use `exportDump()` for a full copy |
 | `exportDump(entityIds?, { includeForgotten? }?)` | `Promise<MemoryDump>` | [OKF](/expo-llm-wiki/guides/okf/). Forgotten (soft-deleted) rows are excluded unless `includeForgotten: true` |
-| `erase()` | `Promise<EraseReport>` | Verified erasure of every forgotten fact in scope (unforgotten events are kept; events forgotten with `forget({ eventId })` are deleted). A step failure throws `EraseStepError` carrying the report with `verified: false`; a refusal before the pipeline starts throws a plain `WikiBusyError` with no report. See [Deleting data](/expo-llm-wiki/guides/deleting-data/) |
-| `erase({ rebuild: true })` | `Promise<EraseReport>` | As `erase()`, but rebuilds the entries FTS index in place of the corrupt-index optimize, then `optimize` still runs on both tables; the retired index table is reclaimed before the final checks |
 | `getRetentionPolicy()` | `{ retainSoftDeletedFor, retainEventsFor, pruneSupersededAfter }` | The retention windows `runPrune()` uses when the host runs it, in days (`null` = keep forever); `erase()` ignores `retainSoftDeletedFor`. Read-only, for disclosure |
 | `getEntitySummary(entityId)` | `Promise<string \| null>` | |
 
@@ -89,11 +87,11 @@ Stores one mutable fact in one transaction, with no text-generation (LLM) call, 
 | `hasChanged(entityId, sourceRef, sourceHash)` | `Promise<boolean>` |
 | `hasChanged(entityId, [{ sourceRef, sourceHash }])` | `Promise<{ sourceRef, changed, duplicateOf? }[]>` |
 | `pendingSources(entityId, [{ sourceRef, sourceHash }])` | `Promise<{ sourceRef, status: 'new' \| 'changed' \| 'partial' \| 'current' }[]>` |
-| `listSourceRefs(entityId)` | `Promise<{ sourceRef, sourceHash: string \| null, factCount, lastIngestedAt, stored?: { charCount, staleHash? } \| null }[]>` |
+| `listSourceRefs(entityId)` | `Promise<{ sourceRef, sourceHash: string \| null, factCount, lastIngestedAt, stored: { charCount, staleHash? } \| null }[]>` |
 | `storeSource(entityId, { sourceRef, sourceHash, text })` | `Promise<StoreSourceResult>` — refusals return `{ stored: false, diagnostics }`; a busy lock throws. Added in 9.2.0. [Source text store](/expo-llm-wiki/guides/source-store/) |
 | `getStoredSource(entityId, sourceRef)` | `Promise<StoredSource \| null>` — the text exactly as handed |
-| `listStoredSources(entityId, opts?)` | `Promise<StoredSourceSummary[]>` — keyset paging on `source_ref` order via `opts: { afterSourceRef?, limit? }`; a defined `afterSourceRef` or `limit` starts paging (default limit 200); omitted `opts`, `{}`, or `{ limit: undefined }` returns the full listing; invalid args throw |
-| `hasStoredSource(entityId, sourceRef)` | `Promise<boolean>` — point probe; hash-blind; normalize-first, blank → false |
+| `listStoredSources(entityId, opts?)` | `Promise<StoredSourceSummary[]>` — keyset paging on `source_ref` order via `opts: { afterSourceRef?, limit? }`; a defined `afterSourceRef` or `limit` starts paging (default limit 200); omitted `opts`, `{}`, or `{ limit: undefined }` returns the full listing; invalid args (including null option keys) throw. Paging added in 9.20.0. |
+| `hasStoredSource(entityId, sourceRef)` | `Promise<boolean>` — point probe; hash-blind; normalize-first, blank string → false; a non-string ref (`null`, a number) also → false, no throw either way. Added in 9.20.0. |
 | `findSourceRefsByHash(entityId, sourceHash)` | `Promise<string[]>` |
 | `listEntityIds({ prefix? }?)` | `Promise<string[]>` |
 
@@ -112,13 +110,13 @@ with a matching hash (`{ charCount }`), text stored under a stale hash
 |---|---|---|
 | `runLibrarian(entityId, { promptOverride? }?)` | `Promise<void>` | [Maintenance](/expo-llm-wiki/guides/maintenance/) |
 | `runHeal(entityId, { promptOverride?, batchSize? }?)` | `Promise<HealResult>` | |
-| `runReembed(entityId?, { skipExisting?, force? }?)` | `{ embedded, skipped, failed, deferred, permanentlyFailed }` | |
-| `runPrune(entityId, { retainSoftDeletedFor?, retainEventsFor?, vacuum? }?)` | `{ entries, tasks, events }` | With `vacuum: true`, an incomplete post-VACUUM checkpoint throws `CheckpointIncompleteError` after the deletes land; persistent reader connections make this routine |
-| `runOntologyBackfill(entityId, { batchSize?, promptOverride?, classifier?, tokenBudget? }?)` | `{ scanned, typed, failedValidation, abstained, edgesAdded, remaining, deferred, skipped, budgetStop? }` | [Ontologies](/expo-llm-wiki/guides/ontologies/#backfill-untyped-facts) |
-| `getPendingMaintenance(entityIds?)` | `PendingMaintenance[]` (adds `pendingExternalDeletions?`; removal-only entities are listed only while a row is outside backoff) | [Deferred](/expo-llm-wiki/guides/maintenance/#deferred-maintenance) |
-| `runPendingMaintenance({ entityIds?, tokenBudget?, deadlineMs?, jobs? }?)` | `{ perEntity, tokensUsed, estimated, remaining, stoppedReason, externalDeletions }` | `jobs` accepts `'librarian'`, `'heal'`, `'reembed'`, `'externalDeletions'`, `'ontologyBackfill'` (default all). `externalDeletions` is `{ confirmed, pending }`. It runs first and doesn't use `tokenBudget`. It awaits the `setup()` removal drain first, when one was started. Typing runs as the `ontologyBackfill` job with `write()` never triggering it. |
-| `runExternalDeletions(entityId?, { deadlineMs? }?)` | `{ confirmed, pending, failedIds, timedOut, transient? }` | Delivers owed vector-index removals now. [Deleting data](/expo-llm-wiki/guides/deleting-data/#run-and-watch-the-removals) |
-| `getPendingExternalDeletions(entityId?)` | `{ count, oldestEnqueuedAt, maxAttempts }` | Owed removals, without calling your hook |
+| `runReembed(entityId?, { skipExisting?, force? }?)` | `Promise<{ embedded, skipped, failed, deferred, permanentlyFailed }>` | |
+| `runPrune(entityId, { retainSoftDeletedFor?, retainEventsFor?, vacuum? }?)` | `Promise<{ entries, tasks, events }>` | With `vacuum: true`, an incomplete post-VACUUM checkpoint throws `CheckpointIncompleteError` after the deletes land; persistent reader connections make this routine |
+| `runOntologyBackfill(entityId, { batchSize?, promptOverride?, classifier?, tokenBudget? }?)` | `Promise<{ scanned, typed, failedValidation, abstained, edgesAdded, remaining, deferred, skipped, budgetStop? }>` | [Ontologies](/expo-llm-wiki/guides/ontologies/#backfill-untyped-facts) |
+| `getPendingMaintenance(entityIds?)` | `Promise<PendingMaintenance[]>` (adds `pendingExternalDeletions?`; removal-only entities are listed only while a row is outside backoff) | [Deferred](/expo-llm-wiki/guides/maintenance/#deferred-maintenance) |
+| `runPendingMaintenance({ entityIds?, tokenBudget?, deadlineMs?, jobs? }?)` | `Promise<{ perEntity, tokensUsed, estimated, remaining, stoppedReason, externalDeletions }>` | `jobs` accepts `'librarian'`, `'heal'`, `'reembed'`, `'externalDeletions'`, `'ontologyBackfill'` (default all). `externalDeletions` is `{ confirmed, pending }`. It runs first and doesn't use `tokenBudget`. It awaits the `setup()` removal drain first, when one was started. Typing runs as the `ontologyBackfill` job with `write()` never triggering it. |
+| `runExternalDeletions(entityId?, { deadlineMs? }?)` | `Promise<{ confirmed, pending, failedIds, timedOut, transient? }>` | Delivers owed vector-index removals now. [Deleting data](/expo-llm-wiki/guides/deleting-data/#run-and-watch-the-removals) |
+| `getPendingExternalDeletions(entityId?)` | `Promise<{ count, oldestEnqueuedAt, maxAttempts }>` | Owed removals, without calling your hook |
 | `getEntityStatus(entityId)` | `{ ingesting, librarian, heal }` | |
 | `subscribeEntityStatus(entityId, cb)` | `() => void` (unsubscribe) | |
 
@@ -128,6 +126,8 @@ with a matching hash (`{ charCount }`), text stored under a stale hash
 |---|---|
 | `forget(entityId, { entryId? \| taskId? \| sourceRef? \| sourceHash? \| clearAll?, includeEvents?, eventId? }, { dryRun? }?)` | `Promise<{ deleted: { entries, tasks, events? }, metadataReset? }>`. With `eventId`, `deleted.events` is `0 \| 1`: whether the event row was marked forgotten. A `sourceRef`/`sourceHash` forget also hard-deletes the matching stored text and passages in the same transaction; `clearAll` deletes the entity's whole store. |
 | `forget(entityId, { entryId, includeChain: true }, { dryRun? }?)` | `Promise<ForgetResult>` with `chainEntryIds`. Also forgets the entry's supersession chain: it follows supersession links in the directions reachable from the selected entry (for A→C←B, forgetting A reaches C but not B), up to 100 links per direction. `chainEntryIds` lists the chain entries reached; `truncated: true` means links deeper than the 100-link per-direction cap were left unforgotten. The dry run counts only live entries in `deleted.entries` |
+| `erase()` | `Promise<EraseReport>` — verified erasure of every forgotten fact in scope (unforgotten events are kept; events forgotten with `forget({ eventId })` are deleted). A step failure throws `EraseStepError` carrying the report with `verified: false`; a refusal before the pipeline starts throws a plain `WikiBusyError` with no report. See [Deleting data](/expo-llm-wiki/guides/deleting-data/) |
+| `erase({ rebuild: true })` | `Promise<EraseReport>` — as `erase()`, but rebuilds the entries FTS index in place of the corrupt-index optimize, then `optimize` still runs on both tables; the retired index table is reclaimed before the final checks |
 
 ## Ontology
 
@@ -141,12 +141,12 @@ with a matching hash (`{ charCount }`), text stored under a stale hash
 
 | Method | Notes |
 |---|---|
-| `listDrafts(entityId, { limit?, cursor? }?)` | Returns `{ facts, nextCursor }` |
+| `listDrafts(entityId, { limit?, cursor? }?)` | Returns `Promise<{ facts, nextCursor }>` |
 | `promoteDraft(entryId, entityId, { by })` | Makes the fact `stable`. `by: 'human:*'` gives the human-reviewed trust tier. |
 | `setLifecycleStatus(entryId, entityId, 'draft' \| 'stable' \| 'deprecated')` | |
 | `writeOkfTrust`, `writeOkfSources`, `setStaleAfter`, `setGeneratedBy` | OKF v0.2 trust and provenance fields. Each has a `…Task` variant. |
-| `lint(entityId)` | `{ danglingEdges, manifestViolations, untypedFacts, drafts, unverifiedInferred, sample }` |
-| `getInstructions(entityId)` | `{ ingest, librarian, heal, ontologyBackfill }` effective system prompts |
+| `lint(entityId)` | `Promise<{ danglingEdges, manifestViolations, untypedFacts, drafts, unverifiedInferred, sample }>` |
+| `getInstructions(entityId)` | `Promise<{ ingest, librarian, heal, ontologyBackfill }>` effective system prompts |
 
 ## Outbox
 
