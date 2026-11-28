@@ -239,7 +239,9 @@ committed before the throw have delivered theirs, and so may the entity
 that threw, if it threw after its own commit. Ingest delivers its
 LLM-pass diagnostics when a duplicate-hash race rolls back its write.
 `llm_usage` goes out as each model call returns. A diagnostic delivered
-before a throw is still accurate.
+before a throw is still accurate. The external-removal ledger is bounded at
+prune time, and a backlog on a store with an external index is surfaced as a
+diagnostic, never silently dropped.
 
 *Why:* the host cannot fix what it cannot see, and a draft a person can
 review is worth more than a silent rejection.

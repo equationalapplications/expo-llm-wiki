@@ -264,6 +264,23 @@ embeds every fact of that entity again (one embedding call each) and sends each 
   ignores backoff and returns `{ confirmed, pending, failedIds, timedOut }`, plus `transient: true`
   when it couldn't read or write the ledger (for example, you held a transaction open). Those rows
   stay pending.
+
+### Draining is your job
+
+The engine never drains on its own schedule. A store with no hook never drains at all, and owed
+rows wait in the ledger. Call `runExternalDeletions()` or `runPendingMaintenance()` on a cadence
+you choose.
+
+- `getPendingExternalDeletions()` shows what is owed. Use it to inspect the ledger.
+- Rows stay until your hook confirms them, across any number of passes.
+- `forceDeleteIgnoreRankerHook` is the exit: it discards owed rows without a call, for an index
+  you've decommissioned.
+- `runPrune()` bounds the ledger. With the "external index in use" record set, a backlog above 500
+  rows emits `vector_removals_backlog` (a warning) and nothing is dropped. Without a hook and
+  without the record, prune trims the ledger to the 10,000 newest owed rows, in chunks of 5,000.
+  If trimming fails, `vector_removals_trim_failed` is emitted and the next prune retries.
+- `runPendingMaintenance()` includes the `'externalDeletions'` job, so consolidated maintenance
+  drains for you. If you prune, for example while sharpening, keep draining too.
 - `getPendingExternalDeletions(entityId?)` returns `{ count, oldestEnqueuedAt, maxAttempts }`
   without calling your hook.
 

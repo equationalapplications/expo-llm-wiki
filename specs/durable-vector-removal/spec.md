@@ -247,6 +247,18 @@ The ledger has three cases, decided per process:
 
 `notifyEmbeddingPersistedOrThrow` returns early as success when there is no hook or force is set (`EmbeddingService.ts:275-276`). So the drain checks the gate itself, before calling. It never relies on that early return.
 
+#### 5.3.1 The drain contract
+
+What the shipped engine promises about the ledger, in one place. The §5.3 gate table is unchanged.
+
+- **Marker set and clear.** `setup()`'s prelude sets `external_index_in_use = 1` for a hook-gated store. A force-mode exit clears it when nothing is owed.
+- **The host owns the cadence.** The engine never drains on its own schedule. The host calls `runExternalDeletions()` or `runPendingMaintenance()`, or acts on `emitPending`.
+- **Retention until confirmation.** Ledger rows survive, across passes, until the hook confirms them.
+- **Force-discard exit.** `forceDeleteIgnoreRankerHook` discards owed rows without a call (`external_deletion_discarded`).
+- **Prune-time safety valve.** On a hookless store, the prune pass trims the ledger to the 10,000 newest owed rows, in 5,000-row chunks. On a store with the marker set, a backlog above 500 rows emits `vector_removals_backlog` (warn) instead of trimming. A failed trim emits `vector_removals_trim_failed` and retries on the next prune pass. The valve is a loud diagnostic, never a silent drop.
+- **Why the marker is store-wide.** The marker describes the physical store, which any process may share, so it is not per entity. The ledger is per entity: each row carries `entity_id`.
+- **Consolidation-to-drain coupling.** `runPendingMaintenance()` bundles the `externalDeletions` job (`MaintenanceScheduler.ts:120-121`), so a host that runs consolidated maintenance gets drain passes for free. A host that prunes must keep draining, or accept the valve's bound and warning.
+
 ### 5.4 Drain
 
 One routine, `drainVectorRemovals(scope, opts)`, in a new `VectorRemovalService`. `scope` is either `{ entityId, ids? }` or `{ all: true }`.
