@@ -485,7 +485,10 @@ break the erasure promise through the export door.
   bounded trim. The valve trim is ruled by the owner's valve ruling
   (msgs 1576078199958405121 / 1576081158758998158) — bounded chunks,
   `vector_removals_backlog` above the threshold on a marked store; the
-  numbers live in the owning spec. Recorded with
+  numbers live in the owning spec. Both shipped-behavior paths are
+  explicitly ratified by the owner (Kurt VanDusen, 2026-11-28, PR #493
+  thread) as part of this amendment; confirmed rows are completed
+  obligations, not silent drops. Recorded with
   `specs/vector-removal-drain/` (issue #487, PR #493). Why: rule 6
   read as an absolute while the shipped engine removes unclaimed rows
   without a diagnostic; the amendment names those removals instead of
