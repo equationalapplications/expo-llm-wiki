@@ -268,7 +268,47 @@ export class VectorRemovalRepository extends BaseRepository {
     return { count: row?.c ?? 0, oldestEnqueuedAt: row?.o ?? null, maxAttempts: row?.m ?? 0 };
   }
 
-  async entitiesWithPending(): Promise<string[]> {
+  /**
+   * Trim an entity's pending rows down toward `cap`, deleting at most `chunk`
+   * of the oldest per call. Uses the lower of the two cutoffs (cap overflow,
+   * chunk bound); a no-op when at or under cap or when the external-index
+   * marker is set. Without `tx` it opens its own single short transaction.
+   * Returns the number of rows deleted.
+   */
+  async trimPendingOverflow(
+    entityId: string,
+    cap: number,
+    chunk: number,
+    tx?: SQLiteAdapter,
+  ): Promise<number> {
+    if (chunk > cap) throw new Error(`trimPendingOverflow: chunk (${chunk}) must be <= cap (${cap})`);
+    const run = async (ex: SQLiteAdapter): Promise<number> => {
+      const t = `${this.prefix}vector_removals`;
+      const capRow = await ex.getFirstAsync<{ seq: number }>(
+        `SELECT seq FROM ${t} WHERE entity_id = ? AND confirmed_at IS NULL
+          ORDER BY seq DESC LIMIT 1 OFFSET ?`,
+        [entityId, cap],
+      );
+      if (!capRow) return 0;
+      const chunkRow = await ex.getFirstAsync<{ seq: number }>(
+        `SELECT seq FROM ${t} WHERE entity_id = ? AND confirmed_at IS NULL
+          ORDER BY seq ASC LIMIT 1 OFFSET ?`,
+        [entityId, chunk - 1],
+      );
+      const cuts = [capRow.seq, chunkRow?.seq].filter((x): x is number => x != null);
+      const cutoff = Math.min(...cuts);
+      const r = await ex.runAsync(
+        `DELETE FROM ${t}
+          WHERE entity_id = ? AND confirmed_at IS NULL AND seq <= ?
+            AND NOT EXISTS (SELECT 1 FROM ${this.prefix}meta WHERE key = 'external_index_in_use' AND value = '1')`,
+        [entityId, cutoff],
+      );
+      return r.changes;
+    };
+    return tx ? run(tx) : this.db.withTransactionAsync(run);
+  }
+
+  async entitiesWithPending():Promise<string[]> {
     const rows = await this.db.getAllAsync<{ entity_id: string }>(
       `SELECT DISTINCT entity_id FROM ${this.prefix}vector_removals
         WHERE confirmed_at IS NULL ORDER BY entity_id`,
