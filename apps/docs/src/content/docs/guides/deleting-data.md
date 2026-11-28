@@ -303,7 +303,10 @@ longer.
 
 ### Draining is your job
 
-The engine never drains a backlog on its own schedule: removals happen only through the paths below — `forget()` and `runPrune()` for the ids they touch, the opt-in `setup()` drain (`drainExternalDeletionsOnSetup`), and the explicit calls in this section. A store with no hook never makes an external removal
+The engine never drains a backlog on its own schedule: removals happen when the engine deletes or
+drains — every operation that deletes facts delivers the ids it touches (`forget()`, `runPrune()`,
+ingest, heal, import, `upsertGraph()`), and the explicit drain calls in this section. A store with
+no hook never makes an external removal
 call: unclaimed rows are bounded by the prune valve, and claimed rows wait in the ledger, surfaced
 by `vector_removals_backlog`. Call
 `runExternalDeletions()` or `runPendingMaintenance()` on a cadence you choose.

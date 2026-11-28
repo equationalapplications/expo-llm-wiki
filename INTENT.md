@@ -225,8 +225,9 @@ not edit it.
 
 ### 6. Honest reporting
 
-Nothing is dropped silently, except the unset-marker prune trim described
-below. Every rejected chunk, rejected fact, dropped
+Nothing is dropped silently, except the unclaimed-row removals of a
+hookless prune described below — rows removed with their pruned facts, and
+the valve's bounded trim. Every rejected chunk, rejected fact, dropped
 edge and failed background job produces a typed, content-free diagnostic.
 A fact that fails a check is stored as a draft, not thrown away. Health
 checks (`lint`) report and never repair. Partial ingest failures return a
@@ -474,16 +475,17 @@ break the erasure promise through the export door.
 - 2026-11-28 — Rule 6's lead sentence gains one exception: during a
   hookless prune, an unset `external_index_in_use` marker means no hook has
   claimed the ledger, and the prune-time valve bounds unclaimed rows
-  silently in bounded chunks (5,000 per pass toward a 10,000 per-entity
-  cap); a set marker retains the rows, warning above the 500 threshold on
+  silently in bounded chunks; the numbers live in the owning spec. A set
+  marker retains the rows, warning about backlogs above the threshold on
   host-owned passes. Nothing owed to a claimed store is ever dropped
   silently while the claim holds — a force drain releases the claim
   store-wide. Recorded with `specs/vector-removal-drain/` (issue #487,
   PR #493). Owner valve ruling, 2026-11-28 (msgs 1576078199958405121 /
   1576081158758998158). Why: rule 6 read as an absolute, but the owner's
-  valve ruling makes unclaimed rows trim-safe; the amendment names the one
-  bounded silent path instead of leaving rule 6 in silent conflict with
-  shipped behavior.
+  valve ruling makes unclaimed rows trim-safe; the amendment names the
+  bounded silent removals of a hookless prune (rows removed with pruned
+  facts, and the valve's trim) instead of leaving rule 6 in silent conflict
+  with shipped behavior.
 - 2026-11-24 — The glossary's Event and Forgotten entries change. An event
   the host forgot with `forget({ eventId })` is marked, not hard-deleted: it
   leaves reads and non-backup exports, no librarian pass consumes it, prune

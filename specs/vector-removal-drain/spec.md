@@ -182,7 +182,11 @@ harmonization review):
    hard-delete enqueue fires only while the marker is SET
    (`schema.ts:217`), a hook-gated process that exits without draining
    leaves the marker SET (so later hookless passes warn, not trim), and
-   the marker is cleared by the force paths: setup's force exit clears it when nothing is owed, while an entity-scoped force drain discards that entity's rows and deletes the store-wide marker even when other entities still hold rows (those rows become unclaimed and subject to the valve's bound). One more case, stated
+   the marker is cleared by the force paths: setup's force exit clears
+   it when nothing is owed, while an entity-scoped force drain discards
+   that entity's rows and deletes the store-wide marker even when other
+   entities still hold rows (those rows become unclaimed and subject to
+   the valve's bound). One more case, stated
    honestly: after a force exit decommissions an index, later soft deletes
    enqueue rows under UNSET whose facts the decommissioned index may still
    hold; for that index alone, the trim deletes nothing currently owed (a
@@ -386,10 +390,10 @@ Vitest, `openTestDatabase()` + `LEGACY_AUTO` helpers, raw-SQL asserts on
 10. **Backoff/force untouched:** force-mode prune still discards with
    `external_deletion_discarded`; hook-gated prune still throws
    `PrunePartialFailureError` (MaintenanceService.ts:576-580 path).
-- **Erase-owned passes:** reached through the maintenance service's shared
+11. **Erase-owned passes:** reached through the maintenance service's shared
   prune body with `owner: 'erase'` (erase wipes its own evidence, so the
   private body is the only seam, and the options differ from erase's real
-  call — documented in the test): marker SET + 600 rows → zero
+  call — documented in the test): marker SET + 12,000 rows → zero
   `vector_removals_*` diagnostics, rows kept; marker UNSET + 12,000 rows →
   trimmed to the 10,000 cap, zero diagnostics.
 
