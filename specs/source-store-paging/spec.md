@@ -1,6 +1,8 @@
 # Source store: paged listing and point existence probe (issue #491)
 
-**Status:** Draft — r4 folded + T3 nits folded (r5). R1 (rung 1, haiku depth-high): 2 MAJOR + 6 MINOR
+**Status:** APPROVED (2026-11-28, owner ruling in thread, msg
+1576339514610426137 — verbatim ruling recorded as a PR comment and in
+Errata). Review history: R1 (rung 1, haiku depth-high): 2 MAJOR + 6 MINOR
 folded, commit `e4aa561c`. R2 (rung 2, sonnet depth-xhigh, reviewed head
 `e4aa561c`): 2 MAJOR + 4 MINOR, all adjudicated REAL (doc cites verified
 live), folded commit `b99a7e37`. R3 (rung 3, haiku depth-max, reviewed
@@ -140,10 +142,15 @@ The result element type stays `StoredSourceSummary`
   `storeSource`'s throw-on-invalid-ref convention, not
   `getStoredSource`'s null convention — a silently empty page would read
   as "past the end" and stop a host's walk one page early.
+  → Ruled by owner, 2026-11-28: invalid `afterSourceRef`, `limit`, or
+  `opts` throw loudly rather than silently falling back.
 - **`limit` validation.** `limit` must satisfy `Number.isSafeInteger`
   and be at least 1; `null` is a defined value and fails this check —
   options built from JSON carry `null` for "unset", and the answer is a
-  loud `Invalid limit`, not a silent mode switch. This one check subsumes every bad shape — 0,
+  loud `Invalid limit`, not a silent mode switch.
+  → Ruled by owner, 2026-11-28: `null` option keys throw
+  (`Invalid limit` / `Invalid afterSourceRef`); only omitted or
+  `undefined` counts as absent. This one check subsumes every bad shape — 0,
   negative, `NaN`, `Infinity`, `1e20`, `Number.MAX_VALUE`, a non-number —
   because none is a safe integer of at least 1. No floor, no clamp, no
   upper bound beyond safe-integer range: a value beyond int64 range would
@@ -387,6 +394,8 @@ No dependency is added. `package.json` is untouched.
   provisional, owner-gated choice with no performance claim behind it —
   the completing PR's Errata timings are the data that can revisit it,
   and it is one line to change.
+  → Ruled by owner, 2026-11-28: default `limit = 200` as-is; measured
+  timings recorded in Errata by the completing PR.
 - **`limit: 0` or invalid `limit` falls back to the default.** Rejected:
   `limitOr`-style silent fallback (`SourceStoreService.ts:14-16`) fits
   config defaults, not call arguments. A caller that passes `limit: 0`
@@ -409,7 +418,13 @@ No dependency is added. `package.json` is untouched.
 
 ## Errata
 
-- (Empty at Draft. The completing PR records here: repo-run timings for
+- **Owner approval, 2026-11-28** (msg 1576339514610426137): spec approved
+  at head `5035b34e` with all three owner-gated items as-is:
+  (1) default `limit = 200`, provisional, Errata timings to revisit;
+  (2) invalid `afterSourceRef` / `limit` / `opts` throw loudly, never
+  silent fallback; (3) `null` option keys throw — only omitted or
+  `undefined` counts as absent.
+- (The completing PR records here: repo-run timings for
   the paged query and the point probe against the seeded scratch
   database, superseding the Evidence section's planning-session plan-pin
   figures; and any owner rulings taken during the cycle.)
