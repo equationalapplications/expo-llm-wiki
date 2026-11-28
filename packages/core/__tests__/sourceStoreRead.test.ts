@@ -617,3 +617,59 @@ describe('listStoredSources paged listing (spec source-store-paging §1-§4)', (
     });
   });
 });
+
+describe('hasStoredSource point probe + passthrough guards (spec source-store-paging §5)', () => {
+  it('returns true for a stored ref, false for a never-stored ref (including on an empty store)', async () => {
+    const { svc } = await setup();
+    expect(await svc.hasStoredSource(E, 'never.md')).toBe(false);
+    await svc.storeSource(E, { sourceRef: 'a.md', sourceHash: H1, text: 'x' });
+    expect(await svc.hasStoredSource(E, 'a.md')).toBe(true);
+    expect(await svc.hasStoredSource(E, 'missing.md')).toBe(false);
+  });
+
+  it('returns false without throwing for refs that normalize away', async () => {
+    const { svc } = await setup();
+    await svc.storeSource(E, { sourceRef: 'a.md', sourceHash: H1, text: 'x' });
+    for (const bad of ['', '///', '   ']) {
+      expect(await svc.hasStoredSource(E, bad)).toBe(false);
+    }
+  });
+
+  it('returns false for a non-string ref (cast at the call site)', async () => {
+    const { svc } = await setup();
+    await svc.storeSource(E, { sourceRef: 'a.md', sourceHash: H1, text: 'x' });
+    expect(await svc.hasStoredSource(E, 42 as unknown as string)).toBe(false);
+  });
+
+  it('answers for the normalized form and matches getStoredSource on the same input', async () => {
+    const { svc } = await setup();
+    await svc.storeSource(E, { sourceRef: 'ab.md', sourceHash: H1, text: 'x' });
+    const probe = await svc.hasStoredSource(E, 'a/b.md');
+    const got = await svc.getStoredSource(E, 'a/b.md');
+    expect(probe).toBe(true);
+    expect(got).not.toBeNull();
+    expect(probe).toBe(got !== null);
+    expect(await svc.hasStoredSource(E, 'missing/other.md')).toBe(await svc.getStoredSource(E, 'missing/other.md') !== null);
+  });
+
+  it('is entity-isolated: a ref under a different entity is false; other entities holding rows do not throw', async () => {
+    const { svc } = await setup();
+    await svc.storeSource('A', { sourceRef: 'a.md', sourceHash: H1, text: 'x' });
+    expect(await svc.hasStoredSource('B', 'a.md')).toBe(false);
+    expect(await svc.hasStoredSource('B', 'zzz.md')).toBe(false);
+  });
+
+  it('is hash-blind: a changed copy re-stored under the same ref is still true', async () => {
+    const { svc } = await setup();
+    await svc.storeSource(E, { sourceRef: 'a.md', sourceHash: H1, text: 'v1' });
+    expect(await svc.hasStoredSource(E, 'a.md')).toBe(true);
+    await svc.storeSource(E, { sourceRef: 'a.md', sourceHash: H2, text: 'v2 changed' });
+    expect(await svc.hasStoredSource(E, 'a.md')).toBe(true);
+  });
+
+  it('facade: bad entityId throws via assertEntityId on BOTH passthroughs before any service call', async () => {
+    const { wiki } = await setup();
+    expect(wiki.hasStoredSource('', 'a.md')).rejects.toThrow('Invalid entityId');
+    expect(wiki.listStoredSources('', { limit: 5 })).rejects.toThrow('Invalid entityId');
+  });
+});
