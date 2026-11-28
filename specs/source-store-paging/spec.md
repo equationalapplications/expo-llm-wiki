@@ -130,7 +130,9 @@ The result element type stays `StoredSourceSummary`
 (`packages/core/src/types.ts:1301-1308`) unchanged.
 
 - **Predicate form.** Keyset paging: `AND d.source_ref > ?` appended to the
-  existing `WHERE d.entity_id = ?`, with `LIMIT ?`. The compared value is
+  existing `WHERE d.entity_id = ?`, with `LIMIT ?`. The predicate is
+  present only when `afterSourceRef` is present; a first-page call (no
+  cursor) omits it and keeps `LIMIT ?`. The compared value is
   the previous page's last `sourceRef`. `source_ref` values are already
   normalized, so the SQL text order (`COLLATE BINARY`) is the only order
   in the table, and `>` reproduces the listing's order exactly. The
