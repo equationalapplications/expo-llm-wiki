@@ -149,6 +149,7 @@ describe('listStoredSources file-backed perf guard (5,000 docs x 3 passages)', (
   const dbPath = join(tmpdir(), `llm-wiki-source-store-perf-${process.pid}.db`);
   let db: SQLiteAdapter;
   let svc: SourceStoreService;
+  let wikiPublic: WikiMemory;
 
   beforeAll(async () => {
     for (const suffix of ['', '-wal', '-shm', '-journal']) {
@@ -157,6 +158,7 @@ describe('listStoredSources file-backed perf guard (5,000 docs x 3 passages)', (
     db = openTestDatabase(dbPath);
     const options = { llmProvider: { generateText: async () => '{}' } } as unknown as WikiOptions;
     const wiki = new WikiMemory(db, options);
+    wikiPublic = wiki;
     await wiki.setup();
     svc = new SourceStoreService(db, PREFIX, options, (wiki as unknown as { jobManager: never }).jobManager);
     await db.execAsync('BEGIN');
@@ -206,6 +208,20 @@ describe('listStoredSources file-backed perf guard (5,000 docs x 3 passages)', (
     expect(list).toHaveLength(DOCS);
     expect(list.every((s) => s.passageCount === 3)).toBe(true);
     expect(elapsed, `listStoredSources took ${elapsed.toFixed(0)} ms`).toBeLessThan(500);
+  }, 120_000);
+
+  // Record-only measured probe (spec Test plan §6, plan T4): prints the
+  // timings for the spec Errata; asserts nothing about speed.
+  it('records paged-listing and point-probe timings on the perf fixture', async () => {
+    const t0 = performance.now();
+    const page = await wikiPublic.listStoredSources(E, { afterSourceRef: '-', limit: 200 });
+    const pagedMs = performance.now() - t0;
+    const t1 = performance.now();
+    const hit = await wikiPublic.hasStoredSource(E, 'doc-02500.md');
+    const probeMs = performance.now() - t1;
+    expect(page).toHaveLength(200);
+    expect(hit).toBe(true);
+    console.info(`[source-store-paging] paged 200: ${pagedMs.toFixed(2)} ms; probe: ${probeMs.toFixed(2)} ms`);
   }, 120_000);
 });
 

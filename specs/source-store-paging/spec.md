@@ -424,6 +424,14 @@ No dependency is added. `package.json` is untouched.
   (2) invalid `afterSourceRef` / `limit` / `opts` throw loudly, never
   silent fallback; (3) `null` option keys throw — only omitted or
   `undefined` counts as absent.
+- **Measured repo-run timings, 2026-11-28** (ThinkPad T420, local pnpm,
+  #489-lane file-backed perf fixture — 5,000 docs × 3 passages): one
+  page of 200 via `listStoredSources(entityId, { afterSourceRef: '-',
+  limit: 200 })` took **1.20 ms**; the `hasStoredSource` point probe on
+  `'doc-02500.md'` took **0.33 ms** (record-only test in
+  `packages/core/__tests__/sourceStoreRead.test.ts`, printed via
+  `console.info`; single run, no averaging). These supersede the
+  Evidence section's planning figures.
 - (The completing PR records here: repo-run timings for
   the paged query and the point probe against the seeded scratch
   database, superseding the Evidence section's planning-session plan-pin
