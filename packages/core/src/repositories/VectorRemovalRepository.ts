@@ -308,7 +308,7 @@ export class VectorRemovalRepository extends BaseRepository {
     return tx ? run(tx) : this.db.withTransactionAsync(run);
   }
 
-  async entitiesWithPending():Promise<string[]> {
+  async entitiesWithPending(): Promise<string[]> {
     const rows = await this.db.getAllAsync<{ entity_id: string }>(
       `SELECT DISTINCT entity_id FROM ${this.prefix}vector_removals
         WHERE confirmed_at IS NULL ORDER BY entity_id`,
