@@ -559,25 +559,29 @@ export class MaintenanceService {
 
       // Pending-ledger valve (spec vector-removal-drain): its own best-effort
       // step, outside every prunable/retention guard. Hookless stores only.
-      // Never rethrown; the hand-off below must still happen.
-      if (gate === 'none' && this.vectorRemoval && this.vectorRemovalRepo && await this.vectorRemoval.ledgerPresent()) {
+      // Never rethrown; the hand-off below must still happen. The
+      // ledgerPresent() probe is inside the try so a probe failure uses the
+      // same failure containment and cannot skip the hand-off.
+      if (gate === 'none' && this.vectorRemoval && this.vectorRemovalRepo) {
         try {
-          if (!(await this.vectorRemoval.externalIndexInUse())) {
-            await this.vectorRemovalRepo.trimPendingOverflow(entityId, MAX_PENDING_LEDGER_ROWS, TRIM_CHUNK_ROWS);
-          } else if (owner === 'host') {
-            const st = await this.vectorRemovalRepo.pendingStats(entityId);
-            if (st.count > WARN_PENDING_LEDGER_ROWS) {
-              emitDiagnostic(this.options, {
-                code: 'vector_removals_backlog',
-                operation: 'prune',
-                trigger: 'call',
-                entityId,
-                detail: {
-                  count: st.count,
-                  ...(st.oldestEnqueuedAt !== null ? { oldestEnqueuedAt: st.oldestEnqueuedAt } : {}),
-                  maxAttempts: st.maxAttempts,
-                },
-              });
+          if (await this.vectorRemoval.ledgerPresent()) {
+            if (!(await this.vectorRemoval.externalIndexInUse())) {
+              await this.vectorRemovalRepo.trimPendingOverflow(entityId, MAX_PENDING_LEDGER_ROWS, TRIM_CHUNK_ROWS);
+            } else if (owner === 'host') {
+              const st = await this.vectorRemovalRepo.pendingStats(entityId);
+              if (st.count > WARN_PENDING_LEDGER_ROWS) {
+                emitDiagnostic(this.options, {
+                  code: 'vector_removals_backlog',
+                  operation: 'prune',
+                  trigger: 'call',
+                  entityId,
+                  detail: {
+                    count: st.count,
+                    ...(st.oldestEnqueuedAt !== null ? { oldestEnqueuedAt: st.oldestEnqueuedAt } : {}),
+                    maxAttempts: st.maxAttempts,
+                  },
+                });
+              }
             }
           }
         } catch (err) {

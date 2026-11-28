@@ -311,12 +311,16 @@ you choose.
 - Rows stay until your hook confirms them, across any number of passes.
 - `forceDeleteIgnoreRankerHook` is the exit: it discards owed rows without a call, for an index
   you've decommissioned.
-- `runPrune()` bounds the ledger. With the "external index in use" record set, a backlog above 500
-  rows emits `vector_removals_backlog` (a warning) and nothing is dropped. Without a hook and
-  without the record, prune trims the ledger to the 10,000 newest owed rows, in chunks of 5,000.
-  If trimming fails, `vector_removals_trim_failed` is emitted and the next prune retries.
-- `runPendingMaintenance()` includes the `'externalDeletions'` job, so consolidated maintenance
-  drains for you. If you prune, for example while sharpening, keep draining too.
+- `runPrune()` bounds the ledger on a store without a hook. With the "external index in use" record
+  set, a backlog above 500 rows emits `vector_removals_backlog` (a warning) on a host-owned prune —
+  and nothing is dropped. Without the record, each pass deletes at most 5,000 of the oldest surplus
+  rows, so trimming down to the newest 10,000 can take several passes. If trimming fails,
+  `vector_removals_trim_failed` is emitted and the next prune retries.
+- `runPendingMaintenance()` includes the `'externalDeletions'` job, and it runs first in each tick,
+  so consolidated maintenance keeps the ledger drained — with one tick of lag: rows your librarian
+  and heal passes create in a tick drain on the next tick, bounded meanwhile by the valve above.
+  If you prune while sharpening and need same-tick draining, call `runExternalDeletions()` after
+  the sharpening jobs.
 
 ### If your app writes to the wiki tables itself
 

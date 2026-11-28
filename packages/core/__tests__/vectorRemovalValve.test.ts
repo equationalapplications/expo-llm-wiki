@@ -135,10 +135,37 @@ describe('VectorRemovalRepository.trimPendingOverflow', () => {
     const raw = await make();
     await seed(raw, 'e1', 300);
     const seen: Seen[] = [];
-    const txCalls = { n: 0 };
-    const spy = makeSpy(raw, seen, txCalls);
-    await new VectorRemovalRepository(spy, P).trimPendingOverflow('e1', 100, 100);
-    expect(txCalls.n).toBe(1);
+    let inside = false;
+    let txCalls = 0;
+    // Outer handle rejects any query issued while the callback is active, so
+    // only statements routed through the callback's tx handle can succeed.
+    const outer: any = { ...raw };
+    for (const m of ['getAllAsync', 'getFirstAsync', 'runAsync'] as const) {
+      outer[m] = (sql: string, args?: any) => {
+        if (inside) throw new Error(`statement escaped the transaction: ${sql}`);
+        return raw[m](sql, args);
+      };
+    }
+    outer.withTransactionAsync = (fn: (tx: SQLiteAdapter) => Promise<any>) => {
+      txCalls++;
+      return raw.withTransactionAsync(async () => {
+        inside = true;
+        try {
+          const tx: any = { ...raw };
+          for (const m of ['getAllAsync', 'getFirstAsync', 'runAsync'] as const) {
+            tx[m] = (sql: string, args?: any) => {
+              seen.push({ sql, args: args ?? [] });
+              return raw[m](sql, args);
+            };
+          }
+          return await fn(tx as SQLiteAdapter);
+        } finally {
+          inside = false;
+        }
+      });
+    };
+    await new VectorRemovalRepository(outer as SQLiteAdapter, P).trimPendingOverflow('e1', 100, 100);
+    expect(txCalls).toBe(1);
     expect(seen.length).toBe(3);
   });
 });

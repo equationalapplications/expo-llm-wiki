@@ -98,7 +98,12 @@ because the growth is not a perf effect but an unbounded insert-only path:
   maintenance tick — or use `runPendingMaintenance`, whose default job set
   already bundles it (`MaintenanceScheduler.ts:120-121`) — because
   consolidation hard-deletes become unconfirmed ledger rows and stale
-  vector ghosts if nothing drains them.
+  vector ghosts if nothing drains them. Order note: `runPendingMaintenance`
+  drains FIRST in each tick (the drain precedes the librarian/heal loop,
+  `MaintenanceScheduler.ts:121`), so consolidation rows created by a tick's
+  sharpening passes drain on the NEXT tick — an accepted one-tick lag,
+  bounded meanwhile by the valve; a host needing same-tick draining calls
+  `runExternalDeletions()` after the sharpening jobs.
 - **`apps/docs/src/content/docs/guides/deleting-data.md`** — a short
   consumer-facing section mirroring the contract: what happens if you never
   drain (ledger grows; prune warns — see valve below), where the backlog
@@ -156,6 +161,11 @@ harmonization review):
    legitimately have the marker UNSET (pre-setup pass, upgraded store with
    queued rows) — trimming then could drop removals an active hook could
    still confirm, which is exactly the silent drop the owner forbids.
+   Recognition of a possible hook-gated owner IS the store-wide marker
+   (§5.3 of the durable spec): any hook-gated process sets it in setup's
+   prelude before its first drain, so under gate `'none'` a marker UNSET
+   means no hook owner has claimed the store (trim safe, per the owner
+   ruling) and a marker SET means warn, never trim.
    A bulk import, embedder switch, or quiet period after a consolidation
    burst must still not strand the backlog behind a no-deletes path.
 3. **Entity scoping (INTENT rule 3):** the ledger carries `entity_id`
