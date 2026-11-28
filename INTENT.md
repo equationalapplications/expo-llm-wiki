@@ -248,7 +248,9 @@ rows sit in this window), so the engine bounds it silently, trimming toward
 a per-entity cap in bounded chunks; a set marker means the rows are owed —
 they are retained, with a warning about backlogs above the threshold on
 host-owned prune passes. Nothing owed to a claimed store is ever dropped
-silently. Amended 2026-11-28 (owner valve ruling, issue #487): an unset marker means the ledger is unclaimed, and the prune-time valve bounds unclaimed rows silently in bounded chunks; claimed rows are never silently dropped.
+silently while the claim holds — a force drain releases the claim
+store-wide (the host's decommission decision). Amended 2026-11-28 (owner
+valve ruling, issue #487) — see Amendments.
 
 *Why:* the host cannot fix what it cannot see, and a draft a person can
 review is worth more than a silent rejection.
@@ -469,6 +471,19 @@ break the erasure promise through the export door.
 
 ## Amendments
 
+- 2026-11-28 — Rule 6's lead sentence gains one exception: during a
+  hookless prune, an unset `external_index_in_use` marker means no hook has
+  claimed the ledger, and the prune-time valve bounds unclaimed rows
+  silently in bounded chunks (5,000 per pass toward a 10,000 per-entity
+  cap); a set marker retains the rows, warning above the 500 threshold on
+  host-owned passes. Nothing owed to a claimed store is ever dropped
+  silently while the claim holds — a force drain releases the claim
+  store-wide. Recorded with `specs/vector-removal-drain/` (issue #487,
+  PR #493). Owner valve ruling, 2026-11-28 (msgs 1576078199958405121 /
+  1576081158758998158). Why: rule 6 read as an absolute, but the owner's
+  valve ruling makes unclaimed rows trim-safe; the amendment names the one
+  bounded silent path instead of leaving rule 6 in silent conflict with
+  shipped behavior.
 - 2026-11-24 — The glossary's Event and Forgotten entries change. An event
   the host forgot with `forget({ eventId })` is marked, not hard-deleted: it
   leaves reads and non-backup exports, no librarian pass consumes it, prune

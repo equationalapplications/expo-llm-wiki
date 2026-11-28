@@ -124,7 +124,7 @@ export const MESSAGE: Record<WikiDiagnosticCode, string> = {
   external_deletion_pending: 'Removals owed to the external vector index are still pending.',
   external_deletion_discarded: 'Pending external vector removals were discarded because forceDeleteIgnoreRankerHook is set.',
   vector_removals_backlog: 'Pending external vector removals are accumulating faster than the host drains them.',
-  vector_removals_trim_failed: 'The pending external removals valve failed; it will retry on the next prune pass.',
+  vector_removals_trim_failed: 'The prune-time check of pending external vector removals failed; it will retry on the next prune pass.',
   guidance_too_long: 'The configured guidance exceeded the length cap and was not sent for this pass.',
   guidance_resolver_failed: 'The per-entity guidance resolver failed; its value was not used for this pass.',
   source_pointer_unresolved: 'A stored librarian fact carries no source pointer because the model answer could not yield one, or the librarian merged such an unattributed candidate into this fact in place (its derived_events list was not extended).',

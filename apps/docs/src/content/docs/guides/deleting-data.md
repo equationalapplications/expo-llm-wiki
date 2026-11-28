@@ -303,7 +303,7 @@ longer.
 
 ### Draining is your job
 
-The engine never drains a backlog on its own schedule — only the paths below do. A store with no hook never makes an external removal
+The engine never drains a backlog on its own schedule: removals happen only through the paths below — `forget()` and `runPrune()` for the ids they touch, the opt-in `setup()` drain (`drainExternalDeletionsOnSetup`), and the explicit calls in this section. A store with no hook never makes an external removal
 call: unclaimed rows are bounded by the prune valve, and claimed rows wait in the ledger, surfaced
 by `vector_removals_backlog`. Call
 `runExternalDeletions()` or `runPendingMaintenance()` on a cadence you choose.
@@ -315,8 +315,8 @@ by `vector_removals_backlog`. Call
 - `runPrune()` bounds the ledger on a store without a hook. With the "external index in use" record
   set, a backlog above 500 rows emits `vector_removals_backlog` (a warning) on a host-owned prune —
   and nothing is dropped. Without the record, each pass deletes at most 5,000 of the oldest surplus
-  rows, so trimming down to the newest 10,000 can take several passes. If trimming fails,
-  `vector_removals_trim_failed` is emitted and the next prune retries.
+  rows, so trimming down to the newest 10,000 can take several passes. If a valve step (probe, stats, or
+  trim) fails, `vector_removals_trim_failed` is emitted and the next prune retries.
 - With a hook configured, `runPendingMaintenance()` includes the
   `'externalDeletions'` job, and it runs first in each tick, so consolidated
   maintenance keeps the ledger drained — with one tick of lag: rows your
@@ -348,8 +348,10 @@ exist: every soft delete then fails with `no such table` until the next `setup()
 The engine records every delete, with or without a hook, and it can't tell a delete made before
 your store had an index from one another process owes your index. For example, a server without a
 hook may share the store with your app. So the first time you configure a hook, every soft-deleted
-fact that prune hasn't removed yet is owed a `null` call, including ids your new index never held. Hookless prunes bound this inherited backlog to the newest 10,000 rows per entity (at most 5,000 deleted per pass) while the "external index in use" record is unset.
-Your hook must treat an unknown id as success.
+fact that prune hasn't removed yet is owed a `null` call, including ids your new index never held.
+Your hook must treat an unknown id as success. Hookless prunes bound this inherited backlog to the
+newest 10,000 rows per entity (at most 5,000 deleted per pass) while the "external index in use"
+record is unset.
 
 That first `setup()` emits `external_deletion_pending` with the count, before any call is made. A
 count with `maxAttempts: 0` and an old `oldestEnqueuedAt` is this backlog. The engine sends no

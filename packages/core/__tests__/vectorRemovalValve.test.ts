@@ -275,20 +275,20 @@ describe('runPrune vector-removal valve', () => {
     expect(codes(n.diags, 'vector_removals_backlog').length).toBe(1);
   });
 
+  // Erase wipes its own evidence, so the shared prune body (owner: 'erase') is the only seam — the options here differ from erase's real call.
   it('erase-owned prune reaches the valve: SET keeps silently; UNSET trims silently', async () => {
     // (a) marker SET + 600 rows + erase owner: the valve warns nothing (the
     // backlog warn is host-owned only) and trims nothing.
     const a = await makeWiki();
     await setMarker(a.raw, '1');
-    await seed(a.raw, 'e1', 600);
+    await seed(a.raw, 'e1', 12000);
     await (a.wiki as any).maintenanceService._runPrune('e1', opts, 'erase');
     expect(a.diags.filter((d: { code: string }) => d.code.startsWith('vector_removals_'))).toEqual([]);
-    expect(await pending(a.raw, 'e1')).toBe(600);
+    expect(await pending(a.raw, 'e1')).toBe(12000);
 
     // (b) marker UNSET + 12,000 rows + erase owner: the valve trims to the
     // cap, silently — a successful trim emits no vector_removals_* diagnostic.
     const b = await makeWiki();
-    await b.raw.runAsync(`DELETE FROM ${P}meta WHERE key = 'external_index_in_use'`);
     await seed(b.raw, 'e1', 12000);
     await (b.wiki as any).maintenanceService._runPrune('e1', opts, 'erase');
     expect(await pending(b.raw, 'e1')).toBe(10000);
