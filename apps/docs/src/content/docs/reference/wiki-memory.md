@@ -92,7 +92,7 @@ Stores one mutable fact in one transaction, with no text-generation (LLM) call, 
 | `listSourceRefs(entityId)` | `Promise<{ sourceRef, sourceHash: string \| null, factCount, lastIngestedAt, stored?: { charCount, staleHash? } \| null }[]>` |
 | `storeSource(entityId, { sourceRef, sourceHash, text })` | `Promise<StoreSourceResult>` — refusals return `{ stored: false, diagnostics }`; a busy lock throws. Added in 9.2.0. [Source text store](/expo-llm-wiki/guides/source-store/) |
 | `getStoredSource(entityId, sourceRef)` | `Promise<StoredSource \| null>` — the text exactly as handed |
-| `listStoredSources(entityId, opts?)` | `Promise<StoredSourceSummary[]>` — keyset paging on `source_ref` order via `opts: { afterSourceRef?, limit? }`; a defined `afterSourceRef` or `limit` starts paging (default limit 200); omitted `opts`, `{}`, or `{ limit: undefined }` returns the full listing; invalid args throw. Added in 9.20.0. |
+| `listStoredSources(entityId, opts?)` | `Promise<StoredSourceSummary[]>` — keyset paging on `source_ref` order via `opts: { afterSourceRef?, limit? }`; a defined `afterSourceRef` or `limit` starts paging (default limit 200); omitted `opts`, `{}`, or `{ limit: undefined }` returns the full listing; invalid args throw. Paging added in 9.20.0. |
 | `hasStoredSource(entityId, sourceRef)` | `Promise<boolean>` — point probe; hash-blind; normalize-first, blank → false. Added in 9.20.0. |
 | `findSourceRefsByHash(entityId, sourceHash)` | `Promise<string[]>` |
 | `listEntityIds({ prefix? }?)` | `Promise<string[]>` |
