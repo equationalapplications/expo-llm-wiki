@@ -225,7 +225,8 @@ not edit it.
 
 ### 6. Honest reporting
 
-Nothing is dropped silently. Every rejected chunk, rejected fact, dropped
+Nothing is dropped silently, except the unset-marker prune trim described
+below. Every rejected chunk, rejected fact, dropped
 edge and failed background job produces a typed, content-free diagnostic.
 A fact that fails a check is stored as a draft, not thrown away. Health
 checks (`lint`) report and never repair. Partial ingest failures return a
@@ -242,10 +243,12 @@ LLM-pass diagnostics when a duplicate-hash race rolls back its write.
 before a throw is still accurate.
 
 During a hookless prune, an unset marker means no hook has claimed the
-ledger, so the engine bounds it silently, trimming toward a per-entity cap
-in bounded chunks; a set marker means the rows are owed — they are retained,
-with a warning about backlogs above the threshold on host-owned prune
-passes. Nothing owed to a claimed store is ever dropped silently.
+ledger (unclaimed is not owed-nothing: a just-configured hook's pre-setup
+rows sit in this window), so the engine bounds it silently, trimming toward
+a per-entity cap in bounded chunks; a set marker means the rows are owed —
+they are retained, with a warning about backlogs above the threshold on
+host-owned prune passes. Nothing owed to a claimed store is ever dropped
+silently.
 
 *Why:* the host cannot fix what it cannot see, and a draft a person can
 review is worth more than a silent rejection.
