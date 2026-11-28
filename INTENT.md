@@ -239,10 +239,12 @@ committed before the throw have delivered theirs, and so may the entity
 that threw, if it threw after its own commit. Ingest delivers its
 LLM-pass diagnostics when a duplicate-hash race rolls back its write.
 `llm_usage` goes out as each model call returns. A diagnostic delivered
-before a throw is still accurate. During a hookless prune, an unset marker
-lets the engine trim pending rows toward a per-entity cap in bounded chunks;
-a set marker retains the rows, warning about backlogs above the threshold on
-host-owned prune passes — never silently dropped.
+before a throw is still accurate.
+
+During a hookless prune, an unset marker lets the engine trim pending rows
+toward a per-entity cap in bounded chunks; a set marker retains the rows,
+warning about backlogs above the threshold on host-owned prune passes —
+never silently dropped.
 
 *Why:* the host cannot fix what it cannot see, and a draft a person can
 review is worth more than a silent rejection.

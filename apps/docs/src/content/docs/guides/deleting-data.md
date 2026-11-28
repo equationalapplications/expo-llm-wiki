@@ -316,11 +316,14 @@ you choose.
   and nothing is dropped. Without the record, each pass deletes at most 5,000 of the oldest surplus
   rows, so trimming down to the newest 10,000 can take several passes. If trimming fails,
   `vector_removals_trim_failed` is emitted and the next prune retries.
-- `runPendingMaintenance()` includes the `'externalDeletions'` job, and it runs first in each tick,
-  so consolidated maintenance keeps the ledger drained — with one tick of lag: rows your librarian
-  and heal passes create in a tick drain on the next tick, bounded meanwhile by the valve above.
-  If you prune while sharpening and need same-tick draining, call `runExternalDeletions()` after
-  the sharpening jobs.
+- With a hook configured, `runPendingMaintenance()` includes the
+  `'externalDeletions'` job, and it runs first in each tick, so consolidated
+  maintenance keeps the ledger drained — with one tick of lag: rows your
+  librarian and heal passes create in a tick drain on the next tick. If you
+  prune while sharpening and need same-tick draining, call
+  `runExternalDeletions()` after the sharpening jobs. (On a hookless store
+  the drain calls are no-ops; the prune valve above is what bounds the
+  ledger instead.)
 
 ### If your app writes to the wiki tables itself
 
