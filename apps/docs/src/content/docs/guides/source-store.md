@@ -53,9 +53,9 @@ windows later.
   A busy lock (`WikiBusyError`) throws too — retry later, like any other writer. A failed
   database transaction throws as a `WikiTransactionError` (with `cause` carrying the underlying
   driver error and `sqliteErrorCode` the code) — never the raw driver error itself.
-- **Re-storing the same ref and hash is a no-op** that returns the existing figures. Re-storing the
-  same ref with the *same* hash but *different* text is refused as `source_store_hash_mismatch`. A
-  ref with a *changed* hash replaces the old text (and its passages) in one transaction.
+- **Re-storing the same ref and hash is a no-op** that returns the existing figures; the
+  same-hash/different-text case is the `source_store_hash_mismatch` refusal described above.
+  A ref with a *changed* hash replaces the old text (and its passages) in one transaction.
 
 ## Read it back
 
@@ -79,19 +79,25 @@ const all: { sourceRef: string }[] = [];
 let after: string | undefined;
 for (;;) {
   const page = await wiki.listStoredSources('user-123', { afterSourceRef: after, limit: 200 });
+  // keep limit explicit: on iteration 1 `after` is undefined, so the default of 200
+  // would NOT kick in — without `limit`, page 1 would be the full listing.
   all.push(...page);
   if (page.length < 200) break;
   after = page[page.length - 1].sourceRef;
 }
 ```
 
-Call with no `opts` for the full listing, exactly as before. An invalid `afterSourceRef` or
-`limit` throws instead of silently falling back.
+Call with no `opts` for the full listing, exactly as before. An invalid `opts` object,
+`afterSourceRef`, or `limit` — including `null` (`{ limit: null }`, `{ afterSourceRef: null }`) —
+throws instead of silently falling back; only omitted keys or `undefined` count as unset.
+`afterSourceRef` normalizes the same way stored refs do (and need not exist in the store), while a
+blank `afterSourceRef` or a `limit` that isn't a positive safe integer throws.
 
 ## Check one ref exists
 
 Added in 9.20.0. `hasStoredSource` answers one bit without returning text. It is hash-blind: the ref under
-whatever hash is stored counts as stored. Refs normalize first, and a blank ref is `false`.
+whatever hash is stored counts as stored. Refs normalize first; a blank string ref is `false`, and a
+non-string ref (`null`, a number) is also `false` — no throw either way.
 
 ```ts
 const exists = await wiki.hasStoredSource('user-123', 'handbook.md');
@@ -162,8 +168,10 @@ Exceeding either cap refuses the write (`source_store_source_too_large`,
 
 - `forget(entityId, { sourceRef })` soft-deletes the ref's facts **and hard-deletes its stored
   text and passages** in the same transaction, then re-syncs the passage index. `forget` with
-  `clearAll` removes the entity's whole store; a ref stored but never ingested still needs its own
-  `forget({ sourceRef })`. See [Deleting data](/expo-llm-wiki/guides/deleting-data/).
+  `clearAll` removes the entity's whole store — every stored ref included, ingested or not.
+  A ref stored but never ingested survives entry/task-level forgets: remove it with
+  `forget({ sourceRef })` (or `forget({ sourceHash })`), or wipe the entity with
+  `clearAll: true`. See [Deleting data](/expo-llm-wiki/guides/deleting-data/).
 - `exportDump()` embeds each entity's stored sources in the dump (`storedSources`, with the text
   and the passage offsets). `importDump()` re-cuts the passages from the text — the offsets in a
   dump are fidelity information only — and returns
