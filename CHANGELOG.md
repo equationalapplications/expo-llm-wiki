@@ -1,3 +1,11 @@
+## [9.18.1](https://github.com/equationalapplications/expo-llm-wiki/compare/v9.18.0...v9.18.1) (2026-11-28)
+
+### Bug Fixes
+
+* **source-store:** keep the §10 entity filter as a non-indexable term (T4 M1 fold) ([805d15f](https://github.com/equationalapplications/expo-llm-wiki/commit/805d15f13b2a7da5b3d99b022d75a05ba1498d8e)), closes [#491](https://github.com/equationalapplications/expo-llm-wiki/issues/491) [#491](https://github.com/equationalapplications/expo-llm-wiki/issues/491)
+* **source-store:** probe the passage count on the document index ([1cc8c51](https://github.com/equationalapplications/expo-llm-wiki/commit/1cc8c513d168d1f43b3ce3d461a291b390dceb89))
+* **source-store:** spec the passage count index fix ([841271d](https://github.com/equationalapplications/expo-llm-wiki/commit/841271da1539d30dc0b63ee5871c1e0d8e1f83b2)), closes [#489](https://github.com/equationalapplications/expo-llm-wiki/issues/489) [#489](https://github.com/equationalapplications/expo-llm-wiki/issues/489)
+
 ## [9.18.0](https://github.com/equationalapplications/expo-llm-wiki/compare/v9.17.0...v9.18.0) (2026-11-24)
 
 ### Features
