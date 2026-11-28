@@ -119,6 +119,20 @@ export class SourceStoreService {
     };
   }
 
+  /** Spec source-store-paging §2: point probe — true iff the document row exists for the
+   * normalized ref. Plain read, no write lock, hash-blind: the UNIQUE index on
+   * (entity_id, source_ref) makes one row per pair the only possible state, so a
+   * re-stored changed copy is still stored. Blank/non-string refs return false (no throw). */
+  async hasStoredSource(entityId: string, sourceRef: string): Promise<boolean> {
+    const ref = normalizeSourceRef(sourceRef);
+    if (!ref) return false;
+    const row = await this.db.getFirstAsync<{ id: string }>(
+      `SELECT id FROM ${this.prefix}source_documents WHERE entity_id = ? AND source_ref = ?`,
+      [entityId, ref],
+    );
+    return row !== undefined && row !== null;
+  }
+
   /** Spec §4/§7: full store listing, including sources stored with no ingest.
    * With `opts` (spec source-store-paging §7): keyset paging in source_ref
    * COLLATE BINARY order; validation order opts shape → afterSourceRef →

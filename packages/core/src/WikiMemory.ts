@@ -28,7 +28,7 @@ import { EdgeRepository } from './repositories/EdgeRepository';
 import { MetadataRepository, entitySummaryMetaKey } from './repositories/MetadataRepository';
 import { SearchService } from './services/SearchService';
 import { SourceStoreService } from './services/SourceStoreService';
-import type { StoreSourceResult, StoredSource, StoredSourceSummary } from './types';
+import type { ListStoredSourcesOptions, StoreSourceResult, StoredSource, StoredSourceSummary } from './types';
 import { MiniSearchIndexStrategy } from './services/search/MiniSearchIndexStrategy';
 import { createIndexStrategy } from './services/search/createIndexStrategy';
 import { monotonicNow } from './utils/monotonicNow';
@@ -1195,9 +1195,15 @@ export class WikiMemory {
     return this.sourceStoreService.getStoredSource(entityId, sourceRef);
   }
 
-  async listStoredSources(entityId: string): Promise<StoredSourceSummary[]> {
+  async listStoredSources(entityId: string, opts?: ListStoredSourcesOptions): Promise<StoredSourceSummary[]> {
     assertEntityId(entityId);
-    return this.sourceStoreService.listStoredSources(entityId);
+    return this.sourceStoreService.listStoredSources(entityId, opts);
+  }
+
+  /** Spec source-store-paging §2: point probe passthrough; a bad entityId throws here, never a silent false. */
+  async hasStoredSource(entityId: string, sourceRef: string): Promise<boolean> {
+    assertEntityId(entityId);
+    return this.sourceStoreService.hasStoredSource(entityId, sourceRef);
   }
 
   /**

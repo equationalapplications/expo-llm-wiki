@@ -669,7 +669,7 @@ describe('hasStoredSource point probe + passthrough guards (spec source-store-pa
 
   it('facade: bad entityId throws via assertEntityId on BOTH passthroughs before any service call', async () => {
     const { wiki } = await setup();
-    expect(wiki.hasStoredSource('', 'a.md')).rejects.toThrow('Invalid entityId');
-    expect(wiki.listStoredSources('', { limit: 5 })).rejects.toThrow('Invalid entityId');
+    await expect(wiki.hasStoredSource('', 'a.md')).rejects.toThrow('Invalid entityId');
+    await expect(wiki.listStoredSources('', { limit: 5 })).rejects.toThrow('Invalid entityId');
   });
 });
