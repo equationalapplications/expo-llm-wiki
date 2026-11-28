@@ -18,10 +18,6 @@ import { parseEmbedding } from '../utils/embedding';
 import { PrunePartialFailureError, WikiBusyError } from '../types';
 import { WikiExternalDeletionError } from '../types';
 import { removalGate, type VectorRemovalService } from './VectorRemovalService';
-
-const MAX_PENDING_LEDGER_ROWS = 10_000;
-const WARN_PENDING_LEDGER_ROWS = 500;
-const TRIM_CHUNK_ROWS = 5_000;
 import type { VectorRemovalRepository } from '../repositories/VectorRemovalRepository';
 import type { WikiOptions, ExtractedFact, ExtractedFactEdge, ExtractedTask, ExtractedFactWithOntology, WikiFact, WikiTask, OntologyUpdates, OntologyBackfillResult, HealResult, DegradedRecord, ReembedResult, ClassifierQuestion, ClassifyResponse, OntologyManifest, WikiDiagnosticTrigger } from '../types';
 import type { SQLiteAdapter, ForgetParams, ForgetResult } from '../types';
@@ -51,6 +47,11 @@ import {
 } from '../utils/healConstants';
 import { FUZZY_THRESHOLD, MIN_TOKENS_TO_QUALIFY } from './librarian/constants';
 import { runLibrarianStrategy, type LibrarianContext, type LibrarianResult } from './librarian';
+
+// Pending-ledger valve bounds (spec vector-removal-drain proposed change 5).
+const MAX_PENDING_LEDGER_ROWS = 10_000;
+const WARN_PENDING_LEDGER_ROWS = 500;
+const TRIM_CHUNK_ROWS = 5_000;
 
 export const ONTOLOGY_BACKFILL_BATCH_SIZE = 25;
 // Moved to `utils/contextCaps` (specs/backfill-cap-context-budget change 1); re-exported to preserve the public surface.
