@@ -135,10 +135,14 @@ harmonization review):
 1. **Thresholds split** as above — the SET diagnostic never waits for the
    storage cap.
 2. **Unconditional execution:** the valve runs on *every* hookless
-   `runPrune` pass where the ledger is present, outside any
-   `prunableIds.length === 0` (or `hardDeletedIds.length`) early-exit guard
-   — a bulk import, embedder switch, or quiet period after a consolidation
-   burst must not strand the backlog behind a no-deletes short-circuit.
+   `runPrune` pass where the ledger is present — as its own step after the
+   soft-delete-retention block, with its own `ledgerPresent()` check, so
+   neither a `prunableIds.length === 0` short-circuit nor the
+   `retainSoftDeletedFor: null` retention override (a supported call,
+   vectorRemovalPrune.test.ts:91) can skip it; it runs for both host prune
+   and erase's internal prune (`owner: 'host' | 'erase'`). A bulk import,
+   embedder switch, or quiet period after a consolidation burst must not
+   strand the backlog behind a no-deletes path.
 3. **Entity scoping (INTENT rule 3):** the ledger carries `entity_id`
    (`schema.ts:181-188`), so both the SET count/diagnostic and the UNSET
    trim are scoped `WHERE entity_id = ? AND confirmed_at IS NULL` —
@@ -147,14 +151,29 @@ harmonization review):
    key (durable spec §5.3's physical-store marker), and the drain-contract
    pin states that rationale so the review ladder reads it as a Rule-3
    store-level exception, not a violation.
-4. **Indexed, chunked SQL:** the UNSET trim derives its cutoff via one
-   indexed OFFSET subquery riding `vector_removals_pending`
-   (`SELECT seq FROM ${prefix}vector_removals WHERE entity_id = ? AND
-   confirmed_at IS NULL ORDER BY seq DESC LIMIT 1 OFFSET 10000`), and
-   deletes at most `TRIM_CHUNK_ROWS = 5_000` rows per prune pass — the
-   remainder waits for the next pass — so a first-trim on a large legacy
-   backlog never holds the WAL writer long enough to spike ambient hook
-   reads or trip `SQLITE_BUSY` on concurrent captures.
+4. **Indexed, chunked SQL (portable, cap-faithful):** the trim computes TWO
+   cutoffs and deletes up to the smaller — `capCut` from
+   `SELECT seq … WHERE entity_id = ? AND confirmed_at IS NULL
+   ORDER BY seq DESC LIMIT 1 OFFSET 10000` (the newest row that must go to
+   respect the cap) and `chunkCut` from the same shape
+   `ORDER BY seq ASC LIMIT 1 OFFSET 4999` (the oldest chunk boundary), then
+   `DELETE … WHERE entity_id = ? AND confirmed_at IS NULL AND seq <= ?`
+   with `min(capCut, chunkCut)`; skip the delete entirely when `capCut` is
+   null (entity at or under the cap). This keeps "newest 10,000 retained"
+   exact AND bounds each pass to ≤ 5,000 rows (`TRIM_CHUNK_ROWS`),
+   the remainder waiting for the next pass so a first-trim on a large
+   legacy backlog never holds the WAL writer long enough to spike ambient
+   hook reads or trip `SQLITE_BUSY` on concurrent captures. Bare
+   `DELETE … LIMIT` is prohibited (not portable across the
+   expo-sqlite/better-sqlite3 pair without
+   `SQLITE_ENABLE_UPDATE_DELETE_LIMIT`); the delete is one statement per
+   pass in its own short transaction, never inside the hard-delete
+   transaction. Index honesty: the partial index is
+   `(entity_id, attempts, seq)` (`schema.ts:189-190`), so the cutoff
+   subqueries SEARCH the index on `entity_id` and sort their (bounded,
+   per-entity) candidate rows in a temp B-tree — accepted and documented;
+   a perfectly order-matching index would need a schema change this spec
+   rules out.
 
 The caps are engine-level and always on; no host configuration is added in
 this lane. No schema change: the pending count and the cutoff ride the
@@ -162,10 +181,14 @@ existing `vector_removals_pending` partial index (`schema.ts:189-190`); no
 schema_version bump (the table is every-open idempotent,
 `schema.ts:174-176`).
 
-The new diagnostic needs: a `WikiDiagnosticCode` entry
-(`packages/core/src/types.ts`, ~:1027 block), a severity-table row
-(`packages/core/src/utils/diagnostics.ts:18-77`), and a content-free
-message template (same file, ~:122 pattern).
+The new diagnostic reuses the existing detail vocabulary — `count`
+(`WikiDiagnosticDetail`, `types.ts:1072`, already carried by
+`event_retention_held`/`erase_tombstones_remaining`) plus the
+`oldestEnqueuedAt`/`maxAttempts` fields `external_deletion_pending` uses
+(`types.ts:1091-1094`) — no new detail field. It needs: a
+`WikiDiagnosticCode` entry (the union at `packages/core/src/types.ts:986-1044`),
+a severity-table row (`packages/core/src/utils/diagnostics.ts:18-77`), and a
+content-free message template (the `MESSAGE` record, same file `:80-139`).
 
 ## Scope ruling
 
@@ -213,15 +236,14 @@ message template (same file, ~:122 pattern).
 Vitest, `openTestDatabase()` + `LEGACY_AUTO` helpers, raw-SQL asserts on
 `llm_wiki_vector_removals` / `llm_wiki_meta` (existing area conventions):
 
-1. **UNSET trim:** seed >10,000 pending rows for one entity (marker
-   absent), run prune → entity row count ≤ 10,000; the retained rows are
-   the newest `seq`s; a first pass deletes at most 5,000 (chunk pin) and a
-   second pass converges to the cap; a `onDiagnostic` collector sees no
+1. **UNSET trim:** seed >15,000 pending rows for one entity (marker
+   absent), run prune → entity row count ≤ 10,000; a first pass deletes
+   exactly 5,000 (chunk pin), a second converges to the 10,000 cap; the
+   retained rows are the newest `seq`s; a `onDiagnostic` collector sees no
    `vector_removals_backlog`.
-2. **Chunk boundedness:** seed 12,000 pending rows UNSET, run one prune →
-   exactly 5,000 deleted (cutoff via the indexed OFFSET subquery; assert
-   with EXPLAIN QUERY PLAN or by timing-bound the delete, per repo
-   convention).
+2. **Trim is cap-faithful:** seed 12,000 pending rows UNSET, run one
+   prune → exactly 2,000 deleted (the surplus — the ASC chunk cutoff is
+   clamped by the DESC cap cutoff, never the other way around).
 3. **SET loud above threshold, silent below:** with marker `'1'`, seed 600
    pending rows → one `vector_removals_backlog` diagnostic with the count
    in detail, severity `warn`, rows all kept; seed 400 → no diagnostic,
@@ -232,16 +254,21 @@ Vitest, `openTestDatabase()` + `LEGACY_AUTO` helpers, raw-SQL asserts on
    count.
 5. **Unconditional execution:** with marker SET and zero prunable facts,
    runPrune still evaluates the valve (diagnostic fires on a >500 backlog —
-   proves no early-exit guard swallowed it).
-6. **Marker string semantics:** set meta value to `'1'` vs `'0'` vs absent —
+   proves no short-circuit swallowed it). Variant 5b: the same call with
+   `{ retainSoftDeletedFor: null }` (the retention override) still fires
+   the valve; erase's internal prune (`owner: 'erase'` path) also runs it.
+6. **Co-emission is intended:** with marker SET, prunable facts, and a
+   >500 backlog, one prune pass may emit both `external_deletion_pending`
+   (from the hookless drain) and `vector_removals_backlog` — pin both.
+7. **Marker string semantics:** set meta value to `'1'` vs `'0'` vs absent —
    only `'1'` (string compare) takes the keep-and-warn branch (pins
    `externalIndexInUse()`'s `=== '1'`).
-7. **Existing pins unchanged:** the hookless keep/delete tests
+8. **Existing pins unchanged:** the hookless keep/delete tests
    (vectorRemovalPrune.test.ts:97-113) pass unmodified; drain-level suites
    (vectorRemovalDrain.test.ts) untouched.
-8. **Backoff/force untouched:** force-mode prune still discards with
+9. **Backoff/force untouched:** force-mode prune still discards with
    `external_deletion_discarded`; hook-gated prune still throws
-   `PrunePartialFailureError` (MaintenanceService.ts:508-512 path).
+   `PrunePartialFailureError` (MaintenanceService.ts:506-512 path).
 
 ## Rejected alternatives
 
@@ -253,7 +280,10 @@ Vitest, `openTestDatabase()` + `LEGACY_AUTO` helpers, raw-SQL asserts on
   owner valve constraint and INTENT rule 6.
 - **TTL/`expires_at` column + migration 20:** adds a schema_version bump
   and a time-based semantic the ledger has never had; the seq-ordered cap
-  needs no migration and matches the existing newest-first index.
+  needs no migration. It rides the existing partial index for the
+  entity-scoped SEARCH and accepts a temp-B-tree sort of the entity's
+  bounded candidate rows (a perfectly order-matching index would need the
+  schema change this lane rules out).
 - **Setup-time warning instead of prune-time:** `drainExternalDeletionsOnSetup`
   already emits `external_deletion_pending` for hosts that set up; the gap
   is hosts that never reach a drain — prune is the one pass every host runs.
