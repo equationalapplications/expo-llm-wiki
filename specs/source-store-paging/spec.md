@@ -31,10 +31,9 @@ only in its own domain: no schema change — no new table, column, or
 index; migrations are untouched. The API-additivity claim (two new
 methods, one new optional parameter object, no change to any existing
 call or result type) rests on semver, not on rule 2: nothing existing
-changes, so no BREAKING CHANGE. Rule 3 (entity scoping) is met by both
-new queries, which key on `entity_id` first. (entity scoping — preserved; every new query
-filters `entity_id` in the `WHERE` clause). Source-store §4/§7 extend; §6
-and §10 stay true.
+changes, so no BREAKING CHANGE. Rule 3 is met: both new queries filter
+`entity_id` in the `WHERE` clause (source-store §10). Source-store
+§4/§7 extend; §6 and §10 stay true.
 
 ## Problem
 
@@ -167,16 +166,17 @@ The result element type stays `StoredSourceSummary`
   `new Error('Invalid limit')` here as an invalid argument instead. Rationale: a paging call with an unusable
   limit must not silently degrade to the full listing the call exists to
   avoid, and must not die in the driver.
-- **`opts` must be `undefined` or an object.** `null` or a non-object
-  value throws `new Error('Invalid opts')` before any query —
+- **`opts` must be `undefined` or a non-array object.** `null`, arrays,
+  and non-object values throw `new Error('Invalid opts')` before any
+  query —
   destructuring a `null` would otherwise surface a raw `TypeError`. Unknown keys are
   ignored: forward compatibility for future options, pinned by a test
   that an extra key does not change the result.
 - **Absent or empty options keep the current contract byte-identical.**
   When `opts` is absent or `{}`, the method runs the exact shipped SQL —
   the same `listStoredSourcesSql(prefix)` string, unmodified — and returns
-  the full listing. No `LIMIT`, no cursor predicate. This is additive rule
-  2: a host on today's API sees no change. A page over a whole namespace
+  the full listing. No `LIMIT`, no cursor predicate. This is additive
+  under semver: a host on today's API sees no change. A page over a whole namespace
   must be reachable only by passing a `limit`.
 - **`undefined` counts as absent — one rule, stated once.** Paging mode
   turns on exactly when `afterSourceRef` or `limit` is a value other than
@@ -241,7 +241,7 @@ Promise<boolean>`.
   the facade; it never degrades to a silent `false` or a truncated
   listing. Tests pin the throw for both new entry points.
 
-### Additive rule-2 statement
+### Additivity (semver)
 
 Both additions are new optional parameters on one method and one new
 method. `listStoredSources(entityId)` with one argument behaves exactly as
@@ -259,9 +259,10 @@ exactly as shipped, and this cycle must not edit it.
 ## INTENT alignment
 
 Rule 2 ("Your database stays yours"): no table, no
-column, no index changes. Two new methods and one optional parameter
-object extend the API; an optional parameter is additive, and the
-opts-absent path must stay byte-identical (Proposed change pins it).
+column, no index changes — rule 2 governs schema only. The API additions
+(two new methods and one optional parameter object) are additive under
+semver, not under rule 2; the opts-absent path must stay byte-identical
+(Proposed change pins it).
 Rule 3 (entity isolation): both new queries filter `entity_id` in the
 `WHERE` clause — the paged query keeps `WHERE d.entity_id = ?` and the
 probe carries `entity_id = ?` — so source-store §10's letter ("every query
@@ -287,7 +288,9 @@ lock is taken. No rule contradicts the change.
   interface (`{ afterSourceRef?: string; limit?: number }`);
   `StoredSourceSummary` unchanged.
 - `packages/core/__tests__/sourceStoreRead.test.ts` — the paging and probe
-  tests below, added beside the existing suites; no existing test edited.
+  tests below, added beside the existing suites; no existing assertion
+  edited. The perf fixture's `beforeAll` gains a facade handle
+  (`wikiPublic`) so the record-only timing test reaches the public API.
 - `apps/docs/src/content/docs/reference/wiki-memory.md` — the
   `listStoredSources(entityId)` API row (line ~95) gains the `opts?`
   parameter and a new `hasStoredSource` row.
@@ -337,7 +340,7 @@ No dependency is added. `package.json` is untouched.
      asserts the documented non-snapshot behavior (insert below the
      cursor is missed; insert above the cursor appears).
    - Opts absent: full listing identical, row for row, to a fixture built
-     from `storeSource` calls — the byte-identical rule-2 pin.
+     from `storeSource` calls — the byte-identical additivity pin.
    - `opts = {}`: same as absent.
    - Unknown key: `{ cursor: 'x' }` returns the full listing, row for
      row identical to `{}` — the ignore rule above is pinned.
@@ -445,5 +448,5 @@ No dependency is added. `package.json` is untouched.
   limit: 200 })` took **1.20 ms**; the `hasStoredSource` point probe on
   `'doc-02500.md'` took **0.33 ms** (record-only test in
   `packages/core/__tests__/sourceStoreRead.test.ts`, printed via
-  `console.info`; single run, no averaging). These supersede the
-  Evidence section's planning figures.
+  `console.info`; single run, no averaging). Evidence carries query plans
+  only; these are the only timing figures.
