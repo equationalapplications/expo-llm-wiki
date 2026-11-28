@@ -181,8 +181,12 @@ harmonization review):
    hard-delete enqueue fires only while the marker is SET
    (`schema.ts:217`), a hook-gated process that exits without draining
    leaves the marker SET (so later hookless passes warn, not trim), and
-   the marker is cleared only when nothing is owed. Silence of the UNSET
-   trim is pinned by test (`vectorRemovalValve.test.ts` UNSET-trim case
+   the marker is cleared only when nothing is owed. One more case, stated
+   honestly: after a force exit decommissions an index, later soft deletes
+   enqueue rows under UNSET whose facts the decommissioned index may still
+   hold — the trim deletes nothing currently owed because a
+   decommissioned index carries no drain obligation (force is the
+   sanctioned discard path). Silence of the UNSET trim is pinned by test (`vectorRemovalValve.test.ts` UNSET-trim case
    asserts no `vector_removals_*` diagnostic).
    A bulk import, embedder switch, or quiet period after a consolidation
    burst must still not strand the backlog behind a no-deletes path.

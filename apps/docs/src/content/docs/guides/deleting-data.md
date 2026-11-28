@@ -322,8 +322,10 @@ call: unclaimed rows are bounded by the prune valve, and claimed rows wait in th
   librarian and heal passes create in a tick drain on the next tick. If you
   prune while sharpening and need same-tick draining, call
   `runExternalDeletions()` after the sharpening jobs. (On a hookless store
-  the drain calls make no removals — they only report what is owed; the
-  prune valve above is what bounds the ledger.)
+  the drain calls make no removals — they only report what is owed (with
+  `forceDeleteIgnoreRankerHook` set, `runExternalDeletions()` instead
+  discards pending rows outright); the prune valve above is what bounds
+  the ledger.)
 
 ### If your app writes to the wiki tables itself
 
