@@ -1,8 +1,10 @@
 # Source store: paged listing and point existence probe (issue #491)
 
-**Status:** APPROVED (2026-11-28, owner ruling in thread, msg
-1576339514610426137 — verbatim ruling recorded as a PR comment and in
-Errata). Review history: R1 (rung 1, haiku depth-high): 2 MAJOR + 6 MINOR
+**Status:** Implemented (2026-11-28). Approved 2026-11-28 by owner
+ruling in thread (msg 1576339514610426137 — verbatim ruling recorded as
+a PR comment and in Errata); implemented on this branch the same day
+(T1-T4 RED-first on the GLM rail, gates controller-verified each task).
+Review history: R1 (rung 1, haiku depth-high): 2 MAJOR + 6 MINOR
 folded, commit `e4aa561c`. R2 (rung 2, sonnet depth-xhigh, reviewed head
 `e4aa561c`): 2 MAJOR + 4 MINOR, all adjudicated REAL (doc cites verified
 live), folded commit `b99a7e37`. R3 (rung 3, haiku depth-max, reviewed
@@ -418,6 +420,12 @@ No dependency is added. `package.json` is untouched.
 
 ## Errata
 
+- **Durable-spec amendment recorded, 2026-11-28** (completing PR):
+  `specs/source-store/spec.md` §7 now carries the opts-bearing
+  `listStoredSources(entityId, opts?)` line and the new
+  `hasStoredSource(entityId, sourceRef)` bullet; its call count was
+  restated from three to four in the same edit (close-of-implementation
+  sweep finding).
 - **Owner approval, 2026-11-28** (msg 1576339514610426137): spec approved
   at head `5035b34e` with all three owner-gated items as-is:
   (1) default `limit = 200`, provisional, Errata timings to revisit;

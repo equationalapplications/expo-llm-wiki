@@ -328,7 +328,7 @@ an additive limit with its own ruling.
 
 ### 7. The read shape
 
-Three new calls on `WikiMemory`, all opt-in:
+Four new calls on `WikiMemory`, all opt-in:
 
 - `storeSource(entityId, { sourceRef, sourceHash, text })` — store or
   replace a source. `sourceHash` is the host's join key, exactly the value
@@ -392,7 +392,7 @@ Three new calls on `WikiMemory`, all opt-in:
   for it. `formatContext` prints the group under a `Sources` heading after
   the facts, and only when the group is present.
 
-Rule 2: an optional option plus an optional result field plus three new
+Rule 2: an optional option plus an optional result field plus four new
 methods is additive. A host on today's API sees no change on upgrade.
 
 ### 8. Export, import, OKF
