@@ -9,4 +9,9 @@ verification, as a step of the loop.
 - [ ] T4 — measured probe, record-only, timings into spec Errata
 - [ ] T5 — gates (tsc, full suite, docs build, #489 pin unedited), founding-doc sweep, cleanup commit (spec → Implemented, plan/LEDGER deleted), `gh pr ready 495`
 
-**What's in flight:** nothing — plan written 2026-11-28 ~15:55 ET; Opus plan-review r1 next, then T1.
+**What's in flight:** T1 (GLM-rail implementer child, RED-first brief at
+`.superpowers/sdd/source-store-paging/t1-brief.md`) dispatched 2026-11-28
+~16:05 ET. Plan-review cycle CONVERGED: r1 $0.5472 REQUEST CHANGES, r2
+delta $0.5436 REQUEST CHANGES (caught the lost M1 fold), r3 delta $0.5887
+**APPROVE WITH NITS 0/0** — nits folded, none touching binding semantics.
+Total $1.68/$8 ceiling.
