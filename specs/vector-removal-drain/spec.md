@@ -179,17 +179,26 @@ harmonization review):
    pass in its own short transaction, never inside the hard-delete
    transaction, and both cutoff reads share that transaction with the
    delete so a concurrent drain in another process cannot shift the cap
-   between the reads and the delete (r2-m2). Null cutoffs mean "no
+   between the reads and the delete (r2-m2). The DELETE additionally
+   carries the trigger's own atomic guard —
+   `AND NOT EXISTS (SELECT 1 FROM ${prefix}meta WHERE
+   key = 'external_index_in_use' AND value = '1')` (`schema.ts:213`
+   pattern, r3-m1) — so a marker that flips mid-transaction (another
+   process's setup prelude) cannot make the trim drop rows an external
+   index suddenly owes. Null cutoffs mean "no
    constraint from that side" — `min` is taken over the non-null cutoffs
    only (`Math.min(x, null)` is `0` in JS and would delete nothing); the
    method asserts `chunk <= cap` so the chunk side cannot be the looser
    bound. The valve step itself is BEST-EFFORT (r2-M2): a failed trim
-   (e.g. `SQLITE_BUSY`) is caught and deferred — never rethrown — so it
-   can never skip `syncedIds` filling, search sync, or turn a successful
-   prune into a failed one (the vacuum checkpoint's deferred-error pattern
-   is the in-file precedent, `MaintenanceService.ts:556-563`); it sits
-   after the retention block and before the vacuum block so the pages it
-   frees are reclaimed when vacuum runs. Index honesty: the partial index is
+   (e.g. `SQLITE_BUSY`) is caught, a `vector_removals_trim_failed`
+   diagnostic is emitted, and the error is never rethrown — the hand-off
+   at `MaintenanceService.ts:570-571` (`syncedIds` fill + `syncEntries`)
+   must still happen regardless (r3-M2; the vacuum checkpoint's
+   defer-then-report block is placement precedent only, `:556-563`); the
+   valve sits immediately BEFORE the vacuum block (after the
+   event-retention block, `:517-554`) so freed pages are reclaimed when
+   vacuum runs and the diagnostic order is deterministic for the
+   co-emission test (r3-m2). Index honesty: the partial index is
    `(entity_id, attempts, seq)` (`schema.ts:189-190`), so the cutoff
    subqueries SEARCH the index on `entity_id` and sort their (bounded,
    per-entity) candidate rows in a temp B-tree — accepted and documented;
@@ -202,14 +211,21 @@ existing `vector_removals_pending` partial index (`schema.ts:189-190`); no
 schema_version bump (the table is every-open idempotent,
 `schema.ts:174-176`).
 
-The new diagnostic reuses the existing detail vocabulary — `count`
+The new diagnostics re-use the existing detail vocabulary — `count`
 (`WikiDiagnosticDetail`, `types.ts:1072`, already carried by
 `event_retention_held`/`erase_tombstones_remaining`) plus the
 `oldestEnqueuedAt`/`maxAttempts` fields `external_deletion_pending` uses
-(`types.ts:1091-1094`) — no new detail field. It needs: a
-`WikiDiagnosticCode` entry (the union at `packages/core/src/types.ts:986-1044`),
-a severity-table row (`packages/core/src/utils/diagnostics.ts:18-77`), and a
-content-free message template (the `MESSAGE` record, same file `:80-139`).
+(`types.ts:1091-1094`) — no new detail field except `reason` (a
+content-free error-class string) for the failure code. TWO codes:
+`vector_removals_backlog` (the SET-branch warning above) and
+`vector_removals_trim_failed` (`warn`, `detail: { reason }` — emitted when
+the best-effort trim itself fails, mirroring `prune_checkpoint_incomplete`,
+`MaintenanceService.ts:574`) so a failed valve is visible on
+`onDiagnostic`, not just a console line (r3-M2). Each needs: a
+`WikiDiagnosticCode` entry (the union at
+`packages/core/src/types.ts:986-1044`), a severity-table row
+(`packages/core/src/utils/diagnostics.ts:18-77`), and a content-free
+message template (the `MESSAGE` record, same file `:80-139`).
 
 ## Scope ruling
 
@@ -245,8 +261,10 @@ content-free message template (the `MESSAGE` record, same file `:80-139`).
   `_runPrune` (gate-`none` only, best-effort, after the retention block).
 - `packages/core/src/repositories/VectorRemovalRepository.ts` —
   `trimPendingOverflow` (dual-cutoff, chunked; counts reuse `pendingStats`).
-- `packages/core/src/types.ts` — `vector_removals_backlog` diagnostic code.
-- `packages/core/src/utils/diagnostics.ts` — severity row + message template.
+- `packages/core/src/types.ts` — `vector_removals_backlog` +
+  `vector_removals_trim_failed` diagnostic codes.
+- `packages/core/src/utils/diagnostics.ts` — severity rows + message
+  templates (two codes).
 - `packages/core/__tests__/vectorRemovalValve.test.ts` — new focused valve
   suite.
 - `apps/docs/src/content/docs/guides/deleting-data.md` — drain-contract
@@ -286,10 +304,12 @@ Vitest, `openTestDatabase()` + `LEGACY_AUTO` helpers, raw-SQL asserts on
    evaluates the valve (diagnostic fires on a >500 backlog — proves no
    `prunableIds.length` or `retainSoftDeletedFor: null` short-circuit
    swallowed it).
-6. **Best-effort failure isolation (r2-M2):** inject a failing trim
-   (spy adapter throwing on the valve's transaction) → prune still
-   returns its result, `options.syncedIds` is filled, and the failure is
-   deferred/warned, never rethrown.
+6. **Best-effort failure isolation (r2-M2, r3-M2):** inject a failing trim
+   (executor throwing on the valve's transaction) → prune still returns
+   its result, `options.syncedIds` is filled, the error is NOT rethrown,
+   and one `vector_removals_trim_failed` (`warn`, `detail: { reason }`)
+   diagnostic is emitted — the failure is host-observable on
+   `onDiagnostic`.
 7. **Co-emission is intended:** with marker SET, prunable facts, and a
    >500 backlog, one prune pass may emit both `external_deletion_pending`
    (from the hookless drain) and `vector_removals_backlog` — pin both.
