@@ -1,6 +1,6 @@
 # Source store: paged listing and point existence probe (issue #491)
 
-**Status:** Draft — r2. R1 (rung 1, haiku depth-high): 2 MAJOR + 6 MINOR
+**Status:** Draft — r4 folded + T3 nits folded (r5). R1 (rung 1, haiku depth-high): 2 MAJOR + 6 MINOR
 folded, commit `e4aa561c`. R2 (rung 2, sonnet depth-xhigh, reviewed head
 `e4aa561c`): 2 MAJOR + 4 MINOR, all adjudicated REAL (doc cites verified
 live), folded commit `b99a7e37`. R3 (rung 3, haiku depth-max, reviewed
@@ -9,14 +9,23 @@ head `b99a7e37`): 1 MAJOR (lossy-normalization contract, probe + cursor)
 haiku depth-high over r3, reviewed head `070cb82f`): MAJOR confirmed
 FIXED; residual test-plan completions folded — named `Invalid limit`
 message + assertions for all three throws, lossy-cursor page test,
-unknown-key test, facade `assertEntityId` tests.
+unknown-key test, facade `assertEntityId` tests. R5 (T3 Opus doc gate,
+APPROVE WITH NITS, 0 blockers/0 majors, reviewed head `c98dc63e`): 6
+nits folded — banner honesty (this line), rule-2 cite scoped to schema
+with API additivity on semver, `null` keys defined-and-throwing + tests,
+Test plan §4 deduped with spy proof, default-limit test names its
+cursor, perf test declared record-only.
 **Date:** 2026-11-28.
 **Stage:** spec-only PR. `plan.md` and `LEDGER.md` open in this folder at
 implementation start, per `specs/README.md` step 2 — deferred, not omitted.
 **Base:** `17cf61d5` (branch `spec/491-source-store-paging`).
-**Intent check:** touches INTENT rule 2 ("Your database stays yours" — additive API: two
-new methods, one new optional parameter object, no schema change, no
-result-type change to existing calls) and rule 3 (entity scoping — preserved; every new query
+**Intent check:** INTENT rule 2 ("Your database stays yours") is touched
+only in its own domain: no schema change — no new table, column, or
+index; migrations are untouched. The API-additivity claim (two new
+methods, one new optional parameter object, no change to any existing
+call or result type) rests on semver, not on rule 2: nothing existing
+changes, so no BREAKING CHANGE. Rule 3 (entity scoping) is met by both
+new queries, which key on `entity_id` first. (entity scoping — preserved; every new query
 filters `entity_id` in the `WHERE` clause). Source-store §4/§7 extend; §6
 and §10 stay true.
 
@@ -122,16 +131,19 @@ The result element type stays `StoredSourceSummary`
   characters, so `'a/b.md'` normalizes to `'ab.md'`. The cursor answers
   for its normalized form — the same rule every boundary call follows,
   because stored refs are normalized at write time, so only normalized
-  forms exist in the table. A non-string value, or one that normalizes
-  to empty, throws `new Error('Invalid afterSourceRef')` before any
-  query. Rationale:
+  forms exist in the table. `null` is a defined value, not absent: a
+  `null` cursor throws `new Error('Invalid afterSourceRef')` before any
+  query, exactly like any other non-string. A non-string value, or one
+  that normalizes to empty, throws the same error before any query. Rationale:
   a paging cursor is a value the host read from a previous page; a cursor
   that names nothing is a programming error, not a state. This matches
   `storeSource`'s throw-on-invalid-ref convention, not
   `getStoredSource`'s null convention — a silently empty page would read
   as "past the end" and stop a host's walk one page early.
 - **`limit` validation.** `limit` must satisfy `Number.isSafeInteger`
-  and be at least 1. This one check subsumes every bad shape — 0,
+  and be at least 1; `null` is a defined value and fails this check —
+  options built from JSON carry `null` for "unset", and the answer is a
+  loud `Invalid limit`, not a silent mode switch. This one check subsumes every bad shape — 0,
   negative, `NaN`, `Infinity`, `1e20`, `Number.MAX_VALUE`, a non-number —
   because none is a safe integer of at least 1. No floor, no clamp, no
   upper bound beyond safe-integer range: a value beyond int64 range would
@@ -230,7 +242,7 @@ exactly as shipped, and this cycle must not edit it.
 
 ## INTENT alignment
 
-Rule 2 ("Your database stays yours" — additive changes only): no table, no
+Rule 2 ("Your database stays yours"): no table, no
 column, no index changes. Two new methods and one optional parameter
 object extend the API; an optional parameter is additive, and the
 opts-absent path must stay byte-identical (Proposed change pins it).
@@ -313,9 +325,11 @@ No dependency is added. `package.json` is untouched.
    - `opts = {}`: same as absent.
    - Unknown key: `{ cursor: 'x' }` returns the full listing, row for
      row identical to `{}` — the ignore rule above is pinned.
-   - Default-limit pin: seed more than 200 documents, call with only
-     `afterSourceRef` set (no `limit`) and assert exactly 200 rows in
-     order — the default exists and applies.
+   - Default-limit pin: seed 251 documents named `d0000.md`…`d0250.md`,
+     call with only `afterSourceRef: '-'` (no `limit`) — a hyphen (0x2D)
+     sorts before every digit and letter and survives normalization —
+     and assert exactly 200 rows in order starting at `d0000.md`. The
+     default exists and applies.
    - `undefined`-key shapes over a store of at least 201 documents:
      `{ limit: undefined }` and `{ afterSourceRef: undefined }` each
      return every row, not a 200-row page — the absent rule is real,
@@ -323,16 +337,17 @@ No dependency is added. `package.json` is untouched.
    - Lossy cursor: store `'ab.md'`, page with
      `afterSourceRef: 'a/b.md'`, and assert the page starts at the row
      after `'ab.md'` — the cursor answered for its normalized form.
-4. **Invalid arguments.** `limit` of 0, −1, `NaN`, `Infinity`, `1e20`,
-   `Number.MAX_VALUE`, and `'10'` each throw before any query, asserting
-   the message `Invalid limit`; a non-string `afterSourceRef` and
-   `'///'` assert `Invalid afterSourceRef`; `opts` of `null` and `42`
-   assert `Invalid opts`; `afterSourceRef` of `''`,
-   `'///'` (normalizes away), and a non-string each throw, asserting the
-   message `Invalid afterSourceRef`. This follows
-   the engine's rule-6 convention (source-store §7): policy refusals
-   return results, invalid arguments throw — and a paging cursor or limit
-   is an argument, not a policy question.
+4. **Invalid arguments.** One list, one clause: `limit` of 0, −1,
+   `NaN`, `Infinity`, `1e20`, `Number.MAX_VALUE`, and `'10'` assert
+   `Invalid limit`; `afterSourceRef` of `''`, `'///'`, and `42` assert
+   `Invalid afterSourceRef`; `opts` of `null` and `42` assert
+   `Invalid opts`; `{ afterSourceRef: null }` and `{ limit: null }`
+   throw (`null` is defined, not absent) — one test per key.
+   "Before any query" is proved by a spy on the adapter's read method
+   with a zero-calls assertion after each throw. This follows the
+   engine's rule-6 convention (source-store §7): policy refusals return
+   results, invalid arguments throw — and a paging cursor or limit is an
+   argument, not a policy question.
 5. **`hasStoredSource` behavior and the passthrough guards.** Stored ref → `true`. Never-stored ref →
    `false`. Blank or normalizes-away ref (`''`, `'///'`) → `false`, no
    throw. Lossy-but-non-empty input answers for its normalized form:
@@ -349,8 +364,11 @@ No dependency is added. `package.json` is untouched.
 6. **Measured probe (recorded in Errata).** Seed a scratch database (the
    repo's adapter, in-memory or file-backed as the test harness allows)
    with 5,000 documents and 3 passages each through raw SQL, mirroring the
-   #489 lane's perf fixture. Measure the paged query (one page of 200) and
-   the point probe. The spec publishes no timing figures at Draft; the
+   #489 lane's perf fixture (reuse its file-backed setup). Measure the
+   paged query (one page of 200) and the point probe. No timing
+   assertion: the test records the numbers and asserts nothing about
+   speed, so a slow CI machine cannot fail it — the Errata figures are
+   the deliverable. The spec publishes no timing figures at Draft; the
    completing PR records the measured repo-run timings in this spec's
    Errata section — the durable home rule. The Evidence section's plan
    lines are query shapes, not measurements.
