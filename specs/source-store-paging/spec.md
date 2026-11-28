@@ -1,0 +1,302 @@
+# Source store: paged listing and point existence probe (issue #491)
+
+**Status:** Draft.
+**Date:** 2026-11-28.
+**Base:** `17cf61d5` (branch `spec/491-source-store-paging`).
+**Intent check:** touches INTENT rule 2 (additive API — two new methods, one
+new optional parameter object, no schema change, no result-type change to
+existing calls) and rule 3 (entity scoping — preserved; every new query
+filters `entity_id` in the `WHERE` clause). Source-store §4/§7 extend; §6
+and §10 stay true.
+
+## Problem
+
+`WikiMemory.listStoredSources(entityId)` returns the whole namespace. A host
+that wants one page, or that only asks "does this ref exist?", must list
+every stored source. At large stores that read is linear in the store size
+for a point question. SynapseTree today answers both questions with direct
+SQL against `llm_wiki_source_documents` / `llm_wiki_source_passages`
+(keyset paging on `source_ref`, a point `(entity_id, source_ref)` lookup).
+Issue #491 asks for the supported API that retires that workaround.
+
+## Root cause (with evidence)
+
+The API surface has no paged variant and no existence probe. The live tree
+at `17cf61d5` verifies every line below.
+
+1. **The listing is all-or-nothing.** `listStoredSources(entityId)` takes
+   no options and runs one unbounded query
+   (`packages/core/src/services/SourceStoreService.ts:112-124`); the SQL
+   orders by `d.source_ref COLLATE BINARY` and carries no `LIMIT`
+   (`SourceStoreService.ts:22-29`). The passthrough sits at
+   `packages/core/src/WikiMemory.ts:1198-1201`.
+2. **No existence probe exists.** The closest read is
+   `getStoredSource(entityId, sourceRef)`, which returns the full text or
+   `null` (`SourceStoreService.ts:88-110`). A probe through it transfers
+   the whole document text to answer one bit.
+3. **The index the paging needs already exists.** The schema carries a
+   plain UNIQUE index on `(entity_id, source_ref)`:
+   `CREATE UNIQUE INDEX IF NOT EXISTS ${prefix}idx_source_documents_ref ON
+   ${prefix}source_documents (entity_id, source_ref)`
+   (`packages/core/src/db/schema.ts:358`; the v17 migration creates the
+   same index, `packages/core/src/db/migrations.ts:428-429`; the table DDL
+   is `schema.ts:71-82`). Keyset paging on `source_ref` can seek this index.
+4. **The point lookup already plans on that index.** A
+   `SELECT … WHERE entity_id = ? AND source_ref = ?` plans as
+   `SEARCH source_documents USING INDEX idx_source_documents_ref
+   (entity_id=? AND source_ref=?)` (EXPLAIN QUERY PLAN, scratch in-memory
+   SQLite with the repo's schema DDL and indexes, better-sqlite3,
+   2026-11-28 — see Evidence).
+5. **Normalization applies at the boundary.** `normalizeSourceRef` deletes
+   every character outside `[A-Za-z0-9._\- ]` and truncates at 255
+   (`packages/core/src/utils/pure.ts:907-911`); a null return means the
+   input named nothing. `storeSource` throws on a normalized-away
+   `sourceRef` (`SourceStoreService.ts:61-64`); `getStoredSource` returns
+   `null` (`SourceStoreService.ts:93-94`).
+6. **One row per `(entity_id, source_ref)` is a schema guarantee.** The
+   UNIQUE index in 3 forbids a second row for the same pair, so a ref
+   cannot be stored twice under two hashes; a changed copy replaces the
+   row (source-store §5). A hash-blind existence probe is therefore
+   unambiguous.
+
+## Evidence
+
+Scratch in-memory SQLite (better-sqlite3), schema DDL and all three store
+indexes mirrored from `schema.ts`, 2026-11-28, on this machine:
+
+- Paged listing shape
+  `… WHERE d.entity_id = ? AND d.source_ref > ? … LIMIT ?` plans as
+  `SEARCH d USING INDEX idx_source_documents_ref (entity_id=? AND
+  source_ref>?)`, with the correlated count still on
+  `idx_source_passages_doc (document_id=?)`. The keyset predicate seeks
+  the index; it does not scan past it.
+- Point probe `SELECT id FROM … WHERE entity_id = ? AND source_ref = ?`
+  plans as `SEARCH source_documents USING INDEX idx_source_documents_ref
+  (entity_id=? AND source_ref=?)`.
+- The unchanged full listing keeps its plan
+  (`idx_source_documents_ref (entity_id=?)` for the outer probe). The
+  shipped plan-pin test
+  (`packages/core/__tests__/sourceStoreRead.test.ts:133-146`) must keep
+  passing unmodified: it pins the `+p.entity_id` unary term in
+  `listStoredSourcesSql` (`SourceStoreService.ts:19-21,25`) — a
+  load-bearing plan pin from the #489 lane. This cycle must not touch it.
+
+Repo-run timings for both new queries against a seeded scratch database are
+promised in the Test plan and recorded in Errata by the completing PR (the
+durable home rule; source-store-passage-count followed the same pattern).
+
+## Proposed change
+
+Two additive read methods on `SourceStoreService`, passed through
+`WikiMemory`. No schema change. No change to any existing call.
+
+### 1. Paged listing: `listStoredSources(entityId, opts?)`
+
+Signature: `listStoredSources(entityId: string, opts?: {
+afterSourceRef?: string; limit?: number }): Promise<StoredSourceSummary[]>`.
+The result element type stays `StoredSourceSummary`
+(`packages/core/src/types.ts:1301-1308`) unchanged.
+
+- **Predicate form.** Keyset paging: `AND d.source_ref > ?` appended to the
+  existing `WHERE d.entity_id = ?`, with `LIMIT ?`. The compared value is
+  the previous page's last `sourceRef`. `source_ref` values are already
+  normalized, so the SQL text order (`COLLATE BINARY`) is the only order
+  in the table, and `>` reproduces the listing's order exactly. The
+  Evidence section pins this shape on `idx_source_documents_ref`.
+- **Normalization of `afterSourceRef`.** The value normalizes through
+  `normalizeSourceRef` first. A non-string value, or one that normalizes
+  to empty, throws an invalid-argument error before any query. Rationale:
+  a paging cursor is a value the host read from a previous page; a cursor
+  that names nothing is a programming error, not a state. This matches
+  `storeSource`'s throw-on-invalid-ref convention, not
+  `getStoredSource`'s null convention — a silently empty page would read
+  as "past the end" and stop a host's walk one page early.
+- **`limit` validation.** `limit` must be a number, finite, and, after
+  `Math.floor`, at least 1. Anything else — 0, negative, `NaN`,
+  `Infinity`, a non-number — throws an invalid-argument error. Rationale:
+  a paging call with an unusable limit must not silently degrade to the
+  full listing the call exists to avoid.
+- **Absent or empty options keep the current contract byte-identical.**
+  When `opts` is absent or `{}`, the method runs the exact shipped SQL —
+  the same `listStoredSourcesSql(prefix)` string, unmodified — and returns
+  the full listing. No `LIMIT`, no cursor predicate. This is additive rule
+  2: a host on today's API sees no change. A page over a whole namespace
+  must be reachable only by passing a `limit`.
+- **Default limit.** `limit` defaults to 200 when `opts` carries paging
+  but omits `limit`. Rationale and rejected alternatives below.
+- **`passage_count` stays.** Paged rows keep the correlated
+  `passageCount`. It is a shipped §4 result contract
+  (`specs/source-store/spec.md` §7 lists it in the result shape), and the
+  #489 lane already made it cheap: the count probes
+  `idx_source_passages_doc` per returned row, and `LIMIT` bounds the
+  number of probes. Dropping it would break the result shape or force a
+  second type.
+
+Implementation shape: extend `listStoredSourcesSql(prefix)` with optional
+paging arguments that append the cursor predicate and `LIMIT`. With no
+paging arguments the builder must return the byte-identical shipped
+string, so the existing plan-pin test passes without edits. The builder
+stays exported from `SourceStoreService.ts`, not `src/index.ts`.
+
+### 2. Point probe: `hasStoredSource(entityId, sourceRef)`
+
+Signature: `hasStoredSource(entityId: string, sourceRef: string):
+Promise<boolean>`.
+
+- **Normalize first.** `normalizeSourceRef` applies at the boundary. A
+  non-string value or one that normalizes to empty returns `false` — the
+  `getStoredSource` convention (`SourceStoreService.ts:93-94`). A ref that
+  names nothing is not stored; `false` is the truthful answer, and the
+  probe exists to be called in bulk, so it must not throw per-ref.
+- **Probe the document row only.** One query:
+  `SELECT id FROM ${prefix}source_documents WHERE entity_id = ? AND
+  source_ref = ?`. Existence of the document, not of passages. The plan
+  seeks `idx_source_documents_ref` (Evidence).
+- **Hash-blind by design.** The probe takes no hash and answers `true` for
+  the ref under whatever hash is stored. The UNIQUE index on
+  `(entity_id, source_ref)` (`schema.ts:358`) makes one row per pair the
+  only possible state, so the answer is unambiguous: a ref whose copy was
+  replaced by a changed copy is still stored. A host that needs the hash
+  must use `getStoredSource` or the listing.
+- **No write lock.** A plain read, like `getStoredSource`. No
+  `acquireLock('store', …)` call; reads never take the store lock
+  (source-store §10 guards writes only).
+
+### Additive rule-2 statement
+
+Both additions are new optional parameters on one method and one new
+method. `listStoredSources(entityId)` with one argument behaves exactly as
+shipped. A host compiled against today's types sees no change, no new
+required field, and no schema migration.
+
+## Scope ruling
+
+The owner ruled 2026-11-28 (issue #491): the #489 PR shipped the SQL index
+fix only; the API additions here need their own source-store spec cycle
+against `specs/source-store/` §4 and §7. This spec is that cycle's spec.
+Nothing here reopens the #489 query shape: the `+p.entity_id` term stays
+exactly as shipped, and this cycle must not edit it.
+
+## INTENT alignment
+
+Rule 2 ("your data, your schema" — additive changes only): no table, no
+column, no index changes. Two new methods and one optional parameter
+object extend the API; an optional parameter is additive, and the
+opts-absent path must stay byte-identical (Proposed change pins it).
+Rule 3 (entity isolation): both new queries filter `entity_id` in the
+`WHERE` clause — the paged query keeps `WHERE d.entity_id = ?` and the
+probe carries `entity_id = ?` — so source-store §10's letter ("every query
+on them filters by it in the `WHERE` clause") stays literally true for
+both. Rules 1 and 7: neither addition makes a model call or spends tokens.
+Rule 6: the probe's normalize-to-`false` path is a content-free answer,
+not a diagnostic; the paging path's invalid-argument throws follow the
+engine's rule-6 line that only invalid arguments throw, and a busy lock
+cannot arise because no lock is taken. No rule contradicts the change.
+
+## Files touched
+
+- `packages/core/src/services/SourceStoreService.ts` — extend
+  `listStoredSourcesSql(prefix)` with optional paging arguments (no-args
+  output byte-identical); add the paging logic and validation to
+  `listStoredSources`; add `hasStoredSource`.
+- `packages/core/src/WikiMemory.ts` — passthroughs: optional `opts` on
+  `listStoredSources`, new `hasStoredSource` (next to
+  `WikiMemory.ts:1193-1201`).
+- `packages/core/src/types.ts` — new exported `ListStoredSourcesOptions`
+  interface (`{ afterSourceRef?: string; limit?: number }`);
+  `StoredSourceSummary` unchanged.
+- `packages/core/__tests__/sourceStoreRead.test.ts` — the paging and probe
+  tests below, added beside the existing suites; no existing test edited.
+
+No dependency is added. `package.json` is untouched.
+
+## Test plan
+
+1. **Existing plan pin stays intact.** The shipped plan-pin test
+   (`sourceStoreRead.test.ts:133-146`) must pass unmodified: the
+   `+p.entity_id` term and the `idx_source_passages_doc` probe are the
+   #489 lane's load-bearing pins. The no-args builder output must stay
+   byte-identical, so the test needs no edit; a new assertion pins that
+   equality (`listStoredSourcesSql(PREFIX)` before and after the change).
+2. **Paged plan pin.** Build the store through the test file's `setup()`
+   helper. Seed documents through `storeSource`. Run `EXPLAIN QUERY PLAN`
+   over the paged builder output with `['E', 'cursor', LIMIT]` bindings.
+   Assert the plan names `idx_source_documents_ref` with both
+   `(entity_id=? AND source_ref>?)` terms. Assert the correlated count
+   still names `idx_source_passages_doc`.
+3. **Paging semantics.** All through the public method:
+   - First page: `limit` rows in `source_ref COLLATE BINARY` order.
+   - Exact boundary: N stored rows, `limit = N` → one page, all N rows.
+   - Past the end: `afterSourceRef` = the last ref of the full listing →
+     empty array, not an error.
+   - `limit = 1` walk over N rows in normalized order: each page's first
+     ref equals the previous page's last ref's successor; the walk
+     terminates.
+   - Duplicate-free total coverage: the `limit = 1` walk's refs, joined,
+     equal the full listing's refs exactly.
+   - Opts absent: full listing identical, row for row, to a fixture built
+     from `storeSource` calls — the byte-identical rule-2 pin.
+   - `opts = {}`: same as absent.
+4. **Invalid arguments.** `limit` of 0, −1, `NaN`, `Infinity`, and
+   `'10'` each throw before any query; `afterSourceRef` of `''`,
+   `'///'` (normalizes away), and a non-string each throw. This follows
+   the engine's rule-6 convention (source-store §7): policy refusals
+   return results, invalid arguments throw — and a paging cursor or limit
+   is an argument, not a policy question.
+5. **`hasStoredSource` behavior.** Stored ref → `true`. Never-stored ref →
+   `false`. Blank or normalizes-away ref (`''`, `'///'`) → `false`, no
+   throw. Ref stored under a different entity → `false`. A changed copy
+   (same ref, new hash, re-stored) → `true` — pinned by the schema: the
+   UNIQUE index on `(entity_id, source_ref)` (`schema.ts:358`) makes one
+   row per pair the only possible state, so a second hash per ref cannot
+   exist and the probe needs no hash parameter. Probe does not throw when
+   other entities hold rows.
+6. **Measured probe (recorded in Errata).** Seed a scratch database (the
+   repo's adapter, in-memory or file-backed as the test harness allows)
+   with 5,000 documents and 3 passages each through raw SQL, mirroring the
+   #489 lane's perf fixture. Measure the paged query (one page of 200) and
+   the point probe. The spec publishes these numbers as planning-session
+   scratch figures only; the completing PR records the final repo-run
+   timings in this spec's Errata section — the durable home rule —
+   superseding them.
+7. **Full suite.** `pnpm test` must pass. `pnpm exec tsc --noEmit` must
+   pass with zero errors.
+
+## Rejected alternatives
+
+- **Offset paging (`LIMIT ? OFFSET ?`).** Rejected: each page re-scans and
+  discards the skipped rows, cost grows with page depth, and a concurrent
+  `storeSource` between pages shifts the window. The keyset predicate
+  seeks `idx_source_documents_ref` at any depth (Evidence).
+- **Default limit of 100 or 500.** Rejected. 100 pages a 5,000-doc store
+  into 50 round trips; 500 rows at ~100 bytes of summary plus a
+  sub-ms count probe each is an unneededly large single event-loop
+  holding. 200 halves the 100 case and keeps one page well under the
+  event-loop budget the #489 numbers imply; the value is owner-gated and
+  one line to change.
+- **`limit: 0` or invalid `limit` falls back to the default.** Rejected:
+  `limitOr`-style silent fallback (`SourceStoreService.ts:14-16`) fits
+  config defaults, not call arguments. A caller that passes `limit: 0`
+  asked for zero rows or made a mistake; silence would hide the mistake.
+- **Normalized-away `afterSourceRef` treated as absent (start over).**
+  Rejected: a dropped cursor silently restarts the walk and can loop a
+  paging host forever. Throw instead.
+- **`hasStoredSource` returns the hash or the row.** Rejected: the ask is
+  a boolean probe; anything richer duplicates `getStoredSource`.
+- **Probe normalizes to a throw.** Rejected: bulk callers probe many refs;
+  per-ref throws force try/catch per call. `false` is the truthful,
+  content-free answer and matches `getStoredSource`.
+- **Drop `passage_count` from paged rows (a leaner page type).**
+  Rejected: it splits the result type, breaks the §7 result contract, and
+  saves a probe that costs sub-ms per returned row and that `LIMIT`
+  already bounds.
+- **Take the `store` lock around either read.** Rejected: source-store §10
+  guards writes; `getStoredSource` reads unlocked, and both new reads are
+  single-statement reads on the same tables.
+
+## Errata
+
+- (Empty at Draft. The completing PR records here: repo-run timings for
+  the paged query and the point probe against the seeded scratch
+  database, superseding the Evidence section's planning-session plan-pin
+  figures; and any owner rulings taken during the cycle.)
