@@ -1,5 +1,5 @@
 import type {
-  SQLiteAdapter, StoredSource, StoredSourceSummary, StoreSourceResult, WikiDiagnostic, WikiOptions,
+  SQLiteAdapter, ListStoredSourcesOptions, StoredSource, StoredSourceSummary, StoreSourceResult, WikiDiagnostic, WikiOptions,
 } from '../types';
 import type { JobManager } from './JobManager';
 import { emitDiagnostic, type WikiDiagnosticInput } from '../utils/diagnostics';
@@ -15,18 +15,31 @@ function limitOr(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : fallback;
 }
 
-/** SQL for the stored-source listing; one `?` binds entity_id.
+/** SQL for the stored-source listing. No-args: one `?` binds entity_id.
+ * Paging with a cursor adds a second `?` (cursor) before ORDER BY; a
+ * paging limit adds a final `?` (limit) after ORDER BY — bind in that
+ * order.
  * The unary + on p.entity_id is a value no-op but keeps the term off
  * idx_source_passages_entity (spec: specs/source-store-passage-count) —
- * do not "tidy" it away; the plan-pin test fails if it disappears. */
-export function listStoredSourcesSql(prefix: string): string {
+ * do not "tidy" it away; the plan-pin test fails if it disappears.
+ * With `paging`, the keyset predicate `AND d.source_ref > ?` goes between
+ * `WHERE d.entity_id = ?` and `ORDER BY` and `LIMIT ?` follows the
+ * `ORDER BY` (specs/source-store-paging: a predicate after ORDER BY builds
+ * SQL SQLite silently mis-executes). Without paging the output is the
+ * byte-identical shipped string. */
+export function listStoredSourcesSql(prefix: string, paging?: { hasCursor: boolean }): string {
+  const cursorPredicate = paging?.hasCursor ? '\n         AND d.source_ref > ?' : '';
+  const limitClause = paging ? '\n       LIMIT ?' : '';
   return `SELECT d.source_ref, d.source_hash, d.char_count, d.created_at,
               (SELECT COUNT(*) FROM ${prefix}source_passages p
                 WHERE p.document_id = d.id AND +p.entity_id = d.entity_id) AS passage_count
        FROM ${prefix}source_documents d
-       WHERE d.entity_id = ?
-       ORDER BY d.source_ref COLLATE BINARY`;
+       WHERE d.entity_id = ?${cursorPredicate}
+       ORDER BY d.source_ref COLLATE BINARY${limitClause}`;
 }
+
+/** Default page size when opts carries paging but omits limit (owner-gated, spec source-store §7). */
+const DEFAULT_LIST_PAGE_LIMIT = 200;
 
 /** Source store write path (spec source-store §5, §7, §9). */
 export class SourceStoreService {
@@ -109,11 +122,56 @@ export class SourceStoreService {
     };
   }
 
-  /** Spec §4/§7: full store listing, including sources stored with no ingest. */
-  async listStoredSources(entityId: string): Promise<StoredSourceSummary[]> {
+  /** Spec source-store-paging §2: point probe — true iff the document row exists for the
+   * normalized ref. Plain read, no write lock, hash-blind: the UNIQUE index on
+   * (entity_id, source_ref) makes one row per pair the only possible state, so a
+   * re-stored changed copy is still stored. Blank/non-string refs return false (no throw). */
+  async hasStoredSource(entityId: string, sourceRef: string): Promise<boolean> {
+    const ref = normalizeSourceRef(sourceRef);
+    if (!ref) return false;
+    const row = await this.db.getFirstAsync<{ id: string }>(
+      `SELECT id FROM ${this.prefix}source_documents WHERE entity_id = ? AND source_ref = ?`,
+      [entityId, ref],
+    );
+    return row !== undefined && row !== null;
+  }
+
+  /** Spec §4/§7: full store listing, including sources stored with no ingest.
+   * With `opts` (spec source-store §7): keyset paging in source_ref
+   * COLLATE BINARY order; validation order opts shape → afterSourceRef →
+   * limit, each a named throw before any query. `Number.isSafeInteger`
+   * subsumes 0/negative/NaN/Infinity/non-number limits. */
+  async listStoredSources(
+    entityId: string,
+    opts?: ListStoredSourcesOptions,
+  ): Promise<StoredSourceSummary[]> {
+    let cursor: string | undefined;
+    let limit: number | undefined;
+    if (opts !== undefined) {
+      if (opts === null || typeof opts !== 'object' || Array.isArray(opts)) {
+        throw new Error('Invalid opts');
+      }
+      if (opts.afterSourceRef !== undefined) {
+        const normalized = normalizeSourceRef(opts.afterSourceRef);
+        if (!normalized) throw new Error('Invalid afterSourceRef');
+        cursor = normalized;
+      }
+      if (opts.limit !== undefined) {
+        const raw = opts.limit as unknown;
+        if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < 1) {
+          throw new Error('Invalid limit');
+        }
+        limit = raw;
+      }
+    }
+    const paging = cursor !== undefined || limit !== undefined;
+    const sql = listStoredSourcesSql(this.prefix, paging ? { hasCursor: cursor !== undefined } : undefined);
+    const bindings = paging
+      ? (cursor !== undefined ? [entityId, cursor, limit ?? DEFAULT_LIST_PAGE_LIMIT] : [entityId, limit ?? DEFAULT_LIST_PAGE_LIMIT])
+      : [entityId];
     const rows = await this.db.getAllAsync<{
       source_ref: string; source_hash: string; char_count: number; created_at: number; passage_count: number;
-    }>(listStoredSourcesSql(this.prefix), [entityId]);
+    }>(sql, bindings);
     return rows.map((r) => ({
       sourceRef: r.source_ref,
       sourceHash: r.source_hash,

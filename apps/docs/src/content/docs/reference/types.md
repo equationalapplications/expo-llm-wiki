@@ -165,6 +165,13 @@ interface StoredSourceSummary {   // one entry of listStoredSources()
   storedAt: number;
 }
 
+interface ListStoredSourcesOptions {  // listStoredSources(entityId, opts?)
+  afterSourceRef?: string;            // keyset cursor: the last sourceRef of the previous page
+  limit?: number;                     // in paging mode: default 200; invalid args throw
+}
+// A defined afterSourceRef or limit starts paging. Omitted opts, {}, or
+// { limit: undefined } returns the full, unpaged listing.
+
 interface SourcePassage {         // one windowed passage in a read() sources group
   entityId: string;
   sourceRef: string;

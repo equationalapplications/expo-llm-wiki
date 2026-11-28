@@ -1,6 +1,8 @@
 # The source store
 
-**Status:** Implemented (2026-11-15, PR #396).
+**Status:** Implemented (2026-11-15, PR #396); §7 amended 2026-11-28
+by source-store-paging (opts-bearing `listStoredSources` +
+`hasStoredSource`, issue #491).
 **Date:** 2026-11-14 (Step-0 code reads done 2026-11-14 at `main` `92878cc3`, `packages/core` 9.1.0, schema v16).
 **Issue:** [#390](https://github.com/equationalapplications/expo-llm-wiki/issues/390). Roadmap step 4 (`docs/ROADMAP.md`).
 **Owner rulings this spec answers:** 2026-11-14 — scope is the store only; `ingestDocument()` does not change; a host that does not use the store sees no change on upgrade. Working memory, extraction that reads from the store, and librarian-replaceable document facts are named exploratory and stay out.
@@ -328,7 +330,7 @@ an additive limit with its own ruling.
 
 ### 7. The read shape
 
-Three new calls on `WikiMemory`, all opt-in:
+Four new calls on `WikiMemory`, all opt-in:
 
 - `storeSource(entityId, { sourceRef, sourceHash, text })` — store or
   replace a source. `sourceHash` is the host's join key, exactly the value
@@ -344,10 +346,17 @@ Three new calls on `WikiMemory`, all opt-in:
   per-entity write lock is busy, the call throws `WikiBusyError` like every
   engine operation — a busy lock is neither a policy refusal nor an
   invalid argument (§10).
-- `listStoredSources(entityId)` — list what is stored:
-  `sourceRef`, `sourceHash`, `charCount`, `passageCount`, `storedAt`.
+- `listStoredSources(entityId, opts?)` — list what is stored:
+  `sourceRef`, `sourceHash`, `charCount`, `passageCount`, `storedAt`. With
+  `opts: { afterSourceRef?: string; limit?: number }` the listing pages in
+  `source_ref` order (keyset paging; default `limit` 200); invalid
+  arguments throw before any query, and absent or empty `opts` keeps the
+  full listing.
 - `getStoredSource(entityId, sourceRef)` — return one source's text as
   handed: `{ sourceRef, sourceHash, text, charCount, storedAt }` or `null`.
+- `hasStoredSource(entityId, sourceRef)` — return whether the ref is
+  stored: `Promise<boolean>`. Hash-blind point probe on the normalized
+  ref; a ref that normalizes to empty returns `false`.
 - Search rides `read()`: a new optional `read()` option,
   `sources: { query: string; maxPassages?: number; charBudget?: number }`.
   When the option is present, the returned `MemoryBundle` gains an additive,
@@ -385,8 +394,10 @@ Three new calls on `WikiMemory`, all opt-in:
   for it. `formatContext` prints the group under a `Sources` heading after
   the facts, and only when the group is present.
 
-Rule 2: an optional option plus an optional result field plus three new
-methods is additive. A host on today's API sees no change on upgrade.
+Rule 2 (schema) is met: this change adds no table, column or index. The
+API additions — an optional option, an optional result field, four new
+methods — are additive under semver: a host on today's API sees no
+change on upgrade.
 
 ### 8. Export, import, OKF
 
@@ -536,7 +547,8 @@ No dependency is added. `package.json` is untouched by this cycle.
 Rule 11: cheap targeted tests; no accuracy or cost claim is published.
 
 1. **No-model proof.** A spy on the model hook fails if it fires during
-   `storeSource`, `getStoredSource`, or `listStoredSources`. For a `read()`
+   `storeSource`, `getStoredSource`, `listStoredSources`, or
+   `hasStoredSource`. For a `read()`
    with the `sources` option, the spy must count no model calls beyond what
    the same read without `sources` performs — the sources group adds none
    (the fact-query embedding of a plain read is pre-existing, not a source
