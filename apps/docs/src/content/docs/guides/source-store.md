@@ -1,6 +1,6 @@
 ---
 title: Source text store
-description: Store the verbatim text behind your facts and quote it back — storeSource, getStoredSource, and reading stored passages with read().
+description: Store the verbatim text behind your facts and quote it back — storeSource, getStoredSource, paged listing, point probes, and reading stored passages with read().
 sidebar:
   order: 3.5
 ---
@@ -14,7 +14,8 @@ Two releases are involved:
 - **9.1.0** added *source pointers* on librarian facts — a stored reference to the event a fact came
   from, plus its grounding-verified quote. See [OKF import & export → What round-trips](/expo-llm-wiki/guides/okf/#what-round-trips).
 - **9.2.0** added the store itself: `storeSource()`, `getStoredSource()`, `listStoredSources()`,
-  stored passages in `read()`, and stored text in dumps. Everything below is 9.2.0.
+  stored passages in `read()`, and stored text in dumps. Everything below is 9.2.0 unless a
+  section says otherwise.
 
 For the vocabulary — *Sources* as a memory layer beside facts and events — see the
 [glossary](/expo-llm-wiki/reference/glossary/).
@@ -66,7 +67,7 @@ const list = await wiki.listStoredSources('user-123');
 
 ## Page through the listing
 
-A large namespace can be walked in pages. `afterSourceRef` is the last `sourceRef` of the
+Added after 9.19.0. A large namespace can be walked in pages. `afterSourceRef` is the last `sourceRef` of the
 previous page; the next page starts after it in `source_ref` order. `limit`
 defaults to 200. Paging starts only when a defined `afterSourceRef` or
 `limit` is present; `{}` or `{ limit: undefined }` returns the full listing.
@@ -77,7 +78,8 @@ let after;
 do {
   const page = await wiki.listStoredSources('user-123', { afterSourceRef: after, limit: 200 });
   all.push(...page);
-  after = page.length ? page[page.length - 1].sourceRef : undefined;
+  if (page.length < 200) break;
+  after = page[page.length - 1].sourceRef;
 } while (after !== undefined);
 ```
 
@@ -86,7 +88,7 @@ Call with no `opts` for the full listing, exactly as before. An invalid `afterSo
 
 ## Check one ref exists
 
-`hasStoredSource` answers one bit without returning text. It is hash-blind: the ref under
+Added after 9.19.0. `hasStoredSource` answers one bit without returning text. It is hash-blind: the ref under
 whatever hash is stored counts as stored. Refs normalize first, and a blank ref is `false`.
 
 ```ts

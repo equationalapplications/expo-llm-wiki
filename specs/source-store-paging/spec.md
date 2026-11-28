@@ -316,7 +316,8 @@ No dependency is added. `package.json` is untouched.
    the existing plan-pin test (`sourceStoreRead.test.ts:133-146`) stays
    untouched — it keeps importing `listStoredSourcesSql`.
 2. **Paged plan pin.** Build the store through the test file's `setup()`
-   helper. Seed documents through `storeSource`. Run `EXPLAIN QUERY PLAN`
+   helper; seeding is not required for the plan check (the plan depends
+   on the schema, not the rows). Run `EXPLAIN QUERY PLAN`
    over the paged builder output with `['E', 'cursor', LIMIT]` bindings.
    Assert the plan names `idx_source_documents_ref` with both
    `(entity_id=? AND source_ref>?)` terms. Assert the correlated count
@@ -361,9 +362,9 @@ No dependency is added. `package.json` is untouched.
    `Invalid limit`; `afterSourceRef` of `''`, `'///'`, and `42` assert
    `Invalid afterSourceRef`; `opts` of `null` and `42` assert
    `Invalid opts`; `{ afterSourceRef: null }` and `{ limit: null }`
-   throw (`null` is defined, not absent) — one test per key.
-   "Before any query" is proved by a spy on the adapter's read method
-   with a zero-calls assertion after each throw. This follows the
+   throw (`null` is defined, not absent) — one test covering both null
+   keys. "Before any query" is proved by a spy on the adapter's read
+   method with a zero-calls assertion after the throw cases. This follows the
    engine's rule-6 convention (source-store §7): policy refusals return
    results, invalid arguments throw — and a paging cursor or limit is an
    argument, not a policy question.

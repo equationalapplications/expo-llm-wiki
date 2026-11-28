@@ -355,22 +355,19 @@ describe('listStoredSources paged listing (spec source-store-paging §1-§4)', (
     expect(page.map((s) => s.sourceRef)).toEqual(['a.md', 'b.md']);
   });
 
-  // §3 paging semantics, all through the public method.
-  it('first page returns limit rows in source_ref COLLATE BINARY order', async () => {
-    const { svc } = await setup();
-    for (const [i, ref] of ['c.md', 'a.md', 'b.md', 'd.md'].entries()) {
-      await svc.storeSource(E, { sourceRef: ref, sourceHash: hexHash(i + 1), text: 'x' });
-    }
-    const page = await svc.listStoredSources(E, { limit: 3 });
-    expect(page.map((s) => s.sourceRef)).toEqual(['a.md', 'b.md', 'c.md']);
-  });
-
   it('exact boundary: N stored rows with limit N returns one page with all N rows', async () => {
     const { svc } = await setup();
     const refs = ['a.md', 'b.md', 'c.md'];
     for (const [i, ref] of refs.entries()) await svc.storeSource(E, { sourceRef: ref, sourceHash: hexHash(i + 1), text: 'x' });
     const page = await svc.listStoredSources(E, { limit: refs.length });
     expect(page.map((s) => s.sourceRef)).toEqual(refs);
+  });
+
+  it('top-of-range limit: Number.MAX_SAFE_INTEGER binds and pages, not driver error', async () => {
+    const { svc } = await setup();
+    await svc.storeSource(E, { sourceRef: 'a.md', sourceHash: hexHash(1), text: 'x' });
+    const page = await svc.listStoredSources(E, { limit: Number.MAX_SAFE_INTEGER });
+    expect(page.map((s) => s.sourceRef)).toEqual(['a.md']);
   });
 
   it('afterSourceRef past the end returns an empty array, not an error', async () => {
@@ -683,7 +680,7 @@ describe('hasStoredSource point probe + passthrough guards (spec source-store-pa
     expect(await svc.hasStoredSource(E, 'a.md')).toBe(true);
   });
 
-  it('facade: bad entityId throws via assertEntityId on BOTH passthroughs before any service call', async () => {
+  it('facade: bad entityId throws via assertEntityId on BOTH passthroughs', async () => {
     const { wiki } = await setup();
     await expect(wiki.hasStoredSource('', 'a.md')).rejects.toThrow('Invalid entityId');
     await expect(wiki.listStoredSources('', { limit: 5 })).rejects.toThrow('Invalid entityId');

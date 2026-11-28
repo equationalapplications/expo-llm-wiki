@@ -149,7 +149,7 @@ export class SourceStoreService {
         throw new Error('Invalid opts');
       }
       if (opts.afterSourceRef !== undefined) {
-        const normalized = normalizeSourceRef(opts.afterSourceRef as string);
+        const normalized = normalizeSourceRef(opts.afterSourceRef);
         if (!normalized) throw new Error('Invalid afterSourceRef');
         cursor = normalized;
       }
