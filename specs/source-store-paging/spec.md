@@ -1,11 +1,13 @@
 # Source store: paged listing and point existence probe (issue #491)
 
-**Status:** Draft.
+**Status:** Draft — r1 (T1.5 rung 1 REQUEST CHANGES folded 2026-11-28: 2 MAJOR
++ 6 MINOR, all adjudicated REAL against the tree; commit `ab1b0e5f` was the
+reviewed head).
 **Date:** 2026-11-28.
 **Base:** `17cf61d5` (branch `spec/491-source-store-paging`).
-**Intent check:** touches INTENT rule 2 (additive API — two new methods, one
-new optional parameter object, no schema change, no result-type change to
-existing calls) and rule 3 (entity scoping — preserved; every new query
+**Intent check:** touches INTENT rule 2 ("Your database stays yours" — additive API: two
+new methods, one new optional parameter object, no schema change, no
+result-type change to existing calls) and rule 3 (entity scoping — preserved; every new query
 filters `entity_id` in the `WHERE` clause). Source-store §4/§7 extend; §6
 and §10 stay true.
 
@@ -81,6 +83,9 @@ indexes mirrored from `schema.ts`, 2026-11-28, on this machine:
   `listStoredSourcesSql` (`SourceStoreService.ts:19-21,25`) — a
   load-bearing plan pin from the #489 lane. This cycle must not touch it.
 
+This scratch run is planning-session evidence. The in-repo proof is Test
+plan §2, which runs `EXPLAIN QUERY PLAN` through the repo's own test
+harness and pins the same plans; that test is the durable receipt.
 Repo-run timings for both new queries against a seeded scratch database are
 promised in the Test plan and recorded in Errata by the completing PR (the
 durable home rule; source-store-passage-count followed the same pattern).
@@ -122,8 +127,22 @@ The result element type stays `StoredSourceSummary`
   the full listing. No `LIMIT`, no cursor predicate. This is additive rule
   2: a host on today's API sees no change. A page over a whole namespace
   must be reachable only by passing a `limit`.
+- **`undefined` counts as absent.** A key whose value is `undefined`
+  counts as absent, matching JavaScript optional-parameter semantics:
+  `{ afterSourceRef: undefined }` is an empty options object and returns
+  the full listing; `{ limit: undefined }` is a paging call that omits
+  `limit` and gets the default. A host that spreads a partially filled
+  options object therefore cannot silently truncate a full listing. Tests
+  pin each shape: `{ afterSourceRef: undefined }`, `{ limit: undefined }`,
+  and `{ afterSourceRef: undefined, limit: undefined }` all equal the
+  full listing row for row.
 - **Default limit.** `limit` defaults to 200 when `opts` carries paging
   but omits `limit`. Rationale and rejected alternatives below.
+- **No snapshot across pages.** Each page is a separate read. The engine
+  takes no snapshot: a ref inserted above the cursor between pages appears
+  in the walk; a ref inserted below the cursor is missed by that walk.
+  Walk-level guarantees (duplicate-free total coverage) hold on a
+  quiescent store only, and the tests pin them that way.
 - **`passage_count` stays.** Paged rows keep the correlated
   `passageCount`. It is a shipped §4 result contract
   (`specs/source-store/spec.md` §7 lists it in the result shape), and the
@@ -161,6 +180,11 @@ Promise<boolean>`.
 - **No write lock.** A plain read, like `getStoredSource`. No
   `acquireLock('store', …)` call; reads never take the store lock
   (source-store §10 guards writes only).
+- **Passthrough guards.** Both `WikiMemory` passthroughs call
+  `assertEntityId(entityId)` first, matching every neighboring
+  passthrough (`WikiMemory.ts:1193-1201`). A bad `entityId` throws at
+  the facade; it never degrades to a silent `false` or a truncated
+  listing. Tests pin the throw for both new entry points.
 
 ### Additive rule-2 statement
 
@@ -188,10 +212,12 @@ Rule 3 (entity isolation): both new queries filter `entity_id` in the
 probe carries `entity_id = ?` — so source-store §10's letter ("every query
 on them filters by it in the `WHERE` clause") stays literally true for
 both. Rules 1 and 7: neither addition makes a model call or spends tokens.
-Rule 6: the probe's normalize-to-`false` path is a content-free answer,
-not a diagnostic; the paging path's invalid-argument throws follow the
-engine's rule-6 line that only invalid arguments throw, and a busy lock
-cannot arise because no lock is taken. No rule contradicts the change.
+The probe's normalize-to-`false` path is a content-free answer, not a
+diagnostic. The paging path's invalid-argument throws follow the
+source-store §7 convention: a policy refusal returns a result carrying
+the diagnostic and does not throw; only an invalid argument throws
+(`specs/source-store/spec.md` §7). A busy lock cannot arise because no
+lock is taken. No rule contradicts the change.
 
 ## Files touched
 
@@ -216,24 +242,29 @@ No dependency is added. `package.json` is untouched.
    (`sourceStoreRead.test.ts:133-146`) must pass unmodified: the
    `+p.entity_id` term and the `idx_source_passages_doc` probe are the
    #489 lane's load-bearing pins. The no-args builder output must stay
-   byte-identical, so the test needs no edit; a new assertion pins that
-   equality (`listStoredSourcesSql(PREFIX)` before and after the change).
+   byte-identical. The test inlines the shipped SQL string as a literal
+   constant and asserts the builder's no-args output equals it exactly.
 2. **Paged plan pin.** Build the store through the test file's `setup()`
    helper. Seed documents through `storeSource`. Run `EXPLAIN QUERY PLAN`
    over the paged builder output with `['E', 'cursor', LIMIT]` bindings.
    Assert the plan names `idx_source_documents_ref` with both
    `(entity_id=? AND source_ref>?)` terms. Assert the correlated count
-   still names `idx_source_passages_doc`.
+   still names `idx_source_passages_doc`. Assert no detail line contains
+   `TEMP B-TREE`: the `ORDER BY` must be index-satisfied, not sorted
+   post-hoc.
 3. **Paging semantics.** All through the public method:
    - First page: `limit` rows in `source_ref COLLATE BINARY` order.
    - Exact boundary: N stored rows, `limit = N` → one page, all N rows.
    - Past the end: `afterSourceRef` = the last ref of the full listing →
      empty array, not an error.
    - `limit = 1` walk over N rows in normalized order: each page's first
-     ref equals the previous page's last ref's successor; the walk
-     terminates.
-   - Duplicate-free total coverage: the `limit = 1` walk's refs, joined,
-     equal the full listing's refs exactly.
+     ref is strictly greater than the previous page's last ref under
+     `COLLATE BINARY`; the walk terminates.
+   - Duplicate-free total coverage on a quiescent store: the
+     `limit = 1` walk's refs, joined, equal the full listing's refs
+     exactly. A companion test stores a new source between pages and
+     asserts the documented non-snapshot behavior (insert below the
+     cursor is missed; insert above the cursor appears).
    - Opts absent: full listing identical, row for row, to a fixture built
      from `storeSource` calls — the byte-identical rule-2 pin.
    - `opts = {}`: same as absent.
