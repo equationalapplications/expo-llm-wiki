@@ -3,7 +3,7 @@
 One checkbox per plan task; an evidence link per tick. Tick only after
 verification, as a step of the loop.
 
-- [ ] T1 — paged listing: `ListStoredSourcesOptions` type, byte-identical no-args builder, keyset predicate + `LIMIT`, safe-integer `limit`, named throws (spec §1-§4 RED first)
+- [x] T1 — paged listing: `ListStoredSourcesOptions` type, byte-identical no-args builder, keyset predicate + `LIMIT`, safe-integer `limit`, named throws (spec §1-§4 RED first) — RED `c47612e7` (6 failing captured) + GREEN `647f02e9`; gates controller-verified 2026-11-28 ~16:25 ET (276 files/3472 tests green, tsc clean; whole-file gate: 2 removed lines, both imports)
 - [ ] T2 — `hasStoredSource` point probe + `WikiMemory` passthroughs with `assertEntityId` guards (spec §5 RED first)
 - [ ] T3 — docs pages (wiki-memory.md, types.md, source-store.md) + durable spec §7 amendment recorded in Errata
 - [ ] T4 — measured probe, record-only, timings into spec Errata
