@@ -525,8 +525,8 @@ describe('listStoredSources paged listing (spec source-store-paging §1-§4)', (
 
   it('unknown key { cursor: \'x\' } is ignored and returns the full listing', async () => {
     const { svc } = await setup();
-    for (const ref of ['a.md', 'b.md']) {
-      await svc.storeSource(E, { sourceRef: ref, sourceHash: hexHash(1), text: 'x' });
+    for (const [i, ref] of ['a.md', 'b.md'].entries()) {
+      await svc.storeSource(E, { sourceRef: ref, sourceHash: hexHash(i + 1), text: 'x' });
     }
     const unknownKey = { cursor: 'x' } as unknown as ListStoredSourcesOptions;
     expect(await svc.listStoredSources(E, unknownKey)).toEqual(await svc.listStoredSources(E, {}));

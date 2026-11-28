@@ -88,6 +88,7 @@ at `17cf61d5` verifies every line below.
 
 ## Evidence
 
+Line citations in this section anchor to base `17cf61d5`.
 Scratch in-memory SQLite (better-sqlite3), schema DDL and all three store
 indexes mirrored from `schema.ts`, 2026-11-28, on this machine:
 
@@ -117,6 +118,7 @@ rule; source-store-passage-count followed the same pattern).
 
 ## Proposed change
 
+Line citations in this section anchor to base `17cf61d5`.
 Two additive read methods on `SourceStoreService`, passed through
 `WikiMemory`. No schema change. No change to any existing call.
 

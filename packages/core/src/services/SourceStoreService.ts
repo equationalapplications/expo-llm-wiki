@@ -35,7 +35,7 @@ export function listStoredSourcesSql(prefix: string, paging?: { hasCursor: boole
        ORDER BY d.source_ref COLLATE BINARY${limitClause}`;
 }
 
-/** Default page size when opts carries paging but omits limit (owner-gated, spec source-store-paging §7). */
+/** Default page size when opts carries paging but omits limit (owner-gated, spec source-store §7). */
 const DEFAULT_LIST_PAGE_LIMIT = 200;
 
 /** Source store write path (spec source-store §5, §7, §9). */
@@ -134,7 +134,7 @@ export class SourceStoreService {
   }
 
   /** Spec §4/§7: full store listing, including sources stored with no ingest.
-   * With `opts` (spec source-store-paging §7): keyset paging in source_ref
+   * With `opts` (spec source-store §7): keyset paging in source_ref
    * COLLATE BINARY order; validation order opts shape → afterSourceRef →
    * limit, each a named throw before any query. `Number.isSafeInteger`
    * subsumes 0/negative/NaN/Infinity/non-number limits. */
