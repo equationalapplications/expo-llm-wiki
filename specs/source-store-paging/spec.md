@@ -3,8 +3,12 @@
 **Status:** Draft — r2. R1 (rung 1, haiku depth-high): 2 MAJOR + 6 MINOR
 folded, commit `e4aa561c`. R2 (rung 2, sonnet depth-xhigh, reviewed head
 `e4aa561c`): 2 MAJOR + 4 MINOR, all adjudicated REAL (doc cites verified
-live), folded this revision.
+live), folded commit `b99a7e37`. R3 (rung 3, haiku depth-max, reviewed
+head `b99a7e37`): 1 MAJOR (lossy-normalization contract, probe + cursor)
++ 4 MINOR, all adjudicated REAL, folded this revision.
 **Date:** 2026-11-28.
+**Stage:** spec-only PR. `plan.md` and `LEDGER.md` open in this folder at
+implementation start, per `specs/README.md` step 2 — deferred, not omitted.
 **Base:** `17cf61d5` (branch `spec/491-source-store-paging`).
 **Intent check:** touches INTENT rule 2 ("Your database stays yours" — additive API: two
 new methods, one new optional parameter object, no schema change, no
@@ -110,8 +114,13 @@ The result element type stays `StoredSourceSummary`
   in the table, and `>` reproduces the listing's order exactly. The
   Evidence section pins this shape on `idx_source_documents_ref`.
 - **Normalization of `afterSourceRef`.** The value normalizes through
-  `normalizeSourceRef` first. A non-string value, or one that normalizes
-  to empty, throws an invalid-argument error before any query. Rationale:
+  `normalizeSourceRef` first. Normalization is lossy: it deletes
+  characters, so `'a/b.md'` normalizes to `'ab.md'`. The cursor answers
+  for its normalized form — the same rule every boundary call follows,
+  because stored refs are normalized at write time, so only normalized
+  forms exist in the table. A non-string value, or one that normalizes
+  to empty, throws `new Error('Invalid afterSourceRef')` before any
+  query. Rationale:
   a paging cursor is a value the host read from a previous page; a cursor
   that names nothing is a programming error, not a state. This matches
   `storeSource`'s throw-on-invalid-ref convention, not
@@ -127,8 +136,8 @@ The result element type stays `StoredSourceSummary`
   limit must not silently degrade to the full listing the call exists to
   avoid, and must not die in the driver.
 - **`opts` must be `undefined` or an object.** `null` or a non-object
-  value throws an invalid-argument error before any query — destructuring
-  a `null` would otherwise surface a raw `TypeError`. Unknown keys are
+  value throws `new Error('Invalid opts')` before any query —
+  destructuring a `null` would otherwise surface a raw `TypeError`. Unknown keys are
   ignored: forward compatibility for future options, pinned by a test
   that an extra key does not change the result.
 - **Absent or empty options keep the current contract byte-identical.**
@@ -177,6 +186,10 @@ Promise<boolean>`.
   `getStoredSource` convention (`SourceStoreService.ts:93-94`). A ref that
   names nothing is not stored; `false` is the truthful answer, and the
   probe exists to be called in bulk, so it must not throw per-ref.
+  Normalization is lossy, and the probe answers for the normalized form:
+  `hasStoredSource(E, 'a/b.md')` returns `true` when the normalized form
+  `'ab.md'` is stored — the truthful answer for what the engine keys on,
+  identical to `getStoredSource(E, 'a/b.md')`.
 - **Probe the document row only.** One query:
   `SELECT id FROM ${prefix}source_documents WHERE entity_id = ? AND
   source_ref = ?`. Existence of the document, not of passages. The plan
@@ -213,7 +226,7 @@ exactly as shipped, and this cycle must not edit it.
 
 ## INTENT alignment
 
-Rule 2 ("your data, your schema" — additive changes only): no table, no
+Rule 2 ("Your database stays yours" — additive changes only): no table, no
 column, no index changes. Two new methods and one optional parameter
 object extend the API; an optional parameter is additive, and the
 opts-absent path must stay byte-identical (Proposed change pins it).
@@ -263,8 +276,10 @@ No dependency is added. `package.json` is untouched.
    (`sourceStoreRead.test.ts:133-146`) must pass unmodified: the
    `+p.entity_id` term and the `idx_source_passages_doc` probe are the
    #489 lane's load-bearing pins. The no-args builder output must stay
-   byte-identical. The test inlines the shipped SQL string as a literal
-   constant and asserts the builder's no-args output equals it exactly.
+   byte-identical. A NEW test inlines the shipped SQL string as a literal
+   constant and asserts the builder's no-args output equals it exactly;
+   the existing plan-pin test (`sourceStoreRead.test.ts:133-146`) stays
+   untouched — it keeps importing `listStoredSourcesSql`.
 2. **Paged plan pin.** Build the store through the test file's `setup()`
    helper. Seed documents through `storeSource`. Run `EXPLAIN QUERY PLAN`
    over the paged builder output with `['E', 'cursor', LIMIT]` bindings.
@@ -301,13 +316,16 @@ No dependency is added. `package.json` is untouched.
      not a truncation in disguise.
 4. **Invalid arguments.** `limit` of 0, −1, `NaN`, `Infinity`, `1e20`,
    `Number.MAX_VALUE`, and `'10'` each throw before any query; `afterSourceRef` of `''`,
-   `'///'` (normalizes away), and a non-string each throw. This follows
+   `'///'` (normalizes away), and a non-string each throw, asserting the
+   message `Invalid afterSourceRef`. This follows
    the engine's rule-6 convention (source-store §7): policy refusals
    return results, invalid arguments throw — and a paging cursor or limit
    is an argument, not a policy question.
 5. **`hasStoredSource` behavior.** Stored ref → `true`. Never-stored ref →
    `false`. Blank or normalizes-away ref (`''`, `'///'`) → `false`, no
-   throw. Ref stored under a different entity → `false`. A changed copy
+   throw. Lossy-but-non-empty input answers for its normalized form:
+   store `'ab.md'`, probe `'a/b.md'` → `true` — and assert the probe
+   equals `getStoredSource`'s behavior on the same input. Ref stored under a different entity → `false`. A changed copy
    (same ref, new hash, re-stored) → `true` — pinned by the schema: the
    UNIQUE index on `(entity_id, source_ref)` (`schema.ts:358`) makes one
    row per pair the only possible state, so a second hash per ref cannot
