@@ -1602,8 +1602,8 @@ export class EntryRepository extends BaseRepository {
     sourceHash: string | null;
     factCount: number;
     lastIngestedAt: number;
-    /** Spec source-store §4 three-state: exact pair / stale hash / nothing stored. */
-    stored?: { charCount: number; staleHash?: true } | null;
+    /** Spec source-store §4 three-state: exact pair / stale hash / nothing stored. Always emitted (null = nothing stored). */
+    stored: { charCount: number; staleHash?: true } | null;
   }>> {
     const executor = this.getExecutor(tx);
     const rows = await executor.getAllAsync<{
