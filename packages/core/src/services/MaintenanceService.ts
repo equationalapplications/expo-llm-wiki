@@ -18,6 +18,10 @@ import { parseEmbedding } from '../utils/embedding';
 import { PrunePartialFailureError, WikiBusyError } from '../types';
 import { WikiExternalDeletionError } from '../types';
 import { removalGate, type VectorRemovalService } from './VectorRemovalService';
+
+const MAX_PENDING_LEDGER_ROWS = 10_000;
+const WARN_PENDING_LEDGER_ROWS = 500;
+const TRIM_CHUNK_ROWS = 5_000;
 import type { VectorRemovalRepository } from '../repositories/VectorRemovalRepository';
 import type { WikiOptions, ExtractedFact, ExtractedFactEdge, ExtractedTask, ExtractedFactWithOntology, WikiFact, WikiTask, OntologyUpdates, OntologyBackfillResult, HealResult, DegradedRecord, ReembedResult, ClassifierQuestion, ClassifyResponse, OntologyManifest, WikiDiagnosticTrigger } from '../types';
 import type { SQLiteAdapter, ForgetParams, ForgetResult } from '../types';
@@ -550,6 +554,35 @@ export class MaintenanceService {
           if (held > 0) {
             emitDiagnostic(this.options, { code: 'event_retention_held', operation: 'prune', trigger: 'call', entityId, detail: { count: held } });
           }
+        }
+      }
+
+      // Pending-ledger valve (spec vector-removal-drain): its own best-effort
+      // step, outside every prunable/retention guard. Hookless stores only.
+      // Never rethrown; the hand-off below must still happen.
+      if (gate === 'none' && this.vectorRemoval && this.vectorRemovalRepo && await this.vectorRemoval.ledgerPresent()) {
+        try {
+          if (!(await this.vectorRemoval.externalIndexInUse())) {
+            await this.vectorRemovalRepo.trimPendingOverflow(entityId, MAX_PENDING_LEDGER_ROWS, TRIM_CHUNK_ROWS);
+          } else if (owner === 'host') {
+            const st = await this.vectorRemovalRepo.pendingStats(entityId);
+            if (st.count > WARN_PENDING_LEDGER_ROWS) {
+              emitDiagnostic(this.options, {
+                code: 'vector_removals_backlog',
+                operation: 'prune',
+                trigger: 'call',
+                entityId,
+                detail: {
+                  count: st.count,
+                  ...(st.oldestEnqueuedAt !== null ? { oldestEnqueuedAt: st.oldestEnqueuedAt } : {}),
+                  maxAttempts: st.maxAttempts,
+                },
+              });
+            }
+          }
+        } catch (err) {
+          const reason = err instanceof Error ? (typeof (err as { code?: unknown }).code === 'string' ? (err as unknown as { code: string }).code : err.name) : 'unknown';
+          emitDiagnostic(this.options, { code: 'vector_removals_trim_failed', operation: 'prune', trigger: 'call', entityId, detail: { reason } });
         }
       }
 

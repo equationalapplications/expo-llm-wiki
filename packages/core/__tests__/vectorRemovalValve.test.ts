@@ -272,8 +272,9 @@ describe('runPrune vector-removal valve', () => {
     await setMarker(raw, '1');
     await seed(raw, 'e1', 600);
     await raw.runAsync(
-      `INSERT INTO ${P}entries (id, entity_id, title, body, source_ref, created_at, updated_at, deleted_at) VALUES ('d', 'e1', 't', 'b', 'doc', 1, 1, 1)`,
+      `INSERT INTO ${P}entries (id, entity_id, title, body, source_ref, created_at, updated_at) VALUES ('d', 'e1', 't', 'b', 'doc', 1, 1)`,
     );
+    await raw.runAsync(`UPDATE ${P}entries SET deleted_at = 1 WHERE id = 'd'`);
     await wiki.runPrune('e1', { retainEventsFor: null } as any);
     expect(codes(diags, 'external_deletion_pending').length).toBeGreaterThan(0);
     expect(codes(diags, 'vector_removals_backlog').length).toBe(1);
