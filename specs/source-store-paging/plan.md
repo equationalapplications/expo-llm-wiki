@@ -12,7 +12,14 @@ written (signature, both paged texts, two literal pins, both-shape EQP,
 `{ limit: 2 }` behavioral test); plus r2 m1-m4 + NITs folded (named spy
 + `vi` import, non-vacuous lossy-cursor fixture, content-based T5 pin
 gate, validation order + array rejection, console.info noise accepted,
-cast note for the non-string probe).
+cast note for the non-string probe). r3 (Opus delta, $0.5887, **APPROVE
+WITH NITS — 0 blockers/0 majors; cycle converged**): 4 MINOR + 3 NIT
+folded, none touching binding semantics — FROM-not-WHERE in pin A's
+literal (+ byte-for-byte layout note), per-shape EQP assertions with
+their own bindings, whole-file T5 diff gate, spy lifecycle (after
+setup, mockClear per case, restoreAllMocks), hasLimit dropped from the
+builder signature, tsc-does-not-cover-tests note + consistent casts,
+`'   '` probe/cursor case.
 
 **Deviations from default:** implementer dispatches run on the GLM-5.3-flash
 zai rail (owner directive 2026-11-28, this session) in place of the Sonnet
@@ -57,7 +64,7 @@ keys throw.
     vitest import line gains `vi` — an import edit, not a test edit).
     Assertions: `limit` 0/−1/`NaN`/`Infinity`/
     `1e20`/`MAX_VALUE`/`'10'` → `Invalid limit`; `afterSourceRef`
-    `''`/`'///'`/`42`/`null` → `Invalid afterSourceRef`; `opts` `null`/`42`
+    `''`/`'///'`/`'   '`/`42`/`null` → `Invalid afterSourceRef`; `opts` `null`/`42`
     → `Invalid opts`; `{ afterSourceRef: null }`, `{ limit: null }` throw.
 - GREEN (`packages/core/src/services/SourceStoreService.ts`,
   `packages/core/src/types.ts`):
@@ -108,11 +115,17 @@ keys throw.
 
 - RED (spec Test plan §5, `sourceStoreRead.test.ts`): stored present →
   `true`; never-stored ref → `false`; blank/normalizes-away (`''`,
-  `'///'`) → `false`, no throw; non-string input (`42`) → `false` (m3 —
+  `'///'`, `'   '`) → `false`, no throw (r3-n3: `normalizeSourceRef`
+  trims, so whitespace-only normalizes away); non-string input (`42`) →
+  `false` (m3 —
   `normalizeSourceRef` returns `null` for a non-string, `pure.ts:908`);
   never-stored ref → `false` on an EMPTY store too (m3); the non-string
   call site passes `42` as `42 as unknown as string` (r2-NIT — do not
-  widen the public signature to accept unknown); lossy-but-non-empty
+  widen the public signature to accept unknown); apply the same
+  `as unknown as string` casts to the `'10'`, `42`, and `null` cases in
+  §4 (r3-n2); note `packages/core/tsconfig.json` has `"include": ["src"]`,
+  so the `tsc --noEmit` gate does NOT type-check the test file — test
+  types surface only when vitest runs; lossy-but-non-empty
   answers for the
   normalized form (store `'ab.md'`, probe `'a/b.md'` → `true`, equal to
   `getStoredSource` behavior on the same input); ref stored under a
