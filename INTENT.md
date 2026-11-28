@@ -225,7 +225,10 @@ not edit it.
 
 ### 6. Honest reporting
 
-Nothing is dropped silently. Every rejected chunk, rejected fact, dropped
+Nothing is dropped silently, except the unclaimed-ledger-row removals
+described below — rows that go with their pruned facts, rows the
+hard-delete trigger drops under an unset marker, and the valve's bounded
+trim. Every rejected chunk, rejected fact, dropped
 edge and failed background job produces a typed, content-free diagnostic.
 A fact that fails a check is stored as a draft, not thrown away. Health
 checks (`lint`) report and never repair. Partial ingest failures return a
@@ -240,6 +243,22 @@ that threw, if it threw after its own commit. Ingest delivers its
 LLM-pass diagnostics when a duplicate-hash race rolls back its write.
 `llm_usage` goes out as each model call returns. A diagnostic delivered
 before a throw is still accurate.
+
+Under an unset marker (the store-wide "external index in use" record),
+ledger rows leave silently when their facts are hard-deleted: the hookless
+prune's own deletes take their rows, and the
+hard-delete trigger drops rows for facts deleted outside prune, whichever
+process runs it. Unclaimed is not owed-nothing: a hook configured but not
+yet set up can have a live drain target for rows in this window — the
+owner's valve ruling accepts their bounded, silent trim. During a hookless
+prune, an unset marker means no hook has claimed the ledger, so the engine
+bounds it silently, trimming toward a per-entity cap in bounded chunks; a
+set marker means the rows are owed — they are retained, with a warning
+about backlogs above the threshold on host-owned prune passes. Nothing
+owed to a claimed store is ever dropped silently while the claim holds — a
+force drain releases the claim store-wide (the host's decommission
+decision). Confirmed rows are completed obligations, not silent drops.
+Amended 2026-11-28 (owner valve ruling, issue #487) — see Amendments.
 
 *Why:* the host cannot fix what it cannot see, and a draft a person can
 review is worth more than a silent rejection.
@@ -460,6 +479,22 @@ break the erasure promise through the export door.
 
 ## Amendments
 
+- 2026-11-28 — Rule 6's lead sentence gains one exception: the
+  unclaimed-ledger-row removals under an unset marker. Three paths, no
+  diagnostic: rows that go with their pruned facts (shipped under
+  `specs/durable-vector-removal/spec.md`), rows the rev-5 hard-delete
+  trigger drops while the marker is unset, and the prune-time valve's
+  bounded trim. The valve trim is ruled by the owner's valve ruling
+  (msgs 1576078199958405121 / 1576081158758998158) — bounded chunks,
+  `vector_removals_backlog` above the threshold on a marked store; the
+  numbers live in the owning spec. Both shipped-behavior paths — the
+  pruned-fact rows and the trigger's drops — are explicitly ratified by
+  the owner (Kurt VanDusen, 2026-11-28, PR #493 thread, msg
+  1576317435882250382). Recorded with
+  `specs/vector-removal-drain/` (issue #487, PR #493). Why: rule 6
+  read as an absolute while the shipped engine removes unclaimed rows
+  without a diagnostic; the amendment names those removals instead of
+  leaving rule 6 in silent conflict with shipped behavior.
 - 2026-11-24 — The glossary's Event and Forgotten entries change. An event
   the host forgot with `forget({ eventId })` is marked, not hard-deleted: it
   leaves reads and non-backup exports, no librarian pass consumes it, prune

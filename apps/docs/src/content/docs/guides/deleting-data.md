@@ -301,6 +301,38 @@ the iterations. Each pass stops delivering after 5 rejections in a row or one ti
 keeps failing can keep an entity listed for several passes, and with a large backlog for much
 longer.
 
+### Draining is your job
+
+The engine never drains a backlog on its own schedule: removals happen when the engine deletes or
+drains — `forget()`, `runPrune()`, ingest, heal and import deliver the ids they touch,
+`upsertGraph()` delivers the ids it superseded through your post-commit `syncSearchIndex()`, the
+opt-in `setup()` drain (`drainExternalDeletionsOnSetup`) is the closest thing to automatic, and the
+explicit drain calls in this section cover the rest. A store with no hook never makes an external
+removal call: unclaimed rows are bounded by the prune valve, and claimed rows wait in the ledger,
+surfaced by `vector_removals_backlog`. Call `runExternalDeletions()` or `runPendingMaintenance()`
+on a cadence you choose.
+
+- `getPendingExternalDeletions()` shows what is owed. Use it to inspect the ledger.
+- Rows stay until your hook confirms them, across any number of passes.
+- `forceDeleteIgnoreRankerHook` is the exit: it discards owed rows without a call, for an index
+  you've decommissioned.
+- `runPrune()` bounds the ledger on a store without a hook. With the "external index in use" record
+  set, a backlog above 500 rows emits `vector_removals_backlog` (a warning) on a host-owned prune —
+  and nothing is dropped. Without the record, each pass deletes at most 5,000 of the oldest surplus
+  rows, so trimming down to the newest 10,000 can take several passes. If a valve step (probe, stats, or
+  trim) fails, `vector_removals_trim_failed` is emitted and the next prune retries.
+- With a hook configured, `runPendingMaintenance()` includes the
+  `'externalDeletions'` job, and it runs first in each tick, so consolidated
+  maintenance keeps the ledger drained — with one tick of lag: rows your
+  librarian and heal passes create in a tick drain on the next tick. If you
+  prune while sharpening and need same-tick draining, call
+  `runExternalDeletions()` after the sharpening jobs. (On a hookless store
+  the drain calls make no removals — they only report what is owed (with
+  `forceDeleteIgnoreRankerHook` set, `runExternalDeletions()` — or the
+  `'externalDeletions'` job inside `runPendingMaintenance()` — instead
+  discards pending rows outright); the prune valve above is what bounds
+  the ledger.)
+
 ### If your app writes to the wiki tables itself
 
 The removal record is kept by SQLite triggers on the entries table, so deletes your own SQL makes
@@ -320,8 +352,11 @@ exist: every soft delete then fails with `no such table` until the next `setup()
 The engine records every delete, with or without a hook, and it can't tell a delete made before
 your store had an index from one another process owes your index. For example, a server without a
 hook may share the store with your app. So the first time you configure a hook, every soft-deleted
-fact that prune hasn't removed yet is owed a `null` call, including ids your new index never held.
-Your hook must treat an unknown id as success.
+fact still in the ledger is owed a `null` call, including ids your new index never held.
+Your hook must treat an unknown id as success. Hookless prunes bound this inherited backlog to the
+newest 10,000 rows per entity (at most 5,000 deleted per pass) while the "external index in use"
+record is unset — rows the valve trims receive no call at all, which is why the unknown-id
+treatment above matters.
 
 That first `setup()` emits `external_deletion_pending` with the count, before any call is made. A
 count with `maxAttempts: 0` and an old `oldestEnqueuedAt` is this backlog. The engine sends no
