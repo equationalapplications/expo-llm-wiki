@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { openTestDatabase } from './helpers/sqliteAdapter';
 import { WikiMemory } from '../src/WikiMemory';
 import { VectorRemovalRepository } from '../src/repositories/VectorRemovalRepository';
@@ -140,5 +140,153 @@ describe('VectorRemovalRepository.trimPendingOverflow', () => {
     await new VectorRemovalRepository(spy, P).trimPendingOverflow('e1', 100, 100);
     expect(txCalls.n).toBe(1);
     expect(seen.length).toBe(3);
+  });
+});
+
+describe('runPrune vector-removal valve', () => {
+  const setMarker = (raw: any, v: string) =>
+    raw.runAsync(`INSERT OR REPLACE INTO ${P}meta (key, value) VALUES ('external_index_in_use', ?)`, [v]);
+
+  async function makeWiki(extra: any = {}) {
+    const raw = openTestDatabase() as any;
+    const diags: any[] = [];
+    const wiki = new WikiMemory(raw, {
+      llmProvider: { generateText: async () => '{}' },
+      onDiagnostic: (d: any) => diags.push(d),
+      ...extra,
+    } as any);
+    await wiki.setup();
+    diags.length = 0;
+    return { raw, wiki, diags };
+  }
+  const opts = { retainSoftDeletedFor: null, retainEventsFor: null } as any;
+  const codes = (diags: any[], code: string) => diags.filter((d) => d.code === code);
+  const hookRanker = { rankBySimilarity: async () => [], onEmbeddingPersisted: async () => {} };
+
+  it('UNSET trim: 5,000 then 1 then 0; newest 10,000 retained; no backlog diagnostic', async () => {
+    const { raw, wiki, diags } = await makeWiki();
+    await seed(raw, 'e1', 15001);
+    await wiki.runPrune('e1', opts);
+    expect(await pending(raw, 'e1')).toBe(10001);
+    await wiki.runPrune('e1', opts);
+    expect(await pending(raw, 'e1')).toBe(10000);
+    await wiki.runPrune('e1', opts);
+    expect(await pending(raw, 'e1')).toBe(10000);
+    const r = await raw.getFirstAsync(`SELECT MIN(seq) AS m, MAX(seq) AS x FROM ${P}vector_removals WHERE entity_id = 'e1'`);
+    expect(r.x).toBe(15001);
+    expect(r.x - r.m).toBe(9999);
+    expect(codes(diags, 'vector_removals_backlog')).toEqual([]);
+  });
+
+  it('cap-faithful: 12,000 rows delete exactly 2,000 in one pass', async () => {
+    const { raw, wiki } = await makeWiki();
+    await seed(raw, 'e1', 12000);
+    await wiki.runPrune('e1', opts);
+    expect(await pending(raw, 'e1')).toBe(10000);
+  });
+
+  it('SET: loud above 500 (rows kept), silent at or below', async () => {
+    const a = await makeWiki();
+    await setMarker(a.raw, '1');
+    await seed(a.raw, 'e1', 600);
+    await a.wiki.runPrune('e1', opts);
+    const b = codes(a.diags, 'vector_removals_backlog');
+    expect(b.length).toBe(1);
+    expect(b[0].detail.count).toBe(600);
+    expect(await pending(a.raw, 'e1')).toBe(600);
+
+    const q = await makeWiki();
+    await setMarker(q.raw, '1');
+    await seed(q.raw, 'e1', 400);
+    await q.wiki.runPrune('e1', opts);
+    expect(codes(q.diags, 'vector_removals_backlog')).toEqual([]);
+    expect(await pending(q.raw, 'e1')).toBe(400);
+  });
+
+  it('entity scoping', async () => {
+    const { raw, wiki, diags } = await makeWiki();
+    await setMarker(raw, '1');
+    await seed(raw, 'repo:a', 700);
+    await seed(raw, 'user:u', 10);
+    await wiki.runPrune('user:u', opts);
+    expect(diags.filter((d) => d.code === 'vector_removals_backlog')).toEqual([]);
+    expect(await pending(raw, 'repo:a')).toBe(700);
+    await wiki.runPrune('repo:a', opts);
+    const b = codes(diags, 'vector_removals_backlog');
+    expect(b.length).toBe(1);
+    expect(b[0].entityId).toBe('repo:a');
+    expect(b[0].detail.count).toBe(700);
+  });
+
+  it('gate predicate: hook gate never trims; force never trims or warns; none with zero prunable still warns', async () => {
+    const h = await makeWiki({ vectorRanker: hookRanker });
+    await seed(h.raw, 'e1', 10500);
+    await h.wiki.runPrune('e1', opts);
+    expect(await pending(h.raw, 'e1')).toBe(10500);
+    expect(codes(h.diags, 'vector_removals_backlog')).toEqual([]);
+
+    const f = await makeWiki({ vectorRanker: hookRanker, forceDeleteIgnoreRankerHook: true });
+    await setMarker(f.raw, '1');
+    await seed(f.raw, 'e1', 600);
+    await f.wiki.runPrune('e1', opts);
+    expect(codes(f.diags, 'vector_removals_backlog')).toEqual([]);
+    const f2 = await makeWiki({ forceDeleteIgnoreRankerHook: true });
+    await seed(f2.raw, 'e1', 10500);
+    await f2.wiki.runPrune('e1', opts);
+    expect(await pending(f2.raw, 'e1')).toBe(10500);
+
+    const n = await makeWiki();
+    await setMarker(n.raw, '1');
+    await seed(n.raw, 'e1', 600);
+    await n.wiki.runPrune('e1', { retainEventsFor: null } as any);
+    expect(codes(n.diags, 'vector_removals_backlog').length).toBe(1);
+  });
+
+  it('best-effort: a trim failure is isolated, hand-off still happens, one trim_failed', async () => {
+    const { raw, wiki, diags } = await makeWiki();
+    await seed(raw, 'e1', 100);
+    const spy = vi
+      .spyOn(VectorRemovalRepository.prototype, 'trimPendingOverflow')
+      .mockRejectedValueOnce(Object.assign(new Error('SELECT secret FROM x'), { code: 'SQLITE_BUSY' }));
+    const syncedIds: string[] = [];
+    const sync = vi.spyOn((wiki as any).searchService, 'syncEntries');
+    try {
+      await raw.runAsync(
+        `INSERT INTO ${P}entries (id, entity_id, title, body, source_ref, created_at, updated_at, deleted_at) VALUES ('d', 'e1', 't', 'b', 'doc', 1, 1, 1)`,
+      );
+      const res = await wiki.runPrune('e1', { retainEventsFor: null, syncedIds } as any);
+      expect(res.entries).toBe(1);
+      expect(syncedIds).toEqual(['d']);
+      expect(sync).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+      sync.mockRestore();
+    }
+    const f = codes(diags, 'vector_removals_trim_failed');
+    expect(f.length).toBe(1);
+    expect(f[0].detail).toEqual({ reason: 'SQLITE_BUSY' });
+  });
+
+  it('co-emission: SET + prunable facts + >500 backlog emits both diagnostics', async () => {
+    const { raw, wiki, diags } = await makeWiki();
+    await setMarker(raw, '1');
+    await seed(raw, 'e1', 600);
+    await raw.runAsync(
+      `INSERT INTO ${P}entries (id, entity_id, title, body, source_ref, created_at, updated_at, deleted_at) VALUES ('d', 'e1', 't', 'b', 'doc', 1, 1, 1)`,
+    );
+    await wiki.runPrune('e1', { retainEventsFor: null } as any);
+    expect(codes(diags, 'external_deletion_pending').length).toBeGreaterThan(0);
+    expect(codes(diags, 'vector_removals_backlog').length).toBe(1);
+  });
+
+  it('marker semantics: only "1" keeps and warns', async () => {
+    for (const [v, warns] of [['1', true], ['0', false], [null, false]] as const) {
+      const { raw, wiki, diags } = await makeWiki();
+      if (v !== null) await setMarker(raw, v);
+      await seed(raw, 'e1', 600);
+      await wiki.runPrune('e1', opts);
+      expect(codes(diags, 'vector_removals_backlog').length).toBe(warns ? 1 : 0);
+      expect(await pending(raw, 'e1')).toBe(600);
+    }
   });
 });
