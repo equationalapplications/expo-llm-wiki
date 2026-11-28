@@ -202,7 +202,9 @@ describe('runPrune vector-removal valve', () => {
     const r = await raw.getFirstAsync(`SELECT MIN(seq) AS m, MAX(seq) AS x FROM ${P}vector_removals WHERE entity_id = 'e1'`);
     expect(r.x).toBe(15001);
     expect(r.x - r.m).toBe(9999);
-    expect(codes(diags, 'vector_removals_backlog')).toEqual([]);
+    // Pins the owner ruling's silence contract: a successful UNSET trim emits
+    // no vector_removals_* diagnostic at all (neither backlog nor trim_failed).
+    expect(diags.filter((d: { code: string }) => d.code.startsWith('vector_removals_'))).toEqual([]);
   });
 
   it('cap-faithful: 12,000 rows delete exactly 2,000 in one pass', async () => {

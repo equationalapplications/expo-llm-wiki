@@ -165,18 +165,21 @@ harmonization review):
    (§5.3 of the durable spec): any hook-gated process sets it in setup's
    prelude before its first drain, so under gate `'none'` a marker UNSET
    means no hook owner has claimed the store (trim safe, per the owner
-   ruling) and a marker SET means warn, never trim. The safety premise is
-   trigger-level, not ruling-level only: rows enter the ledger through the
-   soft-delete trigger (fires on any soft delete, hookless or not) and the
-   hard-delete trigger, which enqueues ONLY while the marker is SET
-   (`schema.ts:217`); a hookless store never sends facts to any external
-   index, so rows existing under an UNSET marker are facts no index has
-   ever held and the trim deletes nothing owed. A hook-gated process's own
-   rows are created and drained while its marker is SET; a process that
-   exits without draining leaves the marker SET, so later hookless passes
-   warn instead of trimming. The one residual case — a host hand-clearing
-   the meta key under a live index — is outside the engine's model (the
-   meta key is host-owned state; §5.3 documents the store-wide contract).
+   ruling) and a marker SET means warn, never trim. What the UNSET trim
+   may delete, honestly stated: soft-delete enqueue fires regardless of
+   the marker (the trigger has no marker condition), so a hook-gated
+   process that soft-deletes between hook configuration and setup's
+   prelude creates owed rows under UNSET — rows the pre-setup window can
+   trim silently. The owner's ruling accepts exactly this: UNSET means
+   unclaimed, and unclaimed rows are bounded without ceremony; claimed
+   rows (marker SET) are never trimmed and are warned above the
+   threshold. The partial trigger-level safety that does hold: the
+   hard-delete enqueue fires only while the marker is SET
+   (`schema.ts:217`), a hook-gated process that exits without draining
+   leaves the marker SET (so later hookless passes warn, not trim), and
+   the marker is cleared only when nothing is owed. Silence of the UNSET
+   trim is pinned by test (`vectorRemovalValve.test.ts` UNSET-trim case
+   asserts no `vector_removals_*` diagnostic).
    A bulk import, embedder switch, or quiet period after a consolidation
    burst must still not strand the backlog behind a no-deletes path.
 3. **Entity scoping (INTENT rule 3):** the ledger carries `entity_id`

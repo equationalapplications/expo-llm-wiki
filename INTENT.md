@@ -241,10 +241,11 @@ LLM-pass diagnostics when a duplicate-hash race rolls back its write.
 `llm_usage` goes out as each model call returns. A diagnostic delivered
 before a throw is still accurate.
 
-During a hookless prune, an unset marker lets the engine trim pending rows
-toward a per-entity cap in bounded chunks; a set marker retains the rows,
-warning about backlogs above the threshold on host-owned prune passes —
-never silently dropped.
+During a hookless prune, an unset marker means no hook has claimed the
+ledger, so the engine bounds it silently, trimming toward a per-entity cap
+in bounded chunks; a set marker means the rows are owed — they are retained,
+with a warning about backlogs above the threshold on host-owned prune
+passes. Nothing owed to a claimed store is ever dropped silently.
 
 *Why:* the host cannot fix what it cannot see, and a draft a person can
 review is worth more than a silent rejection.
