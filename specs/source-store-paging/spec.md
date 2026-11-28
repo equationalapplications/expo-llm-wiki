@@ -1,8 +1,9 @@
 # Source store: paged listing and point existence probe (issue #491)
 
-**Status:** Draft — r1 (T1.5 rung 1 REQUEST CHANGES folded 2026-11-28: 2 MAJOR
-+ 6 MINOR, all adjudicated REAL against the tree; commit `ab1b0e5f` was the
-reviewed head).
+**Status:** Draft — r2. R1 (rung 1, haiku depth-high): 2 MAJOR + 6 MINOR
+folded, commit `e4aa561c`. R2 (rung 2, sonnet depth-xhigh, reviewed head
+`e4aa561c`): 2 MAJOR + 4 MINOR, all adjudicated REAL (doc cites verified
+live), folded this revision.
 **Date:** 2026-11-28.
 **Base:** `17cf61d5` (branch `spec/491-source-store-paging`).
 **Intent check:** touches INTENT rule 2 ("Your database stays yours" — additive API: two
@@ -116,26 +117,35 @@ The result element type stays `StoredSourceSummary`
   `storeSource`'s throw-on-invalid-ref convention, not
   `getStoredSource`'s null convention — a silently empty page would read
   as "past the end" and stop a host's walk one page early.
-- **`limit` validation.** `limit` must be a number, finite, and, after
-  `Math.floor`, at least 1. Anything else — 0, negative, `NaN`,
-  `Infinity`, a non-number — throws an invalid-argument error. Rationale:
-  a paging call with an unusable limit must not silently degrade to the
-  full listing the call exists to avoid.
+- **`limit` validation.** `limit` must satisfy `Number.isSafeInteger`
+  and be at least 1. This one check subsumes every bad shape — 0,
+  negative, `NaN`, `Infinity`, `1e20`, `Number.MAX_VALUE`, a non-number —
+  because none is a safe integer of at least 1. No floor, no clamp, no
+  upper bound beyond safe-integer range: a value beyond int64 range would
+  surface as an opaque driver error on `LIMIT ?`, so it throws here as an
+  invalid argument instead. Rationale: a paging call with an unusable
+  limit must not silently degrade to the full listing the call exists to
+  avoid, and must not die in the driver.
+- **`opts` must be `undefined` or an object.** `null` or a non-object
+  value throws an invalid-argument error before any query — destructuring
+  a `null` would otherwise surface a raw `TypeError`. Unknown keys are
+  ignored: forward compatibility for future options, pinned by a test
+  that an extra key does not change the result.
 - **Absent or empty options keep the current contract byte-identical.**
   When `opts` is absent or `{}`, the method runs the exact shipped SQL —
   the same `listStoredSourcesSql(prefix)` string, unmodified — and returns
   the full listing. No `LIMIT`, no cursor predicate. This is additive rule
   2: a host on today's API sees no change. A page over a whole namespace
   must be reachable only by passing a `limit`.
-- **`undefined` counts as absent.** A key whose value is `undefined`
-  counts as absent, matching JavaScript optional-parameter semantics:
-  `{ afterSourceRef: undefined }` is an empty options object and returns
-  the full listing; `{ limit: undefined }` is a paging call that omits
-  `limit` and gets the default. A host that spreads a partially filled
-  options object therefore cannot silently truncate a full listing. Tests
-  pin each shape: `{ afterSourceRef: undefined }`, `{ limit: undefined }`,
-  and `{ afterSourceRef: undefined, limit: undefined }` all equal the
-  full listing row for row.
+- **`undefined` counts as absent — one rule, stated once.** Paging mode
+  turns on exactly when `afterSourceRef` or `limit` is a value other than
+  `undefined`. In paging mode `limit` defaults to 200. Every other shape
+  of absent options runs the full listing: `{}`, `{ afterSourceRef:
+  undefined }`, `{ limit: undefined }`, and
+  `{ afterSourceRef: undefined, limit: undefined }` all return the
+  complete namespace row for row. A host that spreads a partially filled
+  options object cannot silently truncate a full listing: dropping the
+  only defined key turns the call back into a full listing.
 - **Default limit.** `limit` defaults to 200 when `opts` carries paging
   but omits `limit`. Rationale and rejected alternatives below.
 - **No snapshot across pages.** Each page is a separate read. The engine
@@ -233,6 +243,17 @@ lock is taken. No rule contradicts the change.
   `StoredSourceSummary` unchanged.
 - `packages/core/__tests__/sourceStoreRead.test.ts` — the paging and probe
   tests below, added beside the existing suites; no existing test edited.
+- `apps/docs/src/content/docs/reference/wiki-memory.md` — the
+  `listStoredSources(entityId)` API row (line ~95) gains the `opts?`
+  parameter and a new `hasStoredSource` row.
+- `apps/docs/src/content/docs/reference/types.md` — document
+  `ListStoredSourcesOptions` beside `StoredSourceSummary` (~line 160).
+- `apps/docs/src/content/docs/guides/source-store.md` — the usage example
+  (~line 63) gains a paging example and a probe example.
+- `specs/source-store/spec.md` §7 — the durable parent spec's
+  `listStoredSources(entityId)` line is amended by the completing PR, with
+  the amendment recorded in this spec's Errata per the
+  source-store-passage-count precedent.
 
 No dependency is added. `package.json` is untouched.
 
@@ -251,7 +272,10 @@ No dependency is added. `package.json` is untouched.
    `(entity_id=? AND source_ref>?)` terms. Assert the correlated count
    still names `idx_source_passages_doc`. Assert no detail line contains
    `TEMP B-TREE`: the `ORDER BY` must be index-satisfied, not sorted
-   post-hoc.
+   post-hoc. Assert no detail line names `idx_source_passages_entity`,
+   mirroring the shipped test's negative assertion
+   (`sourceStoreRead.test.ts:143`) — the paged builder must not regress
+   to the pre-#489 count probe.
 3. **Paging semantics.** All through the public method:
    - First page: `limit` rows in `source_ref COLLATE BINARY` order.
    - Exact boundary: N stored rows, `limit = N` → one page, all N rows.
@@ -268,8 +292,15 @@ No dependency is added. `package.json` is untouched.
    - Opts absent: full listing identical, row for row, to a fixture built
      from `storeSource` calls — the byte-identical rule-2 pin.
    - `opts = {}`: same as absent.
-4. **Invalid arguments.** `limit` of 0, −1, `NaN`, `Infinity`, and
-   `'10'` each throw before any query; `afterSourceRef` of `''`,
+   - Default-limit pin: seed more than 200 documents, call with only
+     `afterSourceRef` set (no `limit`) and assert exactly 200 rows in
+     order — the default exists and applies.
+   - `undefined`-key shapes over a store of at least 201 documents:
+     `{ limit: undefined }` and `{ afterSourceRef: undefined }` each
+     return every row, not a 200-row page — the absent rule is real,
+     not a truncation in disguise.
+4. **Invalid arguments.** `limit` of 0, −1, `NaN`, `Infinity`, `1e20`,
+   `Number.MAX_VALUE`, and `'10'` each throw before any query; `afterSourceRef` of `''`,
    `'///'` (normalizes away), and a non-string each throw. This follows
    the engine's rule-6 convention (source-store §7): policy refusals
    return results, invalid arguments throw — and a paging cursor or limit
@@ -286,10 +317,10 @@ No dependency is added. `package.json` is untouched.
    repo's adapter, in-memory or file-backed as the test harness allows)
    with 5,000 documents and 3 passages each through raw SQL, mirroring the
    #489 lane's perf fixture. Measure the paged query (one page of 200) and
-   the point probe. The spec publishes these numbers as planning-session
-   scratch figures only; the completing PR records the final repo-run
-   timings in this spec's Errata section — the durable home rule —
-   superseding them.
+   the point probe. The spec publishes no timing figures at Draft; the
+   completing PR records the measured repo-run timings in this spec's
+   Errata section — the durable home rule. The Evidence section's plan
+   lines are query shapes, not measurements.
 7. **Full suite.** `pnpm test` must pass. `pnpm exec tsc --noEmit` must
    pass with zero errors.
 
@@ -300,11 +331,11 @@ No dependency is added. `package.json` is untouched.
   `storeSource` between pages shifts the window. The keyset predicate
   seeks `idx_source_documents_ref` at any depth (Evidence).
 - **Default limit of 100 or 500.** Rejected. 100 pages a 5,000-doc store
-  into 50 round trips; 500 rows at ~100 bytes of summary plus a
-  sub-ms count probe each is an unneededly large single event-loop
-  holding. 200 halves the 100 case and keeps one page well under the
-  event-loop budget the #489 numbers imply; the value is owner-gated and
-  one line to change.
+  into 50 round trips; 500 rows per page is a large single response for
+  the listing's likely callers. 200 splits the difference; the value is a
+  provisional, owner-gated choice with no performance claim behind it —
+  the completing PR's Errata timings are the data that can revisit it,
+  and it is one line to change.
 - **`limit: 0` or invalid `limit` falls back to the default.** Rejected:
   `limitOr`-style silent fallback (`SourceStoreService.ts:14-16`) fits
   config defaults, not call arguments. A caller that passes `limit: 0`
