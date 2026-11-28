@@ -1,7 +1,8 @@
 # Vector removals: pin the drain contract and add a prune-time safety valve (issue #487)
 
-**Status:** Reviewed (2026-11-28, owner approval with four harmonization
-pins from the Memory-Sharpening-lens Gemini review, folded this revision).
+**Status:** Implemented (2026-11-28 — T1–T5 landed on PR #493: diagnostics
+`ff1916cd`, trim `6d097a9c`, valve `d8185687`, docs `084fb9b0`; full sweep
+green — typecheck 0, core 276/3449, root `pnpm test` 0, docs build 0).
 **Date:** 2026-11-28
 **Intent check:** touches INTENT rule 6 (honest reporting — the loud
 diagnostic), rule 7 (nothing spends your allowance invisibly — the growth
