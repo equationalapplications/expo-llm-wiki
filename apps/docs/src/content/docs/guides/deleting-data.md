@@ -304,7 +304,8 @@ longer.
 ### Draining is your job
 
 The engine never drains on its own schedule. A store with no hook never makes an external removal
-call: unclaimed rows are bounded by the prune valve, and claimed rows wait in the ledger. Call
+call: unclaimed rows are bounded by the prune valve, and claimed rows wait in the ledger, surfaced
+by `vector_removals_backlog`. Call
 `runExternalDeletions()` or `runPendingMaintenance()` on a cadence you choose.
 
 - `getPendingExternalDeletions()` shows what is owed. Use it to inspect the ledger.

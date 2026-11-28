@@ -186,8 +186,9 @@ harmonization review):
    enqueue rows under UNSET whose facts the decommissioned index may still
    hold — the trim deletes nothing currently owed because a
    decommissioned index carries no drain obligation (force is the
-   sanctioned discard path). Silence of the UNSET trim is pinned by test (`vectorRemovalValve.test.ts` UNSET-trim case
-   asserts no `vector_removals_*` diagnostic).
+   sanctioned discard path).
+   Silence of the UNSET trim is pinned by test (`vectorRemovalValve.test.ts`
+   UNSET-trim case asserts no `vector_removals_*` diagnostic).
    A bulk import, embedder switch, or quiet period after a consolidation
    burst must still not strand the backlog behind a no-deletes path.
 3. **Entity scoping (INTENT rule 3):** the ledger carries `entity_id`
