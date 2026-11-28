@@ -1298,6 +1298,13 @@ export interface StoredSource {
   storedAt: number;
 }
 
+/** Options for the paged `listStoredSources` (spec source-store-paging §7).
+ * Omitted or `undefined` keys count as absent; `null` is a defined value and throws. */
+export interface ListStoredSourcesOptions {
+  afterSourceRef?: string;
+  limit?: number;
+}
+
 /** One entry of `listStoredSources`. */
 export interface StoredSourceSummary {
   sourceRef: string;
