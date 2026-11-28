@@ -111,9 +111,9 @@ indexes mirrored from `schema.ts`, 2026-11-28, on this machine:
 This scratch run is planning-session evidence. The in-repo proof is Test
 plan §2, which runs `EXPLAIN QUERY PLAN` through the repo's own test
 harness and pins the same plans; that test is the durable receipt.
-Repo-run timings for both new queries against a seeded scratch database are
-promised in the Test plan and recorded in Errata by the completing PR (the
-durable home rule; source-store-passage-count followed the same pattern).
+Repo-run timings for both new queries against a seeded scratch database were
+promised in the Test plan and are recorded in Errata (the durable home
+rule; source-store-passage-count followed the same pattern).
 
 ## Proposed change
 
