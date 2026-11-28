@@ -304,12 +304,13 @@ longer.
 ### Draining is your job
 
 The engine never drains a backlog on its own schedule: removals happen when the engine deletes or
-drains — every operation that deletes facts delivers the ids it touches (`forget()`, `runPrune()`,
-ingest, heal, import, `upsertGraph()`), and the explicit drain calls in this section. A store with
-no hook never makes an external removal
-call: unclaimed rows are bounded by the prune valve, and claimed rows wait in the ledger, surfaced
-by `vector_removals_backlog`. Call
-`runExternalDeletions()` or `runPendingMaintenance()` on a cadence you choose.
+drains — `forget()`, `runPrune()`, ingest, heal and import deliver the ids they touch,
+`upsertGraph()` delivers the ids it superseded through your post-commit `syncSearchIndex()`, the
+opt-in `setup()` drain (`drainExternalDeletionsOnSetup`) is the closest thing to automatic, and the
+explicit drain calls in this section cover the rest. A store with no hook never makes an external
+removal call: unclaimed rows are bounded by the prune valve, and claimed rows wait in the ledger,
+surfaced by `vector_removals_backlog`. Call `runExternalDeletions()` or `runPendingMaintenance()`
+on a cadence you choose.
 
 - `getPendingExternalDeletions()` shows what is owed. Use it to inspect the ledger.
 - Rows stay until your hook confirms them, across any number of passes.

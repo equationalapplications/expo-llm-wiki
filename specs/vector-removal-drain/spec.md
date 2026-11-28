@@ -113,9 +113,10 @@ because the growth is not a perf effect but an unbounded insert-only path:
   sharpening-style hosts.
 - **`INTENT.md`** — the maintenance/diagnostic area carries the valve's
   rule 6 framing: a marker-set backlog is surfaced, never silently dropped;
-  rule 6's lead sentence gains the unset-marker trim carve-out, and a
-  short paragraph names the valve the one bounded silent path and the
-  owner ruling behind it.
+  rule 6's lead sentence gains the unclaimed-row carve-out, and a short
+  paragraph names the silent removals (rows with pruned facts, the
+  hard-delete trigger's drops, the valve's bounded trim) and the owner
+  ruling behind the valve.
 
 ### 2. Prune-time safety valve (bounded, non-breaking)
 
@@ -301,7 +302,7 @@ message template (the `MESSAGE` record, same file `:80-139`).
   shipped §5.3 behavior and its physical-store rationale is pinned in the
   drain contract, not introduced by this lane.
 - **Rule 6 (honest reporting):** "Nothing is dropped silently, except the
-  unset-marker prune trim." The SET branch of the valve drops nothing and
+  unclaimed-ledger-row removals described below." The SET branch of the valve drops nothing and
   warns (above the 500-row alert threshold); the UNSET branch silently
   bounds unclaimed rows — the pinned exception (see the honesty note in
   the harmonization pins and the INTENT rule 6 carve-out).
@@ -391,11 +392,11 @@ Vitest, `openTestDatabase()` + `LEGACY_AUTO` helpers, raw-SQL asserts on
    `external_deletion_discarded`; hook-gated prune still throws
    `PrunePartialFailureError` (MaintenanceService.ts:576-580 path).
 11. **Erase-owned passes:** reached through the maintenance service's shared
-  prune body with `owner: 'erase'` (erase wipes its own evidence, so the
-  private body is the only seam, and the options differ from erase's real
-  call — documented in the test): marker SET + 12,000 rows → zero
-  `vector_removals_*` diagnostics, rows kept; marker UNSET + 12,000 rows →
-  trimmed to the 10,000 cap, zero diagnostics.
+   prune body with `owner: 'erase'` (erase wipes its own evidence, so the
+   private body is the only seam, and the options differ from erase's real
+   call — documented in the test): marker SET + 12,000 rows → zero
+   `vector_removals_*` diagnostics, rows kept; marker UNSET + 12,000 rows →
+   trimmed to the 10,000 cap, zero diagnostics.
 
 ## Rejected alternatives
 

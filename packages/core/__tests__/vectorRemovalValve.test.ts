@@ -277,9 +277,9 @@ describe('runPrune vector-removal valve', () => {
 
     // Erase wipes its own evidence, so the shared prune body (owner: 'erase') is the only seam; the options here differ from erase's real call.
   it('erase-owned prune reaches the valve: SET keeps silently; UNSET trims silently', async () => {
-    // (a) marker SET + 12,000 rows + erase owner: above the cap, so the valve
-    // IS reached — and warns nothing (the backlog warn is host-owned only),
-    // keeping every row.
+    // (a) marker SET + 12,000 rows + erase owner: 12,000 makes a wrong trim
+    // visible — the valve warns nothing here (the backlog warn is
+    // host-owned only), keeping every row.
     const a = await makeWiki();
     await setMarker(a.raw, '1');
     await seed(a.raw, 'e1', 12000);
