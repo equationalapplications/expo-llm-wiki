@@ -5,7 +5,7 @@
 green — typecheck 0, core 276/3450, root `pnpm test` 0, docs build 0).
 **Date:** 2026-11-28
 **Intent check:** amends rule 6 (honest reporting — the
-unset-marker trim carve-out); touches rule 7 (nothing spends your
+unclaimed-row carve-out); touches rule 7 (nothing spends your
 allowance invisibly — the growth bound and the chunked trim) and rule 3
 (entity scoping — both valve branches); extends the Implemented
 `specs/durable-vector-removal` spec §5.3 (owner-directed extension, not a
@@ -301,11 +301,12 @@ message template (the `MESSAGE` record, same file `:80-139`).
   (`WHERE entity_id = ?`); the DB-wide `external_index_in_use` marker is
   shipped §5.3 behavior and its physical-store rationale is pinned in the
   drain contract, not introduced by this lane.
-- **Rule 6 (honest reporting):** "Nothing is dropped silently, except the
-  unclaimed-ledger-row removals described below." The SET branch of the valve drops nothing and
-  warns (above the 500-row alert threshold); the UNSET branch silently
-  bounds unclaimed rows — the pinned exception (see the honesty note in
-  the harmonization pins and the INTENT rule 6 carve-out).
+- **Rule 6 (honest reporting):** "Nothing is dropped silently, except
+  the unclaimed-ledger-row removals described below" The SET branch of
+  the valve drops nothing and warns (above the 500-row alert threshold);
+  the UNSET branch silently bounds unclaimed rows — the pinned exception
+  (see the honesty note in the harmonization pins and the INTENT rule 6
+  carve-out).
 - **Rule 7 (allowance):** the ledger is otherwise the one unbounded store
   in the engine; the prune-time cap bounds only the UNCLAIMED
   (marker-unset) ledger — the marker-SET ledger stays unbounded and is

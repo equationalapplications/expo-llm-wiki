@@ -244,19 +244,19 @@ LLM-pass diagnostics when a duplicate-hash race rolls back its write.
 `llm_usage` goes out as each model call returns. A diagnostic delivered
 before a throw is still accurate.
 
-On a hookless store, ledger rows also leave silently when their facts are
+Under an unset marker, ledger rows leave silently when their facts are
 hard-deleted: the prune's own deletes take their rows, and the hard-delete
 trigger drops rows for facts deleted outside prune. Those rows are
 unclaimed — no live drain target owes their removal — so they go without a
 diagnostic. During a hookless prune, an unset marker means no hook has claimed the
 ledger (unclaimed is not owed-nothing: a just-configured hook's pre-setup
 rows sit in this window), so the engine bounds it silently, trimming toward
-a per-entity cap in bounded chunks; a set marker means the rows are owed —
-they are retained, with a warning about backlogs above the threshold on
-host-owned prune passes. Nothing owed to a claimed store is ever dropped
-silently while the claim holds — a force drain releases the claim
-store-wide (the host's decommission decision). Amended 2026-11-28 (owner
-valve ruling, issue #487) — see Amendments.
+a per-entity cap in bounded chunks; a set marker means the rows are owed
+— they are retained, with a warning about backlogs above the threshold
+on host-owned prune passes. Nothing owed to a claimed store is ever
+dropped silently while the claim holds — a force drain releases the
+claim store-wide (the host's decommission decision). Amended 2026-11-28
+(owner valve ruling, issue #487) — see Amendments.
 
 *Why:* the host cannot fix what it cannot see, and a draft a person can
 review is worth more than a silent rejection.
@@ -478,15 +478,15 @@ break the erasure promise through the export door.
 ## Amendments
 
 - 2026-11-28 — Rule 6's lead sentence gains one exception: the
-  unclaimed-ledger-row removals of a hookless prune. Three paths, no
+  unclaimed-ledger-row removals under an unset marker. Three paths, no
   diagnostic: rows that go with their pruned facts (shipped under
-  `specs/durable-vector-removal/spec.md` and its rev-5 trigger), rows the
-  hard-delete trigger drops under an unset marker, and the prune-time
-  valve's bounded trim. The valve trim is ruled by the owner's valve
-  ruling (msgs 1576078199958405121 / 1576081158758998158) — 5,000 per
-  pass toward a 10,000 per-entity cap, `vector_removals_backlog` above
-  500 on a marked store; the numbers live in the owning spec. Recorded
-  with `specs/vector-removal-drain/` (issue #487, PR #493). Why: rule 6
+  `specs/durable-vector-removal/spec.md`), rows the rev-5 hard-delete
+  trigger drops while the marker is unset, and the prune-time valve's
+  bounded trim. The valve trim is ruled by the owner's valve ruling
+  (msgs 1576078199958405121 / 1576081158758998158) — bounded chunks,
+  `vector_removals_backlog` above the threshold on a marked store; the
+  numbers live in the owning spec. Recorded with
+  `specs/vector-removal-drain/` (issue #487, PR #493). Why: rule 6
   read as an absolute while the shipped engine removes unclaimed rows
   without a diagnostic; the amendment names those removals instead of
   leaving rule 6 in silent conflict with shipped behavior.
