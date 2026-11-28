@@ -64,6 +64,34 @@ const list = await wiki.listStoredSources('user-123');
 // [{ sourceRef, sourceHash, charCount, passageCount, storedAt }]
 ```
 
+## Page through the listing
+
+A large namespace can be walked in pages. `afterSourceRef` is the last `sourceRef` of the
+previous page; the next page starts after it in `source_ref` order. `limit` defaults to 200.
+
+```ts
+const all = [];
+let after;
+do {
+  const page = await wiki.listStoredSources('user-123', { afterSourceRef: after, limit: 200 });
+  all.push(...page);
+  after = page.length ? page[page.length - 1].sourceRef : undefined;
+} while (after !== undefined);
+```
+
+Call with no `opts` for the full listing, exactly as before. An invalid `afterSourceRef` or
+`limit` throws instead of silently falling back.
+
+## Check one ref exists
+
+`hasStoredSource` answers one bit without returning text. It is hash-blind: the ref under
+whatever hash is stored counts as stored. Refs normalize first, and a blank ref is `false`.
+
+```ts
+const exists = await wiki.hasStoredSource('user-123', 'handbook.md');
+// true if the ref is stored, false otherwise — no throw on a blank ref
+```
+
 `listSourceRefs()` puts the store and the fact rows side by side. Its `stored` field has three
 states:
 

@@ -165,6 +165,11 @@ interface StoredSourceSummary {   // one entry of listStoredSources()
   storedAt: number;
 }
 
+interface ListStoredSourcesOptions {  // listStoredSources(entityId, opts?)
+  afterSourceRef?: string;            // keyset cursor: the last sourceRef of the previous page
+  limit?: number;                     // default 200; invalid args throw. Added in 9.20.0
+}
+
 interface SourcePassage {         // one windowed passage in a read() sources group
   entityId: string;
   sourceRef: string;

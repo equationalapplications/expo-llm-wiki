@@ -344,10 +344,17 @@ Three new calls on `WikiMemory`, all opt-in:
   per-entity write lock is busy, the call throws `WikiBusyError` like every
   engine operation — a busy lock is neither a policy refusal nor an
   invalid argument (§10).
-- `listStoredSources(entityId)` — list what is stored:
-  `sourceRef`, `sourceHash`, `charCount`, `passageCount`, `storedAt`.
+- `listStoredSources(entityId, opts?)` — list what is stored:
+  `sourceRef`, `sourceHash`, `charCount`, `passageCount`, `storedAt`. With
+  `opts: { afterSourceRef?: string; limit?: number }` the listing pages in
+  `source_ref` order (keyset paging; default `limit` 200); invalid
+  arguments throw before any query, and absent or empty `opts` keeps the
+  full listing.
 - `getStoredSource(entityId, sourceRef)` — return one source's text as
   handed: `{ sourceRef, sourceHash, text, charCount, storedAt }` or `null`.
+- `hasStoredSource(entityId, sourceRef)` — return whether the ref is
+  stored: `Promise<boolean>`. Hash-blind point probe on the normalized
+  ref; a ref that normalizes to empty returns `false`.
 - Search rides `read()`: a new optional `read()` option,
   `sources: { query: string; maxPassages?: number; charBudget?: number }`.
   When the option is present, the returned `MemoryBundle` gains an additive,
