@@ -5,9 +5,14 @@ Conventional commits name the spec section fulfilled. Commits go to
 `spec/491-source-store-paging` (PR #495). Merge only on Kurt's explicit go.
 
 **Plan revisions:** r1 (Opus medium, $0.5472, REQUEST CHANGES): 1 MAJOR
-+ 6 MINOR + 1 NIT, all adjudicated REAL, folded this revision (M1 pinned
-builder signature + exact paged text + literal pins for both paged
-shapes; limit-only form = predicate dropped, no sentinel).
++ 6 MINOR + 1 NIT — m1-m6/NIT folded in `721c7e44`; the M1 body rewrite
+was lost to an aborted fold batch and did NOT land with it (caught by
+r2). r2 (Opus delta, $0.5436, REQUEST CHANGES): M1 body fold now actually
+written (signature, both paged texts, two literal pins, both-shape EQP,
+`{ limit: 2 }` behavioral test); plus r2 m1-m4 + NITs folded (named spy
++ `vi` import, non-vacuous lossy-cursor fixture, content-based T5 pin
+gate, validation order + array rejection, console.info noise accepted,
+cast note for the non-string probe).
 
 **Deviations from default:** implementer dispatches run on the GLM-5.3-flash
 zai rail (owner directive 2026-11-28, this session) in place of the Sonnet
@@ -39,13 +44,18 @@ keys throw.
     undefined }`, `{ limit: undefined }`, both) equal the full listing over
     ≥201 docs; default-limit pin (seed `d0000.md`…`d0250.md`, cursor `'-'`,
     exactly 200 rows starting at `d0000.md`); lossy cursor (store
-    `'ab.md'`, page with `afterSourceRef: 'a/b.md'` starts after
-    `'ab.md'`); unknown key `{ cursor: 'x' }` == `{}`; opts ABSENT == a
+    `'ab.md'`, page with `afterSourceRef: 'a/b.md'` returns exactly
+    `['ac.md']` — seed `'aa.md'`, `'ab.md'`, `'ac.md'` so the assertion
+    cannot pass vacuously on an empty page (r2-m2)); unknown key `{ cursor: 'x' }` == `{}`; opts ABSENT == a
     fixture built row-for-row from `storeSource` calls (m2 — the
     same-code-path `{}` comparison alone cannot catch an absent-path
     regression).
-  - §4: invalid arguments — one list, one clause, spy on the adapter read
-    method with zero-calls assertions: `limit` 0/−1/`NaN`/`Infinity`/
+  - §4: invalid arguments — one list, one clause. The spy is
+    `vi.spyOn(db, 'getAllAsync')` plus `vi.spyOn(db, 'getFirstAsync')` and
+    `vi.spyOn(db, 'runAsync')` on the `db` instance passed to the service,
+    zero-calls asserted on all three after each throw (r2-m1; the file's
+    vitest import line gains `vi` — an import edit, not a test edit).
+    Assertions: `limit` 0/−1/`NaN`/`Infinity`/
     `1e20`/`MAX_VALUE`/`'10'` → `Invalid limit`; `afterSourceRef`
     `''`/`'///'`/`42`/`null` → `Invalid afterSourceRef`; `opts` `null`/`42`
     → `Invalid opts`; `{ afterSourceRef: null }`, `{ limit: null }` throw.
@@ -62,10 +72,37 @@ keys throw.
     answers for the normalized form; non-string/normalizes-to-empty/null →
     `new Error('Invalid afterSourceRef')`); `limit` must satisfy
     `Number.isSafeInteger` and be ≥ 1 else `new Error('Invalid limit')`;
-    `opts` null/non-object → `new Error('Invalid opts')`; unknown keys
-    ignored. Paged SQL appends `AND d.source_ref > ?` + `LIMIT ?` to the
-    shipped builder (keep the `+p.entity_id` term and its warning comment
-    byte-for-byte; `passage_count` stays).
+    `opts` null/non-object → `new Error('Invalid opts')`; validation
+    order is opts-shape first, then `afterSourceRef`, then `limit`
+    (r2-m4); an array is not an accepted object — `Array.isArray(opts)`
+    throws `Invalid opts`, pinned by one test; unknown keys ignored.
+    `passage_count` stays. Keep the `+p.entity_id` term and its
+    warning comment byte-for-byte.
+  - **Builder signature and exact paged text (r1-M1/r2-M1 — PINNED).** The
+    shipped string ends in `ORDER BY d.source_ref COLLATE BINARY`; a
+    predicate tacked on after it yields `… COLLATE BINARY AND
+    d.source_ref > ? LIMIT ?`, which SQLite accepts while sorting a
+    boolean and applying no cursor filter. New builder signature:
+    `listStoredSourcesSql(prefix: string, paging?: { hasCursor: boolean;
+    hasLimit: boolean }): string`. No-args call unchanged. With
+    `hasCursor: true`, the text `AND d.source_ref > ?` goes immediately
+    after `WHERE d.entity_id = ?` and BEFORE `ORDER BY`; with
+    `hasLimit: true`, `LIMIT ?` goes AFTER `ORDER BY`. Limit-only first
+    page = `{ hasCursor: false, hasLimit: true }`: the predicate is
+    dropped, no sentinel binding. RED pins, all in
+    `sourceStoreRead.test.ts`:
+    1. literal-constant test A: builder output with
+       `{ hasCursor: true, hasLimit: true }` equals an inlined expected
+       string where `AND d.source_ref > ?` sits between
+       `WHERE ${p}source_documents d WHERE d.entity_id = ?` and `ORDER BY`,
+       and `LIMIT ?` follows `ORDER BY d.source_ref COLLATE BINARY`;
+    2. literal-constant test B: the limit-only shape equals its own
+       inlined expected string (no predicate, `LIMIT ?` after `ORDER BY`);
+    3. EQP pin for BOTH shapes: detail names `idx_source_documents_ref`,
+       contains no `TEMP B-TREE`, and none names
+       `idx_source_passages_entity`;
+    4. behavioral: a store with ≥2 rows and `{ limit: 2 }` (no cursor)
+       returns the first two rows in `COLLATE BINARY` order.
 
 ## T2 — Point probe: `hasStoredSource` + passthrough guards
 
@@ -73,7 +110,10 @@ keys throw.
   `true`; never-stored ref → `false`; blank/normalizes-away (`''`,
   `'///'`) → `false`, no throw; non-string input (`42`) → `false` (m3 —
   `normalizeSourceRef` returns `null` for a non-string, `pure.ts:908`);
-  never-stored ref → `false` on an EMPTY store too (m3); lossy-but-non-empty answers for the
+  never-stored ref → `false` on an EMPTY store too (m3); the non-string
+  call site passes `42` as `42 as unknown as string` (r2-NIT — do not
+  widen the public signature to accept unknown); lossy-but-non-empty
+  answers for the
   normalized form (store `'ab.md'`, probe `'a/b.md'` → `true`, equal to
   `getStoredSource` behavior on the same input); ref stored under a
   different entity → `false`; changed copy (same ref, new hash, re-stored)
@@ -114,7 +154,9 @@ keys throw.
   through the PUBLIC paged method with cursor and limit given
   (`afterSourceRef: '-'`, `limit: 200`) and the point probe on a
   mid-fixture ref (e.g. `'doc-02500.md'`); print the numbers with
-  `console.info` so the Errata figures are reproducible. NO timing
+  `console.info` so the Errata figures are reproducible — the CI noise is
+  accepted deliberately (r2-NIT), no env gating: the printed line IS the
+  Errata evidence. NO timing
   assertion — the test records numbers only (a slow CI machine cannot
   fail it). Record the measured repo-run timings in
   `specs/source-store-paging/spec.md` Errata (durable home rule),
@@ -138,8 +180,11 @@ keys throw.
 - T3: `pnpm --filter docs build` (astro build) clean.
 - T4: the new `it` passes; numbers printed and copied into Errata.
 - T5: full `pnpm test` + `pnpm exec tsc --noEmit` at the root clean;
-  docs build clean; #489 plan-pin test unedited (`git diff` on its range
-  empty).
+  docs build clean; #489 plan-pin test unedited, gated by CONTENT not
+  line numbers (r2-m3): `git diff main --
+  packages/core/__tests__/sourceStoreRead.test.ts` shows no removed lines
+  inside the `describe('listStoredSources query plan'` block, the only
+  allowed removed line is the vitest import line that gains `vi`.
 
 ## Review
 
