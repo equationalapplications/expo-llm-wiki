@@ -1,3 +1,9 @@
+## [9.20.1](https://github.com/equationalapplications/expo-llm-wiki/compare/v9.20.0...v9.20.1) (2026-11-28)
+
+### Bug Fixes
+
+* **core:** fold wiki-memory reference review — 4 precision fixes + nit ([8bcffe7](https://github.com/equationalapplications/expo-llm-wiki/commit/8bcffe72e31013326f0b13b006492a49acba0e0a))
+
 ## [9.20.0](https://github.com/equationalapplications/expo-llm-wiki/compare/v9.19.0...v9.20.0) (2026-11-28)
 
 ### Features
