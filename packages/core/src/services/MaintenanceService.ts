@@ -48,7 +48,7 @@ import {
 import { FUZZY_THRESHOLD, MIN_TOKENS_TO_QUALIFY } from './librarian/constants';
 import { runLibrarianStrategy, type LibrarianContext, type LibrarianResult } from './librarian';
 
-// Pending-ledger valve bounds (spec vector-removal-drain proposed change 5).
+// Pending-ledger valve bounds (specs/vector-removal-drain §2, prune-time safety valve).
 const MAX_PENDING_LEDGER_ROWS = 10_000;
 const WARN_PENDING_LEDGER_ROWS = 500;
 const TRIM_CHUNK_ROWS = 5_000;

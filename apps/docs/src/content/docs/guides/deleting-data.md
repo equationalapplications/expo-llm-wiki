@@ -303,9 +303,9 @@ longer.
 
 ### Draining is your job
 
-The engine never drains on its own schedule. A store with no hook never drains at all, and owed
-rows wait in the ledger. Call `runExternalDeletions()` or `runPendingMaintenance()` on a cadence
-you choose.
+The engine never drains on its own schedule. A store with no hook never makes an external removal
+call: unclaimed rows are bounded by the prune valve, and claimed rows wait in the ledger. Call
+`runExternalDeletions()` or `runPendingMaintenance()` on a cadence you choose.
 
 - `getPendingExternalDeletions()` shows what is owed. Use it to inspect the ledger.
 - Rows stay until your hook confirms them, across any number of passes.
@@ -322,8 +322,8 @@ you choose.
   librarian and heal passes create in a tick drain on the next tick. If you
   prune while sharpening and need same-tick draining, call
   `runExternalDeletions()` after the sharpening jobs. (On a hookless store
-  the drain calls are no-ops; the prune valve above is what bounds the
-  ledger instead.)
+  the drain calls make no removals — they only report what is owed; the
+  prune valve above is what bounds the ledger.)
 
 ### If your app writes to the wiki tables itself
 

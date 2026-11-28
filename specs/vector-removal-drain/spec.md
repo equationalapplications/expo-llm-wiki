@@ -72,8 +72,9 @@ because the growth is not a perf effect but an unbounded insert-only path:
 - Prune keeps rows under marker SET: `MaintenanceService.ts:417-419` +
   test `'without a hook and with the marker set, prune keeps ledger rows'`
   (`vectorRemovalPrune.test.ts:97`).
-- Marker UNSET already self-heals on hard delete (the trigger prunes
-  nothing-can-owe rows, `schema.ts:209-213`), so the valve's UNSET branch
+- Marker UNSET already self-heals on hard delete (the trigger drops
+  rows the store no longer claims, `schema.ts:209-213`), so the valve's
+  UNSET branch
   is a bounded backstop for pre-marker rows and any residue, not the
   primary gap.
 - The backlog the CT adoption feared is marker-SET with no consumer:
@@ -88,7 +89,7 @@ because the growth is not a perf effect but an unbounded insert-only path:
 - **`specs/durable-vector-removal/spec.md`** — add a subsection under §5.3
   ("The drain contract") stating: the marker is set when (and only when) a
   `vectorRanker.onEmbeddingPersisted` hook is configured; the host owns
-  drain cadence (setup drain, scheduler job, or explicit `wiki.drain()`);
+  drain cadence (setup drain, scheduler job, or explicit `runExternalDeletions()`);
   retention is until a hook call confirms the removal (force drain is the
   sanctioned discard path and clears the marker); an embedder that sets the
   marker accepts an obligation to drain. Add the **consolidation-to-drain
@@ -110,9 +111,10 @@ because the growth is not a perf effect but an unbounded insert-only path:
   count is visible (`getPendingExternalDeletions()`), how to exit
   (`forceDeleteIgnoreRankerHook`), and the coupling invariant above for
   sharpening-style hosts.
-- **`INTENT.md`** — one sentence in the maintenance/diagnostic area: the
-  vector-removals ledger is bounded at prune time and a marker-set backlog
-  is surfaced, never silently dropped (rule 6/7 framing).
+- **`INTENT.md`** — the maintenance/diagnostic area carries the valve's
+  rule 6 framing: a marker-set backlog is surfaced, never silently dropped,
+  and rule 6's lead sentence gains the unset-marker trim carve-out with a
+  short paragraph naming it the one bounded silent path.
 
 ### 2. Prune-time safety valve (bounded, non-breaking)
 
@@ -123,7 +125,9 @@ decoupled per the owner's harmonization review:
 - **`MAX_PENDING_LEDGER_ROWS = 10_000`** — the UNSET storage cap.
   **Marker UNSET** → prune may cap/trim the entity's pending rows to this
   cap (newest-by-`seq` retained), deleting the oldest surplus. Safe per the
-  owner ruling: with no active external index, no row can owe an embedding.
+  owner ruling: an UNSET marker means no hook has claimed the ledger, so
+  unclaimed rows are bounded without ceremony (see the honesty note in the
+  harmonization pins and the INTENT rule 6 carve-out).
 - **`WARN_PENDING_LEDGER_ROWS = 500`** — the SET alert threshold, decoupled
   from the storage cap. **Marker SET** → trim nothing; emit the new typed,
   content-free diagnostic `vector_removals_backlog` (severity `warn`) only
@@ -285,16 +289,18 @@ message template (the `MESSAGE` record, same file `:80-139`).
   (`WHERE entity_id = ?`); the DB-wide `external_index_in_use` marker is
   shipped §5.3 behavior and its physical-store rationale is pinned in the
   drain contract, not introduced by this lane.
-- **Rule 6 (honest reporting):** "Nothing is dropped silently." The SET
-  branch of the valve drops nothing and warns (above the 500-row alert
-  threshold); the UNSET branch only trims rows that cannot owe an embedding
-  (the stated reason the durable spec's §5.3 already accepts).
+- **Rule 6 (honest reporting):** "Nothing is dropped silently, except the
+  unset-marker prune trim." The SET branch of the valve drops nothing and
+  warns (above the 500-row alert threshold); the UNSET branch silently
+  bounds unclaimed rows — the pinned exception (see the honesty note in
+  the harmonization pins and the INTENT rule 6 carve-out).
 - **Rule 7 (allowance):** the ledger is otherwise the one unbounded store
   in the engine; the prune-time cap bounds it and the 5,000-row chunk keeps
   a first-trim from monopolizing the WAL writer.
 - **Extensions:** durable-vector-removal §5.3 is the owning spec for the
   ledger and is extended under the owner's explicit direction (ruling
-  names it as the drain-contract home); INTENT.md gains one sentence.
+  names it as the drain-contract home); INTENT.md gains the rule-6
+  carve-out and valve paragraph described in proposed change 1.
   §5.3's existing gate table and non-goal are untouched.
 
 ## Files touched

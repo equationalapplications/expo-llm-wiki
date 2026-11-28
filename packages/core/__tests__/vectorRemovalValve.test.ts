@@ -309,14 +309,16 @@ describe('runPrune vector-removal valve', () => {
     expect(codes(diags, 'vector_removals_backlog').length).toBe(1);
   });
 
-  it('marker semantics: only "1" keeps and warns', async () => {
+  it('marker semantics: only "1" keeps and warns; "0"/absent take the trim path', async () => {
     for (const [v, warns] of [['1', true], ['0', false], [null, false]] as const) {
       const { raw, wiki, diags } = await makeWiki();
       if (v !== null) await setMarker(raw, v);
-      await seed(raw, 'e1', 600);
+      await seed(raw, 'e1', 12000);
       await wiki.runPrune('e1', opts);
       expect(codes(diags, 'vector_removals_backlog').length).toBe(warns ? 1 : 0);
-      expect(await pending(raw, 'e1')).toBe(600);
+      // Above the 10,000 cap: non-"1" markers must take the trim path (rows
+      // drop to the cap), proving the branch split — not just silent warns.
+      expect(await pending(raw, 'e1')).toBe(warns ? 12000 : 10000);
     }
   });
 });
