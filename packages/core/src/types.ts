@@ -1027,6 +1027,8 @@ export type WikiDiagnosticCode =
   | 'external_deletion_pending'
   | 'supersede_scheduled_end_replaced'
   | 'external_deletion_discarded'
+  | 'vector_removals_backlog'
+  | 'vector_removals_trim_failed'
   | 'guidance_too_long'
   | 'guidance_resolver_failed'
   | 'source_pointer_unresolved'
@@ -1088,9 +1090,9 @@ export interface WikiDiagnosticDetail {
   packed?: number;
   /** read_budget only. */
   tokensUsed?: number;
-  /** external_deletion_pending only: epoch milliseconds (second resolution) of the oldest pending row. */
+  /** external_deletion_pending / vector_removals_backlog: epoch milliseconds (second resolution) of the oldest pending row. */
   oldestEnqueuedAt?: number;
-  /** external_deletion_pending only: highest attempt count among pending rows. */
+  /** external_deletion_pending / vector_removals_backlog: highest attempt count among pending rows. */
   maxAttempts?: number;
   /** supersede_scheduled_end_replaced only: epoch ms of the scheduled end the supersede overwrote (a timestamp, not content). */
   priorValidTo?: number;
