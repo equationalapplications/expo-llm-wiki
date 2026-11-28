@@ -202,8 +202,9 @@ describe('runPrune vector-removal valve', () => {
     const r = await raw.getFirstAsync(`SELECT MIN(seq) AS m, MAX(seq) AS x FROM ${P}vector_removals WHERE entity_id = 'e1'`);
     expect(r.x).toBe(15001);
     expect(r.x - r.m).toBe(9999);
-    // Pins the owner ruling's silence contract: a successful UNSET trim emits
-    // no vector_removals_* diagnostic at all (neither backlog nor trim_failed).
+    // Pins the recorded #487 valve ruling (msgs 1576078199958405121 /
+    // 1576081158758998158): a successful UNSET trim emits no
+    // vector_removals_* diagnostic at all (neither backlog nor trim_failed).
     expect(diags.filter((d: { code: string }) => d.code.startsWith('vector_removals_'))).toEqual([]);
   });
 
@@ -249,6 +250,9 @@ describe('runPrune vector-removal valve', () => {
 
   it('gate predicate: hook gate never trims; force never trims or warns; none with zero prunable still warns', async () => {
     const h = await makeWiki({ vectorRanker: hookRanker });
+    // setup() sets the store-wide marker; delete it so this case exercises the
+    // stated hazard (hook configured, marker UNSET, >10,000 rows → trims nothing).
+    await h.raw.runAsync(`DELETE FROM ${P}meta WHERE key = 'external_index_in_use'`);
     await seed(h.raw, 'e1', 10500);
     await h.wiki.runPrune('e1', opts);
     expect(await pending(h.raw, 'e1')).toBe(10500);
@@ -269,6 +273,26 @@ describe('runPrune vector-removal valve', () => {
     await seed(n.raw, 'e1', 600);
     await n.wiki.runPrune('e1', { retainEventsFor: null } as any);
     expect(codes(n.diags, 'vector_removals_backlog').length).toBe(1);
+  });
+
+  it('erase-owned prune reaches the valve: SET keeps silently; UNSET trims silently', async () => {
+    // (a) marker SET + 600 rows + erase owner: the valve warns nothing (the
+    // backlog warn is host-owned only) and trims nothing.
+    const a = await makeWiki();
+    await setMarker(a.raw, '1');
+    await seed(a.raw, 'e1', 600);
+    await (a.wiki as any).maintenanceService._runPrune('e1', opts, 'erase');
+    expect(a.diags.filter((d: { code: string }) => d.code.startsWith('vector_removals_'))).toEqual([]);
+    expect(await pending(a.raw, 'e1')).toBe(600);
+
+    // (b) marker UNSET + 12,000 rows + erase owner: the valve trims to the
+    // cap, silently — a successful trim emits no vector_removals_* diagnostic.
+    const b = await makeWiki();
+    await b.raw.runAsync(`DELETE FROM ${P}meta WHERE key = 'external_index_in_use'`);
+    await seed(b.raw, 'e1', 12000);
+    await (b.wiki as any).maintenanceService._runPrune('e1', opts, 'erase');
+    expect(await pending(b.raw, 'e1')).toBe(10000);
+    expect(b.diags.filter((d: { code: string }) => d.code.startsWith('vector_removals_'))).toEqual([]);
   });
 
   it('best-effort: a trim failure is isolated, hand-off still happens, one trim_failed', async () => {

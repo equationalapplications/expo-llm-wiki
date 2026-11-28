@@ -248,7 +248,7 @@ rows sit in this window), so the engine bounds it silently, trimming toward
 a per-entity cap in bounded chunks; a set marker means the rows are owed —
 they are retained, with a warning about backlogs above the threshold on
 host-owned prune passes. Nothing owed to a claimed store is ever dropped
-silently.
+silently. Amended 2026-11-28 (owner valve ruling, issue #487): an unset marker means the ledger is unclaimed, and the prune-time valve bounds unclaimed rows silently in bounded chunks; claimed rows are never silently dropped.
 
 *Why:* the host cannot fix what it cannot see, and a draft a person can
 review is worth more than a silent rejection.

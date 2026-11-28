@@ -4,7 +4,7 @@
 `ff1916cd`, trim `6d097a9c`, valve `d8185687`, docs `084fb9b0`; full sweep
 green — typecheck 0, core 276/3449, root `pnpm test` 0, docs build 0).
 **Date:** 2026-11-28
-**Intent check:** touches INTENT rule 6 (honest reporting — the loud
+**Intent check:** amends INTENT rule 6 (honest reporting — the loud
 diagnostic), rule 7 (nothing spends your allowance invisibly — the growth
 bound and the chunked trim), and rule 3 (entity scoping — both valve
 branches are entity-scoped); extends the Implemented
@@ -113,8 +113,8 @@ because the growth is not a perf effect but an unbounded insert-only path:
   sharpening-style hosts.
 - **`INTENT.md`** — the maintenance/diagnostic area carries the valve's
   rule 6 framing: a marker-set backlog is surfaced, never silently dropped,
-  and rule 6's lead sentence gains the unset-marker trim carve-out with a
-  short paragraph naming it the one bounded silent path.
+  and gains the rule-6 carve-out and valve paragraph described in proposed
+  change 1.
 
 ### 2. Prune-time safety valve (bounded, non-breaking)
 
@@ -271,7 +271,7 @@ pinned as an error-class string that compiles under `strict: true`
 never `err.message`, which can embed SQL or paths (r4-m2). TWO codes:
 `vector_removals_backlog` (the SET-branch warning above) and
 `vector_removals_trim_failed` (`warn`, `detail: { reason }` — emitted when
-the best-effort trim itself fails, mirroring `prune_checkpoint_incomplete`,
+a valve step (probe, stats, or trim) fails, mirroring `prune_checkpoint_incomplete`,
 `MaintenanceService.ts:574`) so a failed valve is visible on
 `onDiagnostic`, not just a console line (r3-M2). Each needs: a
 `WikiDiagnosticCode` entry (the union at
@@ -301,8 +301,10 @@ message template (the `MESSAGE` record, same file `:80-139`).
   bounds unclaimed rows — the pinned exception (see the honesty note in
   the harmonization pins and the INTENT rule 6 carve-out).
 - **Rule 7 (allowance):** the ledger is otherwise the one unbounded store
-  in the engine; the prune-time cap bounds it and the 5,000-row chunk keeps
-  a first-trim from monopolizing the WAL writer.
+  in the engine; the prune-time cap bounds only the UNCLAIMED
+  (marker-unset) ledger — the marker-SET ledger stays unbounded and is
+  only warned about — and the 5,000-row chunk keeps a first-trim from
+  monopolizing the WAL writer.
 - **Extensions:** durable-vector-removal §5.3 is the owning spec for the
   ledger and is extended under the owner's explicit direction (ruling
   names it as the drain-contract home); INTENT.md gains the rule-6
@@ -323,8 +325,13 @@ message template (the `MESSAGE` record, same file `:80-139`).
   suite.
 - `apps/docs/src/content/docs/guides/deleting-data.md` — drain-contract
   section.
+- `apps/docs/src/content/docs/guides/diagnostics.md` — the two valve codes'
+  table rows.
+- `apps/docs/src/content/docs/guides/maintenance.md` — the hookless
+  cross-link bullet.
 - `specs/durable-vector-removal/spec.md` — §5.3.1 drain-contract subsection.
-- `INTENT.md` — one-sentence contract pin.
+- `INTENT.md` — the rule-6 carve-out and valve paragraph described in
+  proposed change 1.
 - `packages/core/__tests__/vectorRemovalPrune.test.ts` — extended only where
   an existing pin needs the valve in scope.
 
