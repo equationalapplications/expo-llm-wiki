@@ -184,9 +184,10 @@ harmonization review):
    the marker is cleared only when nothing is owed. One more case, stated
    honestly: after a force exit decommissions an index, later soft deletes
    enqueue rows under UNSET whose facts the decommissioned index may still
-   hold — the trim deletes nothing currently owed because a
-   decommissioned index carries no drain obligation (force is the
-   sanctioned discard path).
+   hold; for that index alone, the trim deletes nothing currently owed (a
+   decommissioned index carries no drain obligation — force is the
+   sanctioned discard path), and no broader inference follows: every other
+   UNSET row is the ruling-accepted bounded silent trim described above.
    Silence of the UNSET trim is pinned by test (`vectorRemovalValve.test.ts`
    UNSET-trim case asserts no `vector_removals_*` diagnostic).
    A bulk import, embedder switch, or quiet period after a consolidation
