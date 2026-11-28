@@ -1,12 +1,15 @@
 # Vector removals: pin the drain contract and add a prune-time safety valve (issue #487)
 
-**Status:** Draft (2026-11-28) — awaiting owner approval.
+**Status:** Reviewed (2026-11-28, owner approval with four harmonization
+pins from the Memory-Sharpening-lens Gemini review, folded this revision).
 **Date:** 2026-11-28
 **Intent check:** touches INTENT rule 6 (honest reporting — the loud
-diagnostic) and rule 7 (nothing spends your allowance invisibly — the growth
-bound); extends the Implemented `specs/durable-vector-removal` spec §5.3/§5.6
-(owner-directed extension, not a reconciliation edit); no schema_version bump
-and no public result-type change.
+diagnostic), rule 7 (nothing spends your allowance invisibly — the growth
+bound and the chunked trim), and rule 3 (entity scoping — both valve
+branches are entity-scoped); extends the Implemented
+`specs/durable-vector-removal` spec §5.3 (owner-directed extension, not a
+reconciliation edit); no schema_version bump and no public result-type
+change.
 
 ## Problem
 
@@ -87,12 +90,20 @@ because the growth is not a perf effect but an unbounded insert-only path:
   drain cadence (setup drain, scheduler job, or explicit `wiki.drain()`);
   retention is until a hook call confirms the removal (force drain is the
   sanctioned discard path and clears the marker); an embedder that sets the
-  marker accepts an obligation to drain.
+  marker accepts an obligation to drain. Add the **consolidation-to-drain
+  coupling invariant**: any host running automated sharpening passes
+  (Librarian SUPERSEDE consolidation, heal alias-merge/decay) with an
+  external vector ranker must pair `externalDeletions` in the same
+  maintenance tick — or use `runPendingMaintenance`, whose default job set
+  already bundles it (`MaintenanceScheduler.ts:120-121`) — because
+  consolidation hard-deletes become unconfirmed ledger rows and stale
+  vector ghosts if nothing drains them.
 - **`apps/docs/src/content/docs/guides/deleting-data.md`** — a short
   consumer-facing section mirroring the contract: what happens if you never
   drain (ledger grows; prune warns — see valve below), where the backlog
-  count is visible (`getPendingExternalDeletions()`), and how to exit
-  (`forceDeleteIgnoreRankerHook`).
+  count is visible (`getPendingExternalDeletions()`), how to exit
+  (`forceDeleteIgnoreRankerHook`), and the coupling invariant above for
+  sharpening-style hosts.
 - **`INTENT.md`** — one sentence in the maintenance/diagnostic area: the
   vector-removals ledger is bounded at prune time and a marker-set backlog
   is surfaced, never silently dropped (rule 6/7 framing).
@@ -100,23 +111,56 @@ because the growth is not a perf effect but an unbounded insert-only path:
 ### 2. Prune-time safety valve (bounded, non-breaking)
 
 At the hookless-prune decision point (`MaintenanceService.ts:417-419`
-area), extend the existing decision with a bounded cap:
+area), extend the existing decision with a bounded cap. Two thresholds,
+decoupled per the owner's harmonization review:
 
-- **Marker UNSET** → prune may cap/trim pending rows to
-  `MAX_PENDING_LEDGER_ROWS` (default 10,000, newest-by-`seq` retained),
-  deleting the oldest surplus. Safe per the owner ruling: with no active
-  external index, no row can owe an embedding.
-- **Marker SET** → trim nothing. Emit a new typed, content-free diagnostic
-  `vector_removals_backlog` (severity `warn`) carrying the pending count in
-  its detail, so a forgotten consumer is loud at every prune pass (INTENT
-  rule 6). The rows stay until a drain confirms them or the host discards
-  via force mode.
+- **`MAX_PENDING_LEDGER_ROWS = 10_000`** — the UNSET storage cap.
+  **Marker UNSET** → prune may cap/trim the entity's pending rows to this
+  cap (newest-by-`seq` retained), deleting the oldest surplus. Safe per the
+  owner ruling: with no active external index, no row can owe an embedding.
+- **`WARN_PENDING_LEDGER_ROWS = 500`** — the SET alert threshold, decoupled
+  from the storage cap. **Marker SET** → trim nothing; emit the new typed,
+  content-free diagnostic `vector_removals_backlog` (severity `warn`) only
+  when the entity's pending count exceeds 500, carrying the count in its
+  detail. Rationale: a SET backlog is live vector drift (ghost embeddings
+  of dead/decayed/superseded facts crowding the external ranker's top-k
+  pool), so it must surface within days of a broken integration, not after
+  months of silent accumulation at a 10,000-row threshold. Below 500 the
+  valve stays silent to keep multi-process hosts (normal inter-scheduler
+  queueing) from false-alarming.
 
-The cap is engine-level and always on; no host configuration is added in
-this lane. No schema change: the pending count rides the existing
-`vector_removals_pending` partial index (`schema.ts:189-190`) and the trim
-is a bounded `DELETE ... WHERE confirmed_at IS NULL AND seq <= ?`; no
-schema_version bump (the table is every-open idempotent, `schema.ts:174-176`).
+Execution and scope pins (all four folded from the owner's 2026-11-28
+harmonization review):
+
+1. **Thresholds split** as above — the SET diagnostic never waits for the
+   storage cap.
+2. **Unconditional execution:** the valve runs on *every* hookless
+   `runPrune` pass where the ledger is present, outside any
+   `prunableIds.length === 0` (or `hardDeletedIds.length`) early-exit guard
+   — a bulk import, embedder switch, or quiet period after a consolidation
+   burst must not strand the backlog behind a no-deletes short-circuit.
+3. **Entity scoping (INTENT rule 3):** the ledger carries `entity_id`
+   (`schema.ts:181-188`), so both the SET count/diagnostic and the UNSET
+   trim are scoped `WHERE entity_id = ? AND confirmed_at IS NULL` —
+   `runPrune(entityId)` stays strictly per-entity. The shipped asymmetry is
+   documented, not changed: `external_index_in_use` is a database-wide meta
+   key (durable spec §5.3's physical-store marker), and the drain-contract
+   pin states that rationale so the review ladder reads it as a Rule-3
+   store-level exception, not a violation.
+4. **Indexed, chunked SQL:** the UNSET trim derives its cutoff via one
+   indexed OFFSET subquery riding `vector_removals_pending`
+   (`SELECT seq FROM ${prefix}vector_removals WHERE entity_id = ? AND
+   confirmed_at IS NULL ORDER BY seq DESC LIMIT 1 OFFSET 10000`), and
+   deletes at most `TRIM_CHUNK_ROWS = 5_000` rows per prune pass — the
+   remainder waits for the next pass — so a first-trim on a large legacy
+   backlog never holds the WAL writer long enough to spike ambient hook
+   reads or trip `SQLITE_BUSY` on concurrent captures.
+
+The caps are engine-level and always on; no host configuration is added in
+this lane. No schema change: the pending count and the cutoff ride the
+existing `vector_removals_pending` partial index (`schema.ts:189-190`); no
+schema_version bump (the table is every-open idempotent,
+`schema.ts:174-176`).
 
 The new diagnostic needs: a `WikiDiagnosticCode` entry
 (`packages/core/src/types.ts`, ~:1027 block), a severity-table row
@@ -135,12 +179,17 @@ message template (same file, ~:122 pattern).
 
 ## INTENT alignment
 
+- **Rule 3 (entity scoping):** both valve branches are entity-scoped
+  (`WHERE entity_id = ?`); the DB-wide `external_index_in_use` marker is
+  shipped §5.3 behavior and its physical-store rationale is pinned in the
+  drain contract, not introduced by this lane.
 - **Rule 6 (honest reporting):** "Nothing is dropped silently." The SET
-  branch of the valve drops nothing and warns; the UNSET branch only trims
-  rows that cannot owe an embedding (the stated reason the durable spec's
-  §5.3 already accepts).
+  branch of the valve drops nothing and warns (above the 500-row alert
+  threshold); the UNSET branch only trims rows that cannot owe an embedding
+  (the stated reason the durable spec's §5.3 already accepts).
 - **Rule 7 (allowance):** the ledger is otherwise the one unbounded store
-  in the engine; a prune-time cap makes its cost visible and bounded.
+  in the engine; the prune-time cap bounds it and the 5,000-row chunk keeps
+  a first-trim from monopolizing the WAL writer.
 - **Extensions:** durable-vector-removal §5.3 is the owning spec for the
   ledger and is extended under the owner's explicit direction (ruling
   names it as the drain-contract home); INTENT.md gains one sentence.
@@ -164,20 +213,33 @@ message template (same file, ~:122 pattern).
 Vitest, `openTestDatabase()` + `LEGACY_AUTO` helpers, raw-SQL asserts on
 `llm_wiki_vector_removals` / `llm_wiki_meta` (existing area conventions):
 
-1. **UNSET trim:** seed >10,000 pending rows (marker absent), run prune →
-   row count ≤ 10,000; the retained rows are the newest `seq`s; a
-   `onDiagnostic` collector sees no `vector_removals_backlog`.
-2. **SET loud, no drop:** seed pending rows, set marker to `'1'` (raw meta
-   upsert, as vectorRemovalPrune.test.ts:97 does), run prune → rows all
-   kept; exactly one `vector_removals_backlog` diagnostic with the pending
-   count in detail; severity `warn`.
-3. **Marker string semantics:** set meta value to `'1'` vs `'0'` vs absent —
+1. **UNSET trim:** seed >10,000 pending rows for one entity (marker
+   absent), run prune → entity row count ≤ 10,000; the retained rows are
+   the newest `seq`s; a first pass deletes at most 5,000 (chunk pin) and a
+   second pass converges to the cap; a `onDiagnostic` collector sees no
+   `vector_removals_backlog`.
+2. **Chunk boundedness:** seed 12,000 pending rows UNSET, run one prune →
+   exactly 5,000 deleted (cutoff via the indexed OFFSET subquery; assert
+   with EXPLAIN QUERY PLAN or by timing-bound the delete, per repo
+   convention).
+3. **SET loud above threshold, silent below:** with marker `'1'`, seed 600
+   pending rows → one `vector_removals_backlog` diagnostic with the count
+   in detail, severity `warn`, rows all kept; seed 400 → no diagnostic,
+   rows kept.
+4. **Entity scoping (rule 3):** seed a >500 backlog on `repo:*` and a
+   10-row backlog on `user:*`; `runPrune('user:…')` emits nothing and
+   touches no `repo:*` rows; `runPrune('repo:…')` warns only about its own
+   count.
+5. **Unconditional execution:** with marker SET and zero prunable facts,
+   runPrune still evaluates the valve (diagnostic fires on a >500 backlog —
+   proves no early-exit guard swallowed it).
+6. **Marker string semantics:** set meta value to `'1'` vs `'0'` vs absent —
    only `'1'` (string compare) takes the keep-and-warn branch (pins
    `externalIndexInUse()`'s `=== '1'`).
-4. **Existing pins unchanged:** the hookless keep/delete tests
+7. **Existing pins unchanged:** the hookless keep/delete tests
    (vectorRemovalPrune.test.ts:97-113) pass unmodified; drain-level suites
    (vectorRemovalDrain.test.ts) untouched.
-5. **Backoff/force untouched:** force-mode prune still discards with
+8. **Backoff/force untouched:** force-mode prune still discards with
    `external_deletion_discarded`; hook-gated prune still throws
    `PrunePartialFailureError` (MaintenanceService.ts:508-512 path).
 
@@ -195,3 +257,16 @@ Vitest, `openTestDatabase()` + `LEGACY_AUTO` helpers, raw-SQL asserts on
 - **Setup-time warning instead of prune-time:** `drainExternalDeletionsOnSetup`
   already emits `external_deletion_pending` for hosts that set up; the gap
   is hosts that never reach a drain — prune is the one pass every host runs.
+- **SET warn threshold at the 10,000 storage cap** (the pre-review form):
+  in a sharpening-heavy world hard deletes are steady-state exhaust, so a
+  marker-SET backlog would drift silently for months before the single
+  warning — hence the decoupled 500-row alert threshold.
+- **Age-gated SET warning** (any unconfirmed row older than 24h): strictly
+  more sensitive, but needs an extra index probe per prune pass and a
+  time-semantics decision the ledger has never carried; the count
+  threshold at 500 achieves the detection-latency goal. Revisit if a host
+  reports sustained sub-500 chronic backlogs.
+- **DB-wide trim/count** (no `entity_id` predicate): rejected — the ledger
+  carries `entity_id`, and `runPrune(entityId)` must stay rule-3 pure;
+  a DB-wide count would also cross-warn namespaces when a host loops prune
+  across entities.
