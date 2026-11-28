@@ -9,5 +9,6 @@ verification, as a step of the loop.
 - [ ] T4 — drain-contract docs (durable spec §5.3.1 subsection, deleting-data.md, INTENT sentence)
 - [ ] T5 — gates and sweep (tsc, full tests, docs build, existing pins unchanged, cleanup-commit + ready-flip discipline)
 
-**What's in flight:** plan-cycle r5 delta running (r1–r4 folded into
-spec/plan this revision; EQP probe measured locally).
+**What's in flight:** PLAN CYCLE CONVERGED (r5 APPROVE WITH NITS, all nits
+folded; spend $3.91/$8). Implementation not started — next session per
+owner handoff.

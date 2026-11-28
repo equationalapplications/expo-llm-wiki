@@ -24,9 +24,13 @@ index-honesty wording, API reuse, minors m1–m6).
   `external_deletion_pending` does, `types.ts:1091-1094`); the EXISTING
   `reason` field (`types.ts:1068`, already carried by
   `prune_checkpoint_incomplete`) for the trim-failed code — never a second
-  declaration (r4-m1). `reason` content pinned as an error-class string:
-  `err instanceof Error ? (err.code ?? err.name) : 'unknown'`, never
-  `err.message` (can embed SQL/paths, r4-m2).
+  declaration (r4-m1). `reason` content pinned as an error-class string
+  that compiles under `strict: true` (r5-m1):
+  `err instanceof Error ? (typeof (err as { code?: unknown }).code ===
+  'string' ? (err as { code: string }).code : err.name) : 'unknown'`,
+  never `err.message` (can embed SQL/paths, r4-m2). Test item 6 pins the
+  values: `mockRejectedValueOnce(new Error('boom'))` → `'Error'`;
+  rejecting with `{ code: 'SQLITE_BUSY' }` → `'SQLITE_BUSY'`.
   r3-M2: the failure MUST be host-observable on `onDiagnostic` —
   `vector_removals_trim_failed` mirrors `prune_checkpoint_incomplete`.
 
@@ -34,9 +38,12 @@ index-honesty wording, API reuse, minors m1–m6).
 
 - REUSE `VectorRemovalRepository.pendingStats(entityId?)`
   (`VectorRemovalRepository.ts:255-269`) for the entity-scoped pending
-  count — it already reads `count/oldestEnqueuedAt/maxAttempts` off the
-  partial index. Do NOT add a parallel count method (r1-M3). The only new
-  method is `trimPendingOverflow(entityId, cap, chunk)`.
+  count — it reads `count/oldestEnqueuedAt/maxAttempts`: SEARCH on the
+  partial index for `COUNT(*)`/`MAX(attempts)`, with a per-row table
+  lookup for `MIN(enqueued_at)` (not index-covered) — an accepted
+  O(backlog) cost on the SET branch, documented rather than hidden
+  (r5-m4). Do NOT add a parallel count method (r1-M3). The only new
+  method is `trimPendingOverflow`.
 - Signature + transaction ownership (r4-M1): 
   `trimPendingOverflow(entityId, cap, chunk, tx?: SQLiteAdapter)`. When
   `tx` is given, run all three statements on it and open NO transaction
@@ -71,12 +78,21 @@ index-honesty wording, API reuse, minors m1–m6).
     that gap is why r3-M1 happened), pass the spy as `tx`, and assert
     exactly THREE captured queries. All three plans are MEASURED (EQP
     probe run 2026-11-28, better-sqlite3, 12,001-row fixture, production
-    DDL — see spec pin 4) and regex-pinned: both cutoff SELECTs →
+    DDL — see spec pin 4) and regex-pinned (r5-m3: EQP output never
+    contains predicate text — the guard shows up as a meta probe):
+    both cutoff SELECTs → `/USING INDEX llm_wiki_vector_removals_pending
+    \(entity_id=\?\)/` and `/TEMP B-TREE FOR ORDER BY/`; the DELETE →
     `/USING INDEX llm_wiki_vector_removals_pending \(entity_id=\?\)/` and
-    `/TEMP B-TREE FOR ORDER BY/`; the DELETE →
-    `/USING INDEX llm_wiki_vector_removals_pending \(entity_id=\?\)/` and
-    the `NOT EXISTS … external_index_in_use` guard. The captured DELETE
-    is additionally asserted to contain the guard text (r3-m1).
+    `/SEARCH llm_wiki_meta USING INDEX sqlite_autoindex_llm_wiki_meta_1
+    \(key=\?\)/` (the measured meta probe). The captured DELETE SQL is
+    separately asserted to contain the `NOT EXISTS …
+    external_index_in_use` guard text (r3-m1) — a SQL assertion, never a
+    plan assertion.
+  - one-transaction property (r5-m5): one additional assertion calls the
+    no-`tx` form on an adapter whose `withTransactionAsync` is spied and
+    expects exactly ONE call with all three statements issued through the
+    callback's `tx` — the plan-honesty test above exercises only the
+    `tx`-given form the valve does NOT use.
 - GREEN: implement `trimPendingOverflow` in `VectorRemovalRepository.ts`.
 
 ## T3 — Valve wiring in the hookless prune path
@@ -106,9 +122,13 @@ index-honesty wording, API reuse, minors m1–m6).
     10_000, 5_000)` call.
   - gate `'none'`, marker SET, `owner: 'host'` → `pendingStats(entityId)`;
     if `count > 500` emit `vector_removals_backlog` (`warn`) with the
-    `event_retention_held` envelope shape (`MaintenanceService.ts:551`):
-    `{ code, operation: 'prune', trigger: 'call', entityId,
-    detail: { count, oldestEnqueuedAt, maxAttempts } }`. Trim nothing.
+    `event_retention_held` envelope shape (`MaintenanceService.ts:551`),
+    optional detail fields via the conditional-spread pattern of the
+    existing `external_deletion_pending` emitter
+    (`VectorRemovalService.ts:370-374`, r5-m2 — `pendingStats` returns
+    `number | null`, the detail type is `?: number`): `{ code,
+    operation: 'prune', trigger: 'call', entityId, detail: { count,
+    ...spreads } }`. Trim nothing.
     Erase-owner passes stay silent (r2-m1).
   - Constants `MAX_PENDING_LEDGER_ROWS = 10_000`,
     `WARN_PENDING_LEDGER_ROWS = 500`, `TRIM_CHUNK_ROWS = 5_000` live with
@@ -163,8 +183,9 @@ index-honesty wording, API reuse, minors m1–m6).
 
 ## In-flight
 
-Opus plan cycle: r1 $0.66 (1B+3M+6m), r2 $0.90 (1B+2M+6m), r3 $0.81
-(2M+3m), r4 $0.71 (2M+5m) — all tree-verified and folded into this
-revision; r4-m5's EQP probe MEASURED on this machine (both cutoffs:
-SEARCH on the partial index + temp B-tree; DELETE: SEARCH on the partial
-index — see spec pin 4). r5 delta next (cap $2.00).
+CONVERGED 2026-11-28 ~10:25 ET: r1 $0.66 (1B+3M+6m), r2 $0.90 (1B+2M+6m),
+r3 $0.81 (2M+3m), r4 $0.71 (2M+5m), r5 $0.83 (0B/0M, APPROVE WITH NITS —
+all six nits folded this revision; cycle spend $3.91, ceiling $8).
+Implementation (T1–T5) NOT started — owner directive: continue in the
+next session via
+`records/handoffs/2026-11-28-handoff-expo-llm-wiki-493-implement.md`.

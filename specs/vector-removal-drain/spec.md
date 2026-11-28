@@ -124,8 +124,13 @@ decoupled per the owner's harmonization review:
   when the entity's pending count exceeds 500, carrying the count in its
   detail. Envelope follows the `event_retention_held` precedent
   (`MaintenanceService.ts:551`): `{ code, operation: 'prune',
-  trigger: 'call', entityId, detail: { count, oldestEnqueuedAt,
-  maxAttempts } }`. The warn emits only on `owner: 'host'` passes — an
+  trigger: 'call', entityId, detail: { count, oldestEnqueuedAt?,
+  maxAttempts? } }` — the optional fields go in via the conditional-spread
+  pattern the existing `external_deletion_pending` emitter uses
+  (`VectorRemovalService.ts:370-374`, r5-m2: `pendingStats` returns
+  `number | null` and the detail type is `?: number`; `count > 500`
+  implies both are non-null, so the spread always fires in practice).
+  The warn emits only on `owner: 'host'` passes — an
   erase is about to wipe the entity, so a "drain faster" warning there is
   noise (r2-m1). Rationale: a SET backlog is live vector drift (ghost
   embeddings of dead/decayed/superseded facts crowding the external
@@ -224,9 +229,11 @@ The new diagnostics re-use the existing detail vocabulary — `count`
 (`types.ts:1091-1094`) — reusing the EXISTING `reason` field
 (`types.ts:1068`, already carried by `prune_checkpoint_incomplete`) for
 the failure code, never a second declaration (r4-m1), with its content
-pinned as an error-class string —
-`err instanceof Error ? (err.code ?? err.name) : 'unknown'` — never
-`err.message`, which can embed SQL or paths (r4-m2). TWO codes:
+pinned as an error-class string that compiles under `strict: true`
+(r5-m1):
+`err instanceof Error ? (typeof (err as { code?: unknown }).code ===
+'string' ? (err as { code: string }).code : err.name) : 'unknown'` —
+never `err.message`, which can embed SQL or paths (r4-m2). TWO codes:
 `vector_removals_backlog` (the SET-branch warning above) and
 `vector_removals_trim_failed` (`warn`, `detail: { reason }` — emitted when
 the best-effort trim itself fails, mirroring `prune_checkpoint_incomplete`,
