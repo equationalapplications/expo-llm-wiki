@@ -275,8 +275,9 @@ describe('runPrune vector-removal valve', () => {
     expect(codes(n.diags, 'vector_removals_backlog').length).toBe(1);
   });
 
-    // Erase wipes its own evidence, so the shared prune body (owner: 'erase') is the only seam; the options here differ from erase's real call.
   it('erase-owned prune reaches the valve: SET keeps silently; UNSET trims silently', async () => {
+    // Erase wipes its own evidence, so the shared prune body (owner: 'erase')
+    // is the only seam; the options here differ from erase's real call.
     // (a) marker SET + 12,000 rows + erase owner: 12,000 makes a wrong trim
     // visible — the valve warns nothing here (the backlog warn is
     // host-owned only), keeping every row.

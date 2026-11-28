@@ -244,8 +244,9 @@ LLM-pass diagnostics when a duplicate-hash race rolls back its write.
 `llm_usage` goes out as each model call returns. A diagnostic delivered
 before a throw is still accurate.
 
-Under an unset marker, ledger rows leave silently when their facts are
-hard-deleted: the hookless prune's own deletes take their rows, and the
+Under an unset marker (the store-wide "external index in use" record),
+ledger rows leave silently when their facts are hard-deleted: the hookless
+prune's own deletes take their rows, and the
 hard-delete trigger drops rows for facts deleted outside prune, whichever
 process runs it. Unclaimed is not owed-nothing: a hook configured but not
 yet set up can have a live drain target for rows in this window — the
