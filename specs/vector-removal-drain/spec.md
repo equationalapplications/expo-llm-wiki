@@ -122,27 +122,36 @@ decoupled per the owner's harmonization review:
   from the storage cap. **Marker SET** → trim nothing; emit the new typed,
   content-free diagnostic `vector_removals_backlog` (severity `warn`) only
   when the entity's pending count exceeds 500, carrying the count in its
-  detail. Rationale: a SET backlog is live vector drift (ghost embeddings
-  of dead/decayed/superseded facts crowding the external ranker's top-k
-  pool), so it must surface within days of a broken integration, not after
-  months of silent accumulation at a 10,000-row threshold. Below 500 the
-  valve stays silent to keep multi-process hosts (normal inter-scheduler
-  queueing) from false-alarming.
+  detail. Envelope follows the `event_retention_held` precedent
+  (`MaintenanceService.ts:551`): `{ code, operation: 'prune',
+  trigger: 'call', entityId, detail: { count, oldestEnqueuedAt,
+  maxAttempts } }`. The warn emits only on `owner: 'host'` passes — an
+  erase is about to wipe the entity, so a "drain faster" warning there is
+  noise (r2-m1). Rationale: a SET backlog is live vector drift (ghost
+  embeddings of dead/decayed/superseded facts crowding the external
+  ranker's top-k pool), so it must surface within days of a broken
+  integration, not after months of silent accumulation at a 10,000-row
+  threshold. Below 500 the valve stays silent to keep multi-process hosts
+  (normal inter-scheduler queueing) from false-alarming.
 
 Execution and scope pins (all four folded from the owner's 2026-11-28
 harmonization review):
 
 1. **Thresholds split** as above — the SET diagnostic never waits for the
    storage cap.
-2. **Unconditional execution:** the valve runs on *every* hookless
-   `runPrune` pass where the ledger is present — as its own step after the
-   soft-delete-retention block, with its own `ledgerPresent()` check, so
-   neither a `prunableIds.length === 0` short-circuit nor the
-   `retainSoftDeletedFor: null` retention override (a supported call,
-   vectorRemovalPrune.test.ts:91) can skip it; it runs for both host prune
-   and erase's internal prune (`owner: 'host' | 'erase'`). A bulk import,
-   embedder switch, or quiet period after a consolidation burst must not
-   strand the backlog behind a no-deletes path.
+2. **Unconditional within its gate (r2-M1):** the valve runs on *every*
+   hookless — gate `'none'` — `runPrune` pass where the ledger is present,
+   as its own step after the soft-delete-retention block, so neither a
+   `prunableIds.length === 0` short-circuit nor the
+   `retainSoftDeletedFor: null` retention override
+   (vectorRemovalPrune.test.ts:91) can skip it. Gate `'hook'` and
+   `'force'` SKIP the valve entirely: the marker is set only in setup's
+   background prelude (`WikiMemory.ts:514-515`), so a hook-gated store can
+   legitimately have the marker UNSET (pre-setup pass, upgraded store with
+   queued rows) — trimming then could drop removals an active hook could
+   still confirm, which is exactly the silent drop the owner forbids.
+   A bulk import, embedder switch, or quiet period after a consolidation
+   burst must still not strand the backlog behind a no-deletes path.
 3. **Entity scoping (INTENT rule 3):** the ledger carries `entity_id`
    (`schema.ts:181-188`), so both the SET count/diagnostic and the UNSET
    trim are scoped `WHERE entity_id = ? AND confirmed_at IS NULL` —
@@ -168,7 +177,19 @@ harmonization review):
    expo-sqlite/better-sqlite3 pair without
    `SQLITE_ENABLE_UPDATE_DELETE_LIMIT`); the delete is one statement per
    pass in its own short transaction, never inside the hard-delete
-   transaction. Index honesty: the partial index is
+   transaction, and both cutoff reads share that transaction with the
+   delete so a concurrent drain in another process cannot shift the cap
+   between the reads and the delete (r2-m2). Null cutoffs mean "no
+   constraint from that side" — `min` is taken over the non-null cutoffs
+   only (`Math.min(x, null)` is `0` in JS and would delete nothing); the
+   method asserts `chunk <= cap` so the chunk side cannot be the looser
+   bound. The valve step itself is BEST-EFFORT (r2-M2): a failed trim
+   (e.g. `SQLITE_BUSY`) is caught and deferred — never rethrown — so it
+   can never skip `syncedIds` filling, search sync, or turn a successful
+   prune into a failed one (the vacuum checkpoint's deferred-error pattern
+   is the in-file precedent, `MaintenanceService.ts:556-563`); it sits
+   after the retention block and before the vacuum block so the pages it
+   frees are reclaimed when vacuum runs. Index honesty: the partial index is
    `(entity_id, attempts, seq)` (`schema.ts:189-190`), so the cutoff
    subqueries SEARCH the index on `entity_id` and sort their (bounded,
    per-entity) candidate rows in a temp B-tree — accepted and documented;
@@ -220,27 +241,32 @@ content-free message template (the `MESSAGE` record, same file `:80-139`).
 
 ## Files touched
 
-- `packages/core/src/services/MaintenanceService.ts` — valve at the
-  hookless-prune decision point (trim + diagnostic).
+- `packages/core/src/services/MaintenanceService.ts` — valve step in
+  `_runPrune` (gate-`none` only, best-effort, after the retention block).
+- `packages/core/src/repositories/VectorRemovalRepository.ts` —
+  `trimPendingOverflow` (dual-cutoff, chunked; counts reuse `pendingStats`).
 - `packages/core/src/types.ts` — `vector_removals_backlog` diagnostic code.
 - `packages/core/src/utils/diagnostics.ts` — severity row + message template.
+- `packages/core/__tests__/vectorRemovalValve.test.ts` — new focused valve
+  suite.
 - `apps/docs/src/content/docs/guides/deleting-data.md` — drain-contract
   section.
-- `specs/durable-vector-removal/spec.md` — §5.3 drain-contract subsection.
+- `specs/durable-vector-removal/spec.md` — §5.3.1 drain-contract subsection.
 - `INTENT.md` — one-sentence contract pin.
-- `packages/core/__tests__/vectorRemovalPrune.test.ts` (and one new
-  focused test file if cleaner) — valve tests.
+- `packages/core/__tests__/vectorRemovalPrune.test.ts` — extended only where
+  an existing pin needs the valve in scope.
 
 ## Test plan
 
 Vitest, `openTestDatabase()` + `LEGACY_AUTO` helpers, raw-SQL asserts on
 `llm_wiki_vector_removals` / `llm_wiki_meta` (existing area conventions):
 
-1. **UNSET trim:** seed >15,000 pending rows for one entity (marker
-   absent), run prune → entity row count ≤ 10,000; a first pass deletes
-   exactly 5,000 (chunk pin), a second converges to the 10,000 cap; the
-   retained rows are the newest `seq`s; a `onDiagnostic` collector sees no
-   `vector_removals_backlog`.
+1. **UNSET trim:** seed 15,001 pending rows for one entity (marker
+   absent), run prune → first pass deletes exactly 5,000 (chunk bound),
+   second pass deletes the 1 remaining surplus row, third is a no-op
+   (r2-B1 arithmetic: capCut binds once the backlog is under
+   cap+chunk); the retained rows are the newest 10,000 `seq`s; a
+   `onDiagnostic` collector sees no `vector_removals_backlog`.
 2. **Trim is cap-faithful:** seed 12,000 pending rows UNSET, run one
    prune → exactly 2,000 deleted (the surplus — the ASC chunk cutoff is
    clamped by the DESC cap cutoff, never the other way around).
@@ -252,23 +278,30 @@ Vitest, `openTestDatabase()` + `LEGACY_AUTO` helpers, raw-SQL asserts on
    10-row backlog on `user:*`; `runPrune('user:…')` emits nothing and
    touches no `repo:*` rows; `runPrune('repo:…')` warns only about its own
    count.
-5. **Unconditional execution:** with marker SET and zero prunable facts,
-   runPrune still evaluates the valve (diagnostic fires on a >500 backlog —
-   proves no short-circuit swallowed it). Variant 5b: the same call with
-   `{ retainSoftDeletedFor: null }` (the retention override) still fires
-   the valve; erase's internal prune (`owner: 'erase'` path) also runs it.
-6. **Co-emission is intended:** with marker SET, prunable facts, and a
+5. **Gate predicate:** the valve runs only under gate `'none'`. With a
+   `vectorRanker` hook configured, marker UNSET, and >10,000 pending rows,
+   `runPrune` trims NOTHING (r2-M1 — the hook may still confirm those
+   removals). Force and hook gates never trim and never warn, regardless
+   of marker state. Within gate `'none'`, zero prunable facts still
+   evaluates the valve (diagnostic fires on a >500 backlog — proves no
+   `prunableIds.length` or `retainSoftDeletedFor: null` short-circuit
+   swallowed it).
+6. **Best-effort failure isolation (r2-M2):** inject a failing trim
+   (spy adapter throwing on the valve's transaction) → prune still
+   returns its result, `options.syncedIds` is filled, and the failure is
+   deferred/warned, never rethrown.
+7. **Co-emission is intended:** with marker SET, prunable facts, and a
    >500 backlog, one prune pass may emit both `external_deletion_pending`
    (from the hookless drain) and `vector_removals_backlog` — pin both.
-7. **Marker string semantics:** set meta value to `'1'` vs `'0'` vs absent —
+8. **Marker string semantics:** set meta value to `'1'` vs `'0'` vs absent —
    only `'1'` (string compare) takes the keep-and-warn branch (pins
    `externalIndexInUse()`'s `=== '1'`).
-8. **Existing pins unchanged:** the hookless keep/delete tests
+9. **Existing pins unchanged:** the hookless keep/delete tests
    (vectorRemovalPrune.test.ts:97-113) pass unmodified; drain-level suites
    (vectorRemovalDrain.test.ts) untouched.
-9. **Backoff/force untouched:** force-mode prune still discards with
+10. **Backoff/force untouched:** force-mode prune still discards with
    `external_deletion_discarded`; hook-gated prune still throws
-   `PrunePartialFailureError` (MaintenanceService.ts:506-512 path).
+   `PrunePartialFailureError` (MaintenanceService.ts:576-580 path).
 
 ## Rejected alternatives
 

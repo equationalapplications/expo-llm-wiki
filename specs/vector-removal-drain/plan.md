@@ -34,49 +34,64 @@ index-honesty wording, API reuse, minors m1–m6).
   method is `trimPendingOverflow(entityId, cap, chunk)`.
 - RED (new `vectorRemovalValve.test.ts`): seed pending rows; assert
   `trimPendingOverflow`:
-  - **dual cutoff (r1-B1):** `capCut` =
+  - **dual cutoff (r1-B1, r2-B1 arithmetic):** `capCut` =
     `SELECT seq … WHERE entity_id = ? AND confirmed_at IS NULL ORDER BY
     seq DESC LIMIT 1 OFFSET ?(cap)` — null when the entity is at/under
     cap → delete nothing; `chunkCut` = same shape
     `ORDER BY seq ASC LIMIT 1 OFFSET ?(chunk-1)`; delete
-    `WHERE entity_id = ? AND confirmed_at IS NULL AND seq <= ?` with
-    `min(capCut, chunkCut)`. Seeds: 12,000 rows → 2,000 deleted (surplus,
-    clamped by cap); 15,001 rows → 5,000 first call, 5,000 second,
-    1 on the third → converged at 10,000 newest.
+    `WHERE entity_id = ? AND confirmed_at IS NULL AND seq <= ?` with the
+    min over the NON-null cutoffs (never `Math.min(x, null)` — JS gives
+    `0`; assert `chunk <= cap` upfront). Both cutoff reads and the delete
+    run in ONE short transaction (a concurrent drain cannot shift the cap
+    between reads and delete, r2-m2). Seeds: 12,000 rows → 2,000 deleted
+    (surplus, clamped by cap); 15,001 rows → 5,000 first call, 1 second,
+    0 third — converged at 10,000 newest (the cap binds once the backlog
+    is under cap+chunk; do NOT write 5,000/5,000/1).
   - entity isolation (never touches another entity's rows);
   - portable SQL: no `DELETE … LIMIT` anywhere (fails on SQLite builds
     without `SQLITE_ENABLE_UPDATE_DELETE_LIMIT`, e.g. expo-sqlite);
-  - plan honesty (r1-M2): EXPLAIN QUERY PLAN on the cutoff subquery
-    asserts `SEARCH … USING INDEX vector_removals_pending (entity_id=?)`
-    and documents the `USE TEMP B-TREE FOR ORDER BY` cost as accepted
-    (bounded per-entity candidate rows) — assert the full plan text.
+  - plan honesty (r1-M2, r2-m3): follow the spy-adapter capture pattern of
+    `vectorRemovalPlan.test.ts:13-29` — capture the SQL the repository
+    actually runs, EXPLAIN QUERY PLAN it with the same args, and
+    regex-match `/USING INDEX llm_wiki_vector_removals_pending
+    \(entity_id=\?\)/` and `/TEMP B-TREE FOR ORDER BY/` (accepted cost,
+    bounded per-entity candidate rows). No hand-copied SQL in the test.
 - GREEN: implement `trimPendingOverflow` in `VectorRemovalRepository.ts`.
 
 ## T3 — Valve wiring in the hookless prune path
 
-- Placement (r1-M1): the valve is its OWN step after the
-  soft-delete-retention block (`if (retainSoftDeletedFor !== null)`,
-  `MaintenanceService.ts:375`) — NOT inside it and not inside the
-  `prunableIds.length`-guarded paths — with its own `ledgerPresent()`
-  check, so a `retainSoftDeletedFor: null` call
-  (vectorRemovalPrune.test.ts:91 uses one) or a zero-prunable pass still
-  runs it. It runs for `owner: 'host' | 'erase'` alike.
+- Placement (r1-M1 + r2-M1/M2): the valve is its OWN best-effort step AFTER
+  the soft-delete-retention block (`if (retainSoftDeletedFor !== null)`,
+  `MaintenanceService.ts:375`) and BEFORE the vacuum block — with its own
+  `ledgerPresent()` check, outside every `prunableIds.length` /
+  `retainSoftDeletedFor`-guarded path, so a zero-prunable pass or a
+  `retainSoftDeletedFor: null` call still runs it. Wrapped in try/catch:
+  a failed valve (e.g. `SQLITE_BUSY`) is deferred/warned, NEVER rethrown —
+  it cannot skip `syncedIds` filling (`:567-570`), `syncEntries` (`:571`),
+  or flip a successful prune to failed (the vacuum checkpoint's
+  deferred-error pattern at `:556-563` is the precedent).
+- Gate predicate (r2-M1): the valve runs ONLY when `gate === 'none'`.
+  Gates `'hook'` and `'force'` skip it entirely — the marker is set only
+  in setup's prelude (`WikiMemory.ts:514-515`), so a hook-gated store can
+  have the marker UNSET (pre-setup pass, upgraded store) and an UNSET trim
+  there could drop removals the active hook could still confirm.
 - Behavior per pass (r1-m4: exactly ONE delete per pass):
-  - `!externalIndexInUse()` (UNSET) → one `trimPendingOverflow(entityId,
-    10_000, 5_000)` call in its own short transaction, before or after the
-    hard-delete transaction (never inside it).
-  - `externalIndexInUse()` (SET) → `pendingStats(entityId)`; if
-    `count > 500` emit `vector_removals_backlog` (`warn`, detail
-    `count`/`oldestEnqueuedAt`/`maxAttempts`). Trim nothing.
+  - gate `'none'`, marker UNSET → one `trimPendingOverflow(entityId,
+    10_000, 5_000)` call.
+  - gate `'none'`, marker SET, `owner: 'host'` → `pendingStats(entityId)`;
+    if `count > 500` emit `vector_removals_backlog` (`warn`) with the
+    `event_retention_held` envelope shape (`MaintenanceService.ts:551`):
+    `{ code, operation: 'prune', trigger: 'call', entityId,
+    detail: { count, oldestEnqueuedAt, maxAttempts } }`. Trim nothing.
+    Erase-owner passes stay silent (r2-m1).
   - Constants `MAX_PENDING_LEDGER_ROWS = 10_000`,
     `WARN_PENDING_LEDGER_ROWS = 500`, `TRIM_CHUNK_ROWS = 5_000` live with
-    the service (no host options). Force and hook gates keep their exact
-    existing semantics.
-- RED: spec Test-plan items 3, 4, 5(+5b), 6, 7 — SET warn above 500 /
-  silent below; entity scoping; unconditional execution incl. the
-  `retainSoftDeletedFor: null` and erase-owner variants; co-emission of
-  `external_deletion_pending` + `vector_removals_backlog` in one pass is
-  intended and pinned; marker string semantics.
+    the service (no host options).
+- RED: spec Test-plan items 3, 4, 5, 6, 7, 8 — SET warn above 500 / silent
+  below; entity scoping; gate predicate (hook + marker-UNSET + >10k rows
+  → nothing trimmed; zero-prunable and `retainSoftDeletedFor: null` still
+  evaluate the valve); best-effort failure isolation (failing trim → prune
+  returns, `syncedIds` filled); co-emission pin; marker string semantics.
 - GREEN: implement in `MaintenanceService._runPrune`.
 
 ## T4 — Drain-contract docs
@@ -114,6 +129,8 @@ index-honesty wording, API reuse, minors m1–m6).
 
 ## In-flight
 
-Opus plan cycle r1 REQUEST CHANGES ($0.66, 1 BLOCKER + 3 MAJORS + 6
-minors) — every finding verified against the tree and folded into this
-revision; r2 delta next (cap $2.00).
+Opus plan cycle: r1 REQUEST CHANGES ($0.66, 1B+3M+6m) and r2 REQUEST
+CHANGES ($0.90, 1B+2M+6m) — both rounds' findings tree-verified and folded
+into this revision (dual-cutoff trim + arithmetic, gate-`none` predicate,
+best-effort failure isolation, null-min handling, spy-adapter EQP, ledger
+refresh); r3 delta next (cap $2.00).
