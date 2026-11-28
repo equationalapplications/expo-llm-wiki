@@ -1301,7 +1301,9 @@ export interface StoredSource {
 /** Options for the paged `listStoredSources` (spec source-store §7).
  * Omitted or `undefined` keys count as absent; `null` is a defined value and throws. */
 export interface ListStoredSourcesOptions {
+  /** Keyset cursor: the last sourceRef of the previous page. A defined key starts paging. */
   afterSourceRef?: string;
+  /** In paging mode: default 200; invalid args throw. */
   limit?: number;
 }
 

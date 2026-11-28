@@ -73,14 +73,14 @@ defaults to 200. Paging starts only when a defined `afterSourceRef` or
 `limit` is present; `{}` or `{ limit: undefined }` returns the full listing.
 
 ```ts
-const all = [];
-let after;
-do {
+const all: { sourceRef: string }[] = [];
+let after: string | undefined;
+for (;;) {
   const page = await wiki.listStoredSources('user-123', { afterSourceRef: after, limit: 200 });
   all.push(...page);
   if (page.length < 200) break;
   after = page[page.length - 1].sourceRef;
-} while (after !== undefined);
+}
 ```
 
 Call with no `opts` for the full listing, exactly as before. An invalid `afterSourceRef` or

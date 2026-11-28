@@ -378,13 +378,14 @@ describe('listStoredSources paged listing (spec source-store-paging §1-§4)', (
     expect(page).toEqual([]);
   });
 
-  it('limit = 1 walk: each page starts strictly after the previous page ends under COLLATE BINARY', async () => {
+  it('limit = 1 walk: pages advance strictly forward under COLLATE BINARY and cover every ref exactly once', async () => {
     const { svc } = await setup();
     const refs = ['a.md', 'ab.md', 'b.md', 'bc.md', 'c.md', 'd.md'];
     for (const [i, ref] of refs.entries()) await svc.storeSource(E, { sourceRef: ref, sourceHash: hexHash(i + 1), text: 'x' });
+    const full = await svc.listStoredSources(E);
     const walked: string[] = [];
     let cursor: string | undefined;
-    for (let page = 0; page < refs.length + 1; page++) {
+    for (;;) {
       const rows = await svc.listStoredSources(E, { afterSourceRef: cursor, limit: 1 });
       if (rows.length === 0) break;
       expect(rows).toHaveLength(1);
@@ -393,23 +394,8 @@ describe('listStoredSources paged listing (spec source-store-paging §1-§4)', (
       walked.push(ref);
       cursor = ref;
     }
-    expect(walked).toEqual([...refs].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)));
-  });
-
-  it('limit = 1 walk covers every ref exactly once on a quiescent store', async () => {
-    const { svc } = await setup();
-    const refs = ['a.md', 'ab.md', 'b.md', 'c.md'];
-    for (const [i, ref] of refs.entries()) await svc.storeSource(E, { sourceRef: ref, sourceHash: hexHash(i + 1), text: 'x' });
-    const full = await svc.listStoredSources(E);
-    const walked: string[] = [];
-    let cursor: string | undefined;
-    for (;;) {
-      const rows = await svc.listStoredSources(E, { afterSourceRef: cursor, limit: 1 });
-      if (rows.length === 0) break;
-      walked.push(rows[0].sourceRef);
-      cursor = rows[0].sourceRef;
-    }
     expect(walked).toEqual(full.map((s) => s.sourceRef));
+    expect(walked).toEqual([...refs].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)));
     expect(new Set(walked).size).toBe(walked.length);
   });
 
@@ -481,7 +467,7 @@ describe('listStoredSources paged listing (spec source-store-paging §1-§4)', (
       throw err;
     }
     const full = await svc.listStoredSources(E);
-    expect(full.length).toBeGreaterThanOrEqual(201);
+    expect(full).toHaveLength(201);
     expect(await svc.listStoredSources(E, { afterSourceRef: undefined })).toEqual(full);
     expect(await svc.listStoredSources(E, { limit: undefined })).toEqual(full);
     expect(await svc.listStoredSources(E, { afterSourceRef: undefined, limit: undefined })).toEqual(full);
@@ -546,7 +532,7 @@ describe('listStoredSources paged listing (spec source-store-paging §1-§4)', (
     }
 
     // Restore spies per test (try/finally — the vitest import line may only gain `vi`).
-    const badLimits: unknown[] = [0, -1, Number.NaN, Number.POSITIVE_INFINITY, 1e20, Number.MAX_VALUE, '10'];
+    const badLimits: unknown[] = [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 1e20, Number.MAX_VALUE, Number.MAX_SAFE_INTEGER + 1, '10'];
 
     it('invalid limit throws Invalid limit for every bad shape, before any query', async () => {
       const { db, svc } = await spiedSetup();
