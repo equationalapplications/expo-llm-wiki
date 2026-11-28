@@ -1,3 +1,16 @@
+## [9.19.0](https://github.com/equationalapplications/expo-llm-wiki/compare/v9.18.1...v9.19.0) (2026-11-28)
+
+### Features
+
+* **vector-removal:** add backlog and trim-failed diagnostic codes (spec proposed change 2) ([ff1916c](https://github.com/equationalapplications/expo-llm-wiki/commit/ff1916cd5e3b929042a2e2a684595045ecfa8d7a))
+* **vector-removal:** add trimPendingOverflow entity-scoped chunked trim (spec proposed change 3) ([6d097a9](https://github.com/equationalapplications/expo-llm-wiki/commit/6d097a9c3173cd517e4e700ca89faeb22fbeea61))
+* **vector-removal:** prune-time drain valve in _runPrune (spec proposed change 5) ([d818568](https://github.com/equationalapplications/expo-llm-wiki/commit/d818568737bc2d6981017be5bb65e98d2a45f6b4))
+
+### Bug Fixes
+
+* **vector-removal:** fold CodeRabbit r1 — probe containment, tx-routing test, docs precision ([56cc03b](https://github.com/equationalapplications/expo-llm-wiki/commit/56cc03b03a169bba5893336ffa8fe4200b29aad2))
+* **vector-removal:** fold T1.5 r1 — constants out of import block, pre-setup window documented ([7f9643e](https://github.com/equationalapplications/expo-llm-wiki/commit/7f9643ebd57d84e67dc57755fae7336ab6811383))
+
 ## [9.18.1](https://github.com/equationalapplications/expo-llm-wiki/compare/v9.18.0...v9.18.1) (2026-11-28)
 
 ### Bug Fixes
