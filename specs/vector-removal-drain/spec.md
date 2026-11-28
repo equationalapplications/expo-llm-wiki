@@ -198,12 +198,18 @@ harmonization review):
    valve sits immediately BEFORE the vacuum block (after the
    event-retention block, `:517-554`) so freed pages are reclaimed when
    vacuum runs and the diagnostic order is deterministic for the
-   co-emission test (r3-m2). Index honesty: the partial index is
-   `(entity_id, attempts, seq)` (`schema.ts:189-190`), so the cutoff
-   subqueries SEARCH the index on `entity_id` and sort their (bounded,
-   per-entity) candidate rows in a temp B-tree — accepted and documented;
-   a perfectly order-matching index would need a schema change this spec
-   rules out.
+   co-emission test (r3-m2). Index honesty — MEASURED, not guessed
+   (EXPLAIN QUERY PLAN probe run 2026-11-28 on this machine,
+   better-sqlite3, 12,001-row fixture with the production DDL): both
+   cutoff SELECTs plan as `SEARCH … USING INDEX … vector_removals_pending
+   (entity_id=?)` + `USE TEMP B-TREE FOR ORDER BY` (the
+   `(entity_id, attempts, seq)` index, `schema.ts:189-190`, serves the
+   entity equality; the order-by sorts the bounded per-entity candidate
+   rows — accepted, documented), and the DELETE plans as
+   `SEARCH … USING INDEX … vector_removals_pending (entity_id=?)` with a
+   scalar subquery probing the meta primary key — so all three
+   statements' plans are pin-able in the test (r4-m5 resolved by running
+   the probe).
 
 The caps are engine-level and always on; no host configuration is added in
 this lane. No schema change: the pending count and the cutoff ride the
@@ -215,8 +221,12 @@ The new diagnostics re-use the existing detail vocabulary — `count`
 (`WikiDiagnosticDetail`, `types.ts:1072`, already carried by
 `event_retention_held`/`erase_tombstones_remaining`) plus the
 `oldestEnqueuedAt`/`maxAttempts` fields `external_deletion_pending` uses
-(`types.ts:1091-1094`) — no new detail field except `reason` (a
-content-free error-class string) for the failure code. TWO codes:
+(`types.ts:1091-1094`) — reusing the EXISTING `reason` field
+(`types.ts:1068`, already carried by `prune_checkpoint_incomplete`) for
+the failure code, never a second declaration (r4-m1), with its content
+pinned as an error-class string —
+`err instanceof Error ? (err.code ?? err.name) : 'unknown'` — never
+`err.message`, which can embed SQL or paths (r4-m2). TWO codes:
 `vector_removals_backlog` (the SET-branch warning above) and
 `vector_removals_trim_failed` (`warn`, `detail: { reason }` — emitted when
 the best-effort trim itself fails, mirroring `prune_checkpoint_incomplete`,
@@ -305,11 +315,13 @@ Vitest, `openTestDatabase()` + `LEGACY_AUTO` helpers, raw-SQL asserts on
    `prunableIds.length` or `retainSoftDeletedFor: null` short-circuit
    swallowed it).
 6. **Best-effort failure isolation (r2-M2, r3-M2):** inject a failing trim
-   (executor throwing on the valve's transaction) → prune still returns
-   its result, `options.syncedIds` is filled, the error is NOT rethrown,
-   and one `vector_removals_trim_failed` (`warn`, `detail: { reason }`)
-   diagnostic is emitted — the failure is host-observable on
-   `onDiagnostic`.
+   via `vi.spyOn(VectorRemovalRepository.prototype,
+   'trimPendingOverflow').mockRejectedValueOnce(...)` (r4-m3) → prune
+   still returns its result, `options.syncedIds` is filled,
+   `searchService.syncEntries` ran, the error is NOT rethrown, and one
+   `vector_removals_trim_failed` (`warn`, `detail: { reason }` — reason
+   pinned as the error-class string, r4-m2) diagnostic is emitted — the
+   failure is host-observable on `onDiagnostic`.
 7. **Co-emission is intended:** with marker SET, prunable facts, and a
    >500 backlog, one prune pass may emit both `external_deletion_pending`
    (from the hookless drain) and `vector_removals_backlog` — pin both.

@@ -19,10 +19,14 @@ index-honesty wording, API reuse, minors m1–m6).
   external vector removals are accumulating faster than the host drains
   them."; trim-failed — "Trimming the pending external vector removals
   ledger failed; it will retry on the next prune pass."
-- Detail reuses the existing vocabulary: `count` +
+- Detail reuses existing vocabulary: `count` +
   `oldestEnqueuedAt`/`maxAttempts` for the backlog code (as
-  `external_deletion_pending` does, `types.ts:1091-1094`); `reason` (new
-  content-free error-class string field) for the trim-failed code.
+  `external_deletion_pending` does, `types.ts:1091-1094`); the EXISTING
+  `reason` field (`types.ts:1068`, already carried by
+  `prune_checkpoint_incomplete`) for the trim-failed code — never a second
+  declaration (r4-m1). `reason` content pinned as an error-class string:
+  `err instanceof Error ? (err.code ?? err.name) : 'unknown'`, never
+  `err.message` (can embed SQL/paths, r4-m2).
   r3-M2: the failure MUST be host-observable on `onDiagnostic` —
   `vector_removals_trim_failed` mirrors `prune_checkpoint_incomplete`.
 
@@ -33,6 +37,12 @@ index-honesty wording, API reuse, minors m1–m6).
   count — it already reads `count/oldestEnqueuedAt/maxAttempts` off the
   partial index. Do NOT add a parallel count method (r1-M3). The only new
   method is `trimPendingOverflow(entityId, cap, chunk)`.
+- Signature + transaction ownership (r4-M1): 
+  `trimPendingOverflow(entityId, cap, chunk, tx?: SQLiteAdapter)`. When
+  `tx` is given, run all three statements on it and open NO transaction
+  (the `readPage` precedent, `VectorRemovalRepository.ts:81`). When
+  absent, wrap them in `this.db.withTransactionAsync` (the T3 valve calls
+  the no-`tx` form, so the repo method owns its one short transaction).
 - RED (new `vectorRemovalValve.test.ts`): seed pending rows; assert
   `trimPendingOverflow`:
   - **dual cutoff (r1-B1, r2-B1 arithmetic):** `capCut` =
@@ -44,32 +54,29 @@ index-honesty wording, API reuse, minors m1–m6).
     trigger's atomic meta guard
     `AND NOT EXISTS (SELECT 1 FROM ${prefix}meta WHERE
     key = 'external_index_in_use' AND value = '1')` (`schema.ts:213`
-    pattern, r3-m1: the marker check becomes atomic with the delete, so a
-    concurrent setup prelude cannot flip it between check and delete) —
-    with the min over the NON-null cutoffs (never `Math.min(x, null)` —
-    JS gives `0`; assert `chunk <= cap` upfront). Both cutoff reads and
-    the delete run in ONE short transaction (r2-m2). Seeds: 12,000 rows →
-    2,000 deleted (surplus, clamped by cap); 15,001 rows → 5,000 first
-    call, 1 second, 0 third — converged at 10,000 newest (the cap binds
-    once the backlog is under cap+chunk; do NOT write 5,000/5,000/1).
+    pattern, r3-m1) — with the min over the NON-null cutoffs (never
+    `Math.min(x, null)` — JS gives `0`; assert `chunk <= cap` upfront).
+    Both cutoff reads and the delete run in ONE short transaction
+    (r2-m2). Seeds: 12,000 rows → 2,000 deleted (surplus, clamped by
+    cap); 15,001 rows → 5,000 first call, 1 second, 0 third — converged
+    at 10,000 newest (the cap binds once the backlog is under cap+chunk;
+    do NOT write 5,000/5,000/1).
   - entity isolation (never touches another entity's rows);
   - portable SQL: no `DELETE … LIMIT` anywhere (fails on SQLite builds
     without `SQLITE_ENABLE_UPDATE_DELETE_LIMIT`, e.g. expo-sqlite);
-  - plan honesty (r1-M2, r2-m3, r3-M1): `trimPendingOverflow` takes an
-    optional executor parameter (the `readPage(…, spy)` precedent,
-    `vectorRemovalPlan.test.ts:21`) because the existing spy wraps only
-    `getAllAsync`/`getFirstAsync` — `withTransactionAsync` copied via
-    `...raw` hands the RAW adapter to the callback, and `runAsync` is
-    unwrapped, so a tx-scoped test would capture nothing. With the
-    executor param the test asserts exactly THREE captured queries
-    (two cutoff SELECTs + one DELETE) and regex-matches — against the two
-    SELECTs ONLY — `/USING INDEX llm_wiki_vector_removals_pending
-    \(entity_id=\?\)/` and `/TEMP B-TREE FOR ORDER BY/` (r3-M1: the
-    DELETE has no ORDER BY, and since `seq` is the rowid
-    (`schema.ts:181`) the planner may legitimately choose a rowid range
-    scan for `seq <= ?` — the DELETE's plan is explicitly left
-    unasserted). The captured DELETE is additionally asserted to contain
-    the `NOT EXISTS … external_index_in_use` guard (r3-m1).
+  - plan honesty (r1-M2, r2-m3, r3-M1, r4-M1 — MEASURED): the test spy
+    must wrap `getAllAsync`, `getFirstAsync` AND `runAsync` (the
+    `vectorRemovalPlan.test.ts:14-18` spy wraps only the first two, and
+    its `withTransactionAsync` copy hands the callback the RAW adapter —
+    that gap is why r3-M1 happened), pass the spy as `tx`, and assert
+    exactly THREE captured queries. All three plans are MEASURED (EQP
+    probe run 2026-11-28, better-sqlite3, 12,001-row fixture, production
+    DDL — see spec pin 4) and regex-pinned: both cutoff SELECTs →
+    `/USING INDEX llm_wiki_vector_removals_pending \(entity_id=\?\)/` and
+    `/TEMP B-TREE FOR ORDER BY/`; the DELETE →
+    `/USING INDEX llm_wiki_vector_removals_pending \(entity_id=\?\)/` and
+    the `NOT EXISTS … external_index_in_use` guard. The captured DELETE
+    is additionally asserted to contain the guard text (r3-m1).
 - GREEN: implement `trimPendingOverflow` in `VectorRemovalRepository.ts`.
 
 ## T3 — Valve wiring in the hookless prune path
@@ -106,12 +113,19 @@ index-honesty wording, API reuse, minors m1–m6).
   - Constants `MAX_PENDING_LEDGER_ROWS = 10_000`,
     `WARN_PENDING_LEDGER_ROWS = 500`, `TRIM_CHUNK_ROWS = 5_000` live with
     the service (no host options).
-- RED: spec Test-plan items 3, 4, 5, 6, 7, 8 — SET warn above 500 / silent
+- RED: spec Test-plan items 1, 2 (PRUNE-level, r4-M2: seed 12,000 UNSET
+  rows, run `runPrune`, assert exactly 2,000 deleted and no
+  `vector_removals_*` diagnostic — pins the valve's wiring and constant
+  order at the service level, so an arg-swap hidden by the best-effort
+  catch cannot pass), 3, 4, 5, 6, 7, 8 — plus SET warn above 500 / silent
   below; entity scoping; gate predicate (hook + marker-UNSET + >10k rows
   → nothing trimmed; zero-prunable and `retainSoftDeletedFor: null` still
-  evaluate the valve); best-effort failure isolation (failing trim → prune
-  returns, `syncedIds` filled, one `vector_removals_trim_failed` emitted,
-  nothing rethrown); co-emission pin; marker string semantics.
+  evaluate the valve); best-effort failure isolation (failing trim via
+  `vi.spyOn(VectorRemovalRepository.prototype, 'trimPendingOverflow')
+  .mockRejectedValueOnce(...)` → prune returns, `syncedIds` filled,
+  `syncEntries` ran, one `vector_removals_trim_failed` emitted with the
+  pinned error-class `reason`, nothing rethrown); co-emission pin; marker
+  string semantics.
 - GREEN: implement in `MaintenanceService._runPrune`.
 
 ## T4 — Drain-contract docs
@@ -150,7 +164,7 @@ index-honesty wording, API reuse, minors m1–m6).
 ## In-flight
 
 Opus plan cycle: r1 $0.66 (1B+3M+6m), r2 $0.90 (1B+2M+6m), r3 $0.81
-(2M+3m, "neither blocks T1") — all tree-verified and folded into this
-revision (executor-param spy capture, `vector_removals_trim_failed`
-channel, atomic marker guard, pinned position, ledger refresh); r4 delta
-next (cap $2.00).
+(2M+3m), r4 $0.71 (2M+5m) — all tree-verified and folded into this
+revision; r4-m5's EQP probe MEASURED on this machine (both cutoffs:
+SEARCH on the partial index + temp B-tree; DELETE: SEARCH on the partial
+index — see spec pin 4). r5 delta next (cap $2.00).
