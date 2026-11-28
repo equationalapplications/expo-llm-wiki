@@ -4,6 +4,11 @@ TDD: every task lands RED (failing test) before GREEN (implementation).
 Conventional commits name the spec section fulfilled. Commits go to
 `spec/491-source-store-paging` (PR #495). Merge only on Kurt's explicit go.
 
+**Plan revisions:** r1 (Opus medium, $0.5472, REQUEST CHANGES): 1 MAJOR
++ 6 MINOR + 1 NIT, all adjudicated REAL, folded this revision (M1 pinned
+builder signature + exact paged text + literal pins for both paged
+shapes; limit-only form = predicate dropped, no sentinel).
+
 **Deviations from default:** implementer dispatches run on the GLM-5.3-flash
 zai rail (owner directive 2026-11-28, this session) in place of the Sonnet
 implementer. Review ladder unchanged (T1.5 depth rungs + Opus T3; Tier-4
@@ -35,7 +40,10 @@ keys throw.
     ≥201 docs; default-limit pin (seed `d0000.md`…`d0250.md`, cursor `'-'`,
     exactly 200 rows starting at `d0000.md`); lossy cursor (store
     `'ab.md'`, page with `afterSourceRef: 'a/b.md'` starts after
-    `'ab.md'`); unknown key `{ cursor: 'x' }` == `{}`.
+    `'ab.md'`); unknown key `{ cursor: 'x' }` == `{}`; opts ABSENT == a
+    fixture built row-for-row from `storeSource` calls (m2 — the
+    same-code-path `{}` comparison alone cannot catch an absent-path
+    regression).
   - §4: invalid arguments — one list, one clause, spy on the adapter read
     method with zero-calls assertions: `limit` 0/−1/`NaN`/`Infinity`/
     `1e20`/`MAX_VALUE`/`'10'` → `Invalid limit`; `afterSourceRef`
@@ -63,7 +71,9 @@ keys throw.
 
 - RED (spec Test plan §5, `sourceStoreRead.test.ts`): stored present →
   `true`; never-stored ref → `false`; blank/normalizes-away (`''`,
-  `'///'`) → `false`, no throw; lossy-but-non-empty answers for the
+  `'///'`) → `false`, no throw; non-string input (`42`) → `false` (m3 —
+  `normalizeSourceRef` returns `null` for a non-string, `pure.ts:908`);
+  never-stored ref → `false` on an EMPTY store too (m3); lossy-but-non-empty answers for the
   normalized form (store `'ab.md'`, probe `'a/b.md'` → `true`, equal to
   `getStoredSource` behavior on the same input); ref stored under a
   different entity → `false`; changed copy (same ref, new hash, re-stored)
@@ -77,7 +87,9 @@ keys throw.
   possible state); `WikiMemory.hasStoredSource` +
   `WikiMemory.listStoredSources(entityId, opts?)` passthroughs, each
   calling `assertEntityId(entityId)` first, matching the neighbors at
-  `WikiMemory.ts:1193-1201`.
+  `WikiMemory.ts:1193-1201`. The service and `WikiMemory` signatures both
+  take `opts?: ListStoredSourcesOptions` (m5 — the named type, so the
+  public type matches the docs).
 
 ## T3 — Docs + parent-spec §7 amendment
 
@@ -95,11 +107,18 @@ keys throw.
 ## T4 — Measured probe (record-only) + Errata
 
 - Spec Test plan §6: reuse the #489 lane's file-backed 5,000-doc ×
-  3-passage perf fixture; measure the paged query (one page of 200) and
-  the point probe. NO timing assertion — the test records numbers only
-  (a slow CI machine cannot fail it). Record the measured repo-run
-  timings in `specs/source-store-paging/spec.md` Errata (durable home
-  rule), superseding the Evidence planning figures.
+  3-passage perf fixture — the `beforeAll` inside the existing `describe`
+  at `sourceStoreRead.test.ts:147-210`. Add a NEW `it` inside that
+  `describe` (adding an `it` is not editing a test; a second `describe`
+  would re-seed 15,000 rows and cost ~120 s of suite budget). Measure
+  through the PUBLIC paged method with cursor and limit given
+  (`afterSourceRef: '-'`, `limit: 200`) and the point probe on a
+  mid-fixture ref (e.g. `'doc-02500.md'`); print the numbers with
+  `console.info` so the Errata figures are reproducible. NO timing
+  assertion — the test records numbers only (a slow CI machine cannot
+  fail it). Record the measured repo-run timings in
+  `specs/source-store-paging/spec.md` Errata (durable home rule),
+  superseding the Evidence planning figures.
 
 ## T5 — Gates, sweep, cleanup commit
 
@@ -109,6 +128,18 @@ keys throw.
   restate true-of-code in the document's own voice.
 - Cleanup commit (same PR): spec → **Implemented**, delete `plan.md` +
   `LEDGER.md`; then `gh pr ready 495`. Merge only on Kurt's explicit go.
+
+## Per-task verification gates (m6 — a ledger tick cites its gate)
+
+- T1/T2: `pnpm --filter @equationalapplications/core-llm-wiki test --
+  sourceStoreRead` green, then
+  `pnpm --filter @equationalapplications/core-llm-wiki exec tsc
+  --noEmit` clean. Tick only after both.
+- T3: `pnpm --filter docs build` (astro build) clean.
+- T4: the new `it` passes; numbers printed and copied into Errata.
+- T5: full `pnpm test` + `pnpm exec tsc --noEmit` at the root clean;
+  docs build clean; #489 plan-pin test unedited (`git diff` on its range
+  empty).
 
 ## Review
 
