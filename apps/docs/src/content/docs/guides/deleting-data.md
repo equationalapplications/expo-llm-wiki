@@ -352,10 +352,11 @@ exist: every soft delete then fails with `no such table` until the next `setup()
 The engine records every delete, with or without a hook, and it can't tell a delete made before
 your store had an index from one another process owes your index. For example, a server without a
 hook may share the store with your app. So the first time you configure a hook, every soft-deleted
-fact that prune hasn't removed yet is owed a `null` call, including ids your new index never held.
+fact still in the ledger is owed a `null` call, including ids your new index never held.
 Your hook must treat an unknown id as success. Hookless prunes bound this inherited backlog to the
 newest 10,000 rows per entity (at most 5,000 deleted per pass) while the "external index in use"
-record is unset.
+record is unset — rows the valve trims receive no call at all, which is why the unknown-id
+treatment above matters.
 
 That first `setup()` emits `external_deletion_pending` with the count, before any call is made. A
 count with `maxAttempts: 0` and an old `oldestEnqueuedAt` is this backlog. The engine sends no
