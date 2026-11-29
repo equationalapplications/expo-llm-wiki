@@ -7,8 +7,10 @@
 **Intent check:** The recommended shape below is Curated-Thoughts-side only
 (see Proposed change), so it touches no engine schema. If the owner instead
 adopts the engine-side stable-identity piece (open question Q2), that shape
-adds a column to `source_passages` and touches INTENT rule 2 (schema and
-migrations), which governs schema/migrations only — API additivity rests on
+adds a column to `source_passages` — a migration INTENT rule 2 explicitly
+permits (`INTENT.md`: rule 2 allows migrations that add columns; it
+governs schema/migrations only, and needs a migration version plus
+`migrations: 'refuse'` handling) — while API additivity rests on
 semver, not rule 2. Both candidate shapes keep every public engine export
 additive (`packages/core/src/index.ts:18-19` — the `chunkText` /
 chunking-defaults exports — `WikiMemory.ts:789,
@@ -91,7 +93,7 @@ is wrong (that commit is a backup-atomicity merge) and is not used here.
 
 ## Evidence
 
-From issue #486, CT production brain (2026-11-28):
+From issue #486, CT production brain (audit run 2026-11-24, filed 2026-11-28):
 
 - 249 of 1,427 live entries carry anchors that a sweep would soft-delete.
 - 43 distinct dead content hashes are implicated.
@@ -116,9 +118,12 @@ the `:707-711` probe, `chunk_hash.rs:18-29` (the recon's `:21-33` was
 drift — `pub fn` is at `:18`), `queries.rs:50-52`, `schema.rs:42-47`,
 `:160-166`, `:393-401`, `:561`, `heal.rs:50,97,142` consumers,
 `synthesis.rs:911-921`, and the `evidence_reanchor.rs:296-366` /
-`synthesis.rs:363-437` regions; the remaining CT pins come from the
-read-only recon pass. The 249/1,427 and 43-hash figures are from issue
-#486's CT production audit (2026-11-24).
+`synthesis.rs:363-437` regions (plus, in the second Opus pass:
+`match_quote_prefix` `:854-894`, `normalize_for_match` `:733-746`, the
+`documents` metadata-only schema `:10-21`, `chunker/prose.rs:77-115`,
+`commit.rs:844`, `evidence_reanchor.rs:300-311`); the remaining CT pins
+come from the read-only recon pass. The 249/1,427 and 43-hash figures
+are from issue #486's CT production audit (2026-11-24).
 
 ## Responsibility boundary
 
@@ -150,6 +155,23 @@ read-only recon pass. The 249/1,427 and 43-hash figures are from issue
 - **CT expects nothing hash-level from the engine.** CT chunks the
   exported markdown itself. The seam's only coupling is that engine
   re-ingest changes the exported text, which re-triggers CT chunking.
+- **CT already owns a quote-rescue matcher — but only in the re-anchor
+  pass, not in the heal decision.** `evidence_reanchor.rs` resolves a
+  dead evidence item by its minted quote via `match_quote_prefix`
+  (`:854-894`): normalized matching (`normalize_for_match`,
+  `:733-746` — alphanumeric-only, whitespace runs collapse to one
+  space), word-boundary padded, tier 1 = full quote in exactly one
+  chunk, tier 2 = ≥60-char normalized prefix + suffix narrowing; a
+  single match drift-checks and rewrites `chunk_id`/`content_hash`/lines
+  (`:364-367`), while ambiguous or hash-drifted matches go to the
+  adjudication queue, not silent rescue. The heal path, by contrast,
+  reaches its verdict through `source_ref_is_still_grounded`
+  (`commit.rs:780`) → `evidence_has_live_chunk` (`commit.rs:844`) —
+  hash-first, quote-blind, unscoped. CT also does **not** store full
+  document text (`documents` is metadata-only — path/hash/tier/status,
+  `schema.rs:10-21`), so any containment test runs over chunk texts,
+  whose prose chunker sentence-partitions and trims
+  (`chunker/prose.rs:77-115`; no overlap).
 
 **What changes under the recommended shape:** nothing in the engine. CT
 gains the content-containment fallback before declaring a chunk dead,
@@ -188,35 +210,51 @@ is adoptable; it is not on the recommended critical path.
 
 **(b) Content-containment fallback before declaring dead — CT-side, the
 recommended fix.**
-When the hash-first lookup misses, test the evidence quote against the
-same document's live text and re-anchor instead of soft-deleting. The
-quote source exists: evidence items mint `quote: chunk.text.clone()` at
-mint time (`CT src-tauri/src/librarian/synthesis.rs:911-921`,
-`StoredEvidenceChunk`), persisted in `librarian_evidence.evidence_json`
-(`CT schema.rs:393-401`) — so the quoted text survives the chunk wipe
-and is exactly what containment tests. Lives entirely in CT
-(`commit.rs:694`, `evidence_reanchor.rs:296-366`). No engine change, no
-CT schema change. This is the piece that directly fixes the observed
-249-entry projection, because it tolerates shifted boundaries and
-surviving text — including the evidenced case, where the chunk text
-itself changed. Companion fix it requires: the hash probe it sits
-behind must become doc-scoped (join the evidence row to its document
-and add `doc_id` to `commit.rs:707-711` and the re-anchor EXISTS probe)
-so the fallback, not a foreign document's identical chunk, is what
-rescues borderline cases. Straddle note: a boundary shift can split a
-previously single-chunk quote across two new chunks, so containment
-against single chunks misses it — the same single-part limit the
-engine's own `checkGrounding` has (`grounding.ts:78`). The fallback
-must therefore test containment against the concatenation of adjacent
-live chunks of the same document (equivalently, the document's live
-text), never against single chunks. Same-document-repeats policy
+On a hash miss, resolve the item by its minted quote using the
+quote-matching machinery CT **already owns** — `match_quote_prefix` +
+`normalize_for_match` (`evidence_reanchor.rs:854-894`, `:733-746`) —
+instead of inventing a second matcher. The quote source is the mint
+itself: evidence items store `quote: chunk.text.clone()`
+(`synthesis.rs:911-921`) in `librarian_evidence.evidence_json`
+(`schema.rs:393-401`), so the quoted text survives the chunk wipe and is
+exactly what containment tests. Matching is normalized, which is what
+makes containment sound despite CT's text-hostile chunker: the prose
+chunker sentence-partitions and trims (`chunker/prose.rs:77-115`, no
+overlap) and CT stores no full document text (`documents` is
+metadata-only, `schema.rs:10-21`), so containment runs over the live
+chunks' normalized texts joined with single spaces — trim/separator
+seams collapse under `normalize_for_match` instead of breaking a
+byte-exact compare. Concretely: `evidence_has_live_chunk`
+(`commit.rs:694`, called from `source_ref_is_still_grounded` at
+`commit.rs:844`) gains, after its hash probe misses, the same
+quote-resolution the re-anchor pass already performs, and the heal
+verdict declines to soft-delete when the quote resolves. No engine
+change, no CT schema change. Re-anchor target policy (both match
+shapes): a tier-1 full-quote match re-anchors to that containing chunk
+with its own line span, exactly as the re-anchor pass does today
+(`:364-367`); a tier-2 straddled match (quote's ≥60-char normalized
+prefix in chunk N, suffix in the adjacent chunk N+1) re-anchors to
+chunk N — the prefix-anchoring chunk — with its own line span; the
+item is marked as a straddle rescue in the report so adjudication can
+audit it. Ambiguous and drift-checked-out matches keep today's
+behavior: adjudication hold, never silent rescue. Scope honesty: the
+minted quote is the whole old chunk text, so this fixes the
+spot-check case class — quote intact, chunk identity churned — but
+NOT entries whose old chunk text was itself edited; how many of the
+249 fall in each class is unknown until the dry-run count in the test
+plan runs, and Q1's fix claim should rest on that number. Companion
+fix it requires: the hash probes it sits behind must become doc-scoped
+(join the evidence row to its document and add `doc_id` to
+`commit.rs:707-711` and the re-anchor EXISTS probe at
+`evidence_reanchor.rs:300-311`) so a foreign document's identical
+chunk cannot rescue anything. Same-document-repeats policy
 *(recommended default, confirmable at Q5)*: a quote that survives
-verbatim anywhere in the same document counts as live — heal re-anchors
-to the surviving copy instead of soft-deleting. Consequence: an entry
+verbatim anywhere in the same document counts as live — heal
+re-anchors to the surviving copy instead of soft-deleting. An entry
 whose cited chunk was removed but whose quote recurs elsewhere in the
 document (repeated boilerplate, a restated sentence) is retained, with
-the re-anchor pointing at the surviving copy. The tighter alternative —
-scoping containment to the cited position's neighborhood — trades
+the re-anchor pointing at the surviving copy. The tighter alternative
+— scoping containment to the cited position's neighborhood — trades
 bleed-stop coverage for positional strictness and is deferred with the
 policy question.
 
@@ -224,22 +262,27 @@ policy question.
 Engine-side variant: derive passage ids (or per-passage text hashes) from
 content instead of `generateId`, so unchanged passages keep identity
 across `sourceStoreUpsert.ts:89-109`. Text is recoverable via offsets, so
-a read-time hash needs no migration; a stored column would (rule 2
-implication flagged in Intent check). CT-side variant: same normalization
-as (a) applied to CT's own hash. The engine-side variant is a real API
-surface change and a cross-repo contract (CT would need to consume it);
+a read-time hash needs no migration; a stored column would use the
+rule-2-permitted additive migration path (migration version +
+`migrations: 'refuse'` handling — see Intent check). CT-side variant: same normalization
+as (a) applied to CT's own hash. The engine-side variant is an additive
+API surface change (additive per semver, not a rule-2 obstacle — see
+Intent check) and a cross-repo contract (CT would need to consume it);
 it is not required to stop the bleed.
 
-**Honest reading:** (b) — the containment fallback plus the doc-scoped
-hash probe — is CT-side-only and fixes the failure mode in evidence,
-including the spot check. (a) is demoted: it rescues only pure
-position moves, its storage collides with the UNIQUE index, and its
-cross-document safety needs lookup work that (b) requires anyway;
-reconsider it only with a measured count of pure-move hashes among the
-43. (c) engine-side is additive and durable but is a separate
-cross-repo project. The recommended shape is **(b) now; (a) deferred
-pending that count; engine stable passage identity as a future
-additive API** — the pick is the owner's *(conditional on Q1)*.
+**Honest reading:** (b) — routing the heal decision through the
+quote-resolution machinery CT's re-anchor pass already owns, plus the
+doc-scoped hash probe — is CT-side-only and demonstrably fixes the
+spot-check case class; its reach across the full 249 is measured by
+the test plan's dry-run before Q1 is answered. (a) is demoted: it
+rescues only pure position moves, its storage collides with the UNIQUE
+index, and its cross-document safety needs lookup work that (b)
+requires anyway; reconsider it only with the same dry-run's count of
+pure-move hashes among the 43. (c) engine-side is additive and durable
+but is a separate cross-repo project. The recommended shape is **(b)
+now; (a) deferred pending the count; engine stable passage identity as
+a future additive API** — the pick is the owner's *(conditional on
+Q1)*.
 
 ## Proposed change (recommended shape, conditional on Q1)
 
@@ -250,16 +293,20 @@ CT-side only (conditional on Q1). Exact touched files, all in
   `evidence_has_live_chunk` (`:694`): (1) **doc-scope the hash probe**
   (`:707-711`) — join the evidence row to its document and add the
   `doc_id` predicate, so a hash match only counts inside the citing
-  document's chunks; (2) **add the containment fallback**: on hash
-  miss, test the minted evidence quote (`synthesis.rs:911-921`) against
-  the live text of the same document — adjacent-chunk concatenation
-  included, so a quote split across two re-cut chunks still matches
-  (shape (b)'s straddle note) — before returning false.
+  document's chunks; (2) **add the quote-resolution fallback**: on hash
+  miss, resolve the item with the re-anchor pass's existing
+  `match_quote_prefix` machinery (promote it from
+  `evidence_reanchor.rs:854-894` to a shared location so heal and
+  re-anchor cannot drift apart), with shape (b)'s target policy and the
+  same adjudication holds (ambiguous / drift → hold, never silent
+  rescue), before returning false.
 - `src-tauri/src/db/evidence_reanchor.rs` — same doc-scoping for its
-  EXISTS liveness probe; re-anchor itself is unchanged behavior
-  (`:296-366`): when containment rescues an anchor it rewrites
-  `chunk_id`/`content_hash`/lines to the surviving chunk as it does
-  today.
+  EXISTS liveness probe (`:300-311`); `match_quote_prefix` and
+  `normalize_for_match` (`:854-894`, `:733-746`) are extracted for
+  shared use (behavior preserved); re-anchor itself is unchanged
+  behavior (`:296-366`): when quote resolution rescues an anchor it
+  rewrites `chunk_id`/`content_hash`/lines to the surviving chunk as it
+  does today.
 - `src-tauri/src/db/heal.rs` — unchanged; it consumes the same
   `source_ref_is_still_grounded` verdict, which now declines to
   soft-delete surviving content.
@@ -278,8 +325,12 @@ the owner also wants the engine-side stable-identity piece in this lane
 *(conditional on Q2)*, the touched files would additionally be
 `packages/core/src/db/schema.ts` (a `source_passages` column — rule 2),
 `packages/core/src/services/sourceStoreUpsert.ts` (`:95-109`), and
-`packages/core/src/utils/passageCutter.ts`; two constraints that future
-piece inherits, recorded now: read-time hashing must not feed content
+`packages/core/src/utils/passageCutter.ts`; constraints that future
+piece inherits, recorded now: content-derived passage ids collide on
+the `source_passages.id TEXT PRIMARY KEY` (`schema.ts:83`) when a
+document contains two identical passages — ids must be salted with
+entity and document, the same repeated-boilerplate hazard recorded
+against CT's UNIQUE index; read-time hashing must not feed content
 hashes into `WikiDiagnosticDetail` (`types.ts:1055-1072` bans content
 hashes from diagnostic detail); and CT must spec accepting
 engine-supplied hashes before any consumer exists. That piece is spec'd
@@ -304,14 +355,16 @@ No INTENT rule constrains CT; CT is a separate repository.
 ## Open questions for the owner
 
 1. **Q1 — Which fix shape do you want adopted: (recommended) (b) alone —
-   the CT-side content-containment fallback with a doc-scoped hash
-   probe — because it fixes the observed 249-entry failure including
-   the evidenced spot check, where the chunk text itself changed, and
-   needs neither an engine change nor a CT schema change; (a) hash
+   routing the heal decision through CT's existing quote-resolution
+   machinery with a doc-scoped hash probe — because it demonstrably
+   fixes the evidenced spot-check case and needs neither an engine
+   change nor a CT schema change, with the test plan's dry-run count
+   taken first so the claim's reach over the 249 is measured, not
+   asserted; (a) hash
    normalization added on top, which only rescues byte-identical chunks
    that merely moved, collides with CT's UNIQUE `(doc_id, content_hash)`
-   index unless CT takes a schema change, and should wait for a measured
-   count of pure-position moves among the 43 dead hashes; or (c)
+   index unless CT takes a schema change, and should wait for the
+   same dry-run's count of pure-position moves among the 43 dead hashes; or (c)
    engine-side stable passage identity as the primary fix, which is the
    most durable but the largest cross-repo change?**
 2. **Q2 — Should the engine-side stable-identity piece (per-passage
@@ -329,11 +382,15 @@ No INTENT rule constrains CT; CT is a separate repository.
    Q2 brings the engine piece in-lane) merge this spec together with
    that engine implementation in one PR here, per the house lifecycle;
    or (last resort) amend INTENT to allow cross-repo contract specs,
-   which is a rule change I don't recommend for one lane?**
+   which is a rule change I don't recommend for one lane? If the
+   CT-owned path is taken, this spec's final Status here becomes
+   "**Superseded — moved to CT `<issue>`**" and the lane branch is
+   abandoned rather than merged (spec-status honesty; no stale-status
+   spec left on a branch).**
 4. **Q4 — If the engine piece is ever adopted, should it hash passage
    text at read time from offsets (no migration) or store a
-   `content_hash` column on `source_passages` (a rule-2 schema
-   migration): (recommended) read-time hashing first, because it needs
+   `content_hash` column on `source_passages` (a rule-2-permitted
+   additive migration): (recommended) read-time hashing first, because it needs
    no migration and the column can be added later if read-time cost ever
    matters?** *(conditional on Q2)*
 5. **Q5 — Should the containment fallback treat a quote that survives
@@ -354,23 +411,34 @@ No INTENT rule constrains CT; CT is a separate repository.
 
 1. CT: a D-test against `evidence_has_live_chunk` (`commit.rs` test
    module) reproducing the #486 spot check — same text, shifted
-   boundaries, new position-bound hash — asserting the containment
-   fallback returns true and re-anchor rewrites the hash; plus a
-   straddling-quote variant — the quote split across two re-cut
-   chunks — asserting adjacent-chunk-concatenation containment still
-   rescues it (the split-quote hole from shape (b)'s straddle note);
-   plus a same-document-repeats case — the cited chunk's copy removed,
-   the quote recurring elsewhere in the document — asserting the
-   default policy's expectation: `evidence_has_live_chunk` returns
-   true and the re-anchor targets the surviving copy (if Q5 is
-   overruled, that expectation is replaced by the
-   position-neighborhood one).
-2. CT: a regression test that genuinely-dead content (quote absent from
-   the document's live text) still soft-deletes — the fallback must
-   not paralyze heal; include a cross-document collision case:
-   identical text living in a *different* document must not keep the
-   dead anchor alive (the doc-scoping fix's regression guard).
-3. Engine (only if Q2 keeps it in-lane): pin that unchanged text yields
+   boundaries, new position-bound hash — asserting the quote resolution
+   returns true and re-anchor rewrites the hash; plus a
+   straddling-quote variant — the quote split across two re-cut chunks
+   at a trimmed boundary (the prose chunker trims,
+   `chunker/prose.rs:77-115`) — asserting the normalized tier-2
+   prefix/suffix resolution still rescues it and re-anchors to the
+   prefix-anchoring chunk (shape (b)'s target policy); plus a
+   same-document-repeats case — the cited chunk's copy removed, the
+   quote recurring elsewhere in the document — asserting the default
+   policy's expectation: the resolution returns true and the re-anchor
+   targets the surviving copy (if Q5 is overruled, that expectation is
+   replaced by the position-neighborhood one). Each re-anchor
+   assertion checks the rewritten `chunk_id`/`content_hash`/lines, not
+   just a true verdict.
+2. CT: a regression test that genuinely-dead content (quote absent
+   after normalization from every live chunk of the document) still
+   soft-deletes — the fallback must not paralyze heal; include a
+   cross-document collision case: identical text living in a
+   *different* document must not keep the dead anchor alive (the
+   doc-scoping fix's regression guard).
+3. **Dry-run measurement, before Q1 is answered:** a read-only query
+   pass over the 249 doomed entries reporting (i) how many have a
+   minted quote that still resolves against live chunks under
+   `match_quote_prefix` (the fix's measured reach), (ii) how many of
+   the 43 dead hashes are pure position moves (shape (a)'s potential),
+   (iii) the remainder (edited text — not rescuable by (a) or (b)).
+   These counts are what Q1's fix claim rests on.
+4. Engine (only if Q2 keeps it in-lane): pin that unchanged text yields
    identical per-passage hashes across a changed store copy, that
    `ImportExportService.ts:116-133,181` import still re-derives hashes
    ignoring dump values, and that no content hash is emitted into
