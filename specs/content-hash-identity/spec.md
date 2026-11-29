@@ -8,7 +8,8 @@ adopts the engine-side stable-identity piece (open question Q2), that shape
 adds a column to `source_passages` and touches INTENT rule 2 (schema and
 migrations), which governs schema/migrations only — API additivity rests on
 semver, not rule 2. Both candidate shapes keep every public engine export
-additive (`packages/core/src/index.ts:18-19`, `WikiMemory.ts:789,
+additive (`packages/core/src/index.ts:18-19` — the `chunkText` /
+chunking-defaults exports — `WikiMemory.ts:789,
 1183-1206`). CT is a separate repository with its own release process; an
 engine-repo spec can only record the cross-repo contract note, not the CT
 implementation (open question Q3).
@@ -44,9 +45,9 @@ Three facts compose:
    idempotent same-pair short-circuit (`sourceStoreUpsert.ts:61-68`)
    otherwise returns without writing — any other existing-row write
    hard-DELETEs all of the document's passages and the document row
-   (`sourceStoreUpsert.ts:89-92`), then inserts a fresh `sdoc_` row and
+   (`sourceStoreUpsert.ts:89-93`), then inserts a fresh `sdoc_` row and
    re-cuts passages with fresh random `spas_` ids
-   (`sourceStoreUpsert.ts:94-106`). Nothing engine-side is stable
+   (`sourceStoreUpsert.ts:95-109`). Nothing engine-side is stable
    across a changed re-ingest.
 3. **CT's chunk hash is position-bound and its rowids renumber.** CT
    computes `compute_chunk_hash(text, doc_path, position)` — SHA-256 over
@@ -59,6 +60,12 @@ Three facts compose:
    AUTOINCREMENT rowids, so both the rowid and the position term change
    whenever an edit moves a boundary — even when the quoted text survives
    byte-for-byte.
+
+**Why the recommended fix is CT-side despite engine-side facts 1–2:**
+facts 1–2 describe where identity churns on the engine side; they are
+context for the deferred engine-side stable-identity piece (Q2), not the
+critical path. The anchor key that dies is minted CT-side (fact 3), so
+the fix lands where the key is minted.
 
 The grounding contract that consumes these hashes is CT-side:
 `evidence_has_live_chunk` (`CT src-tauri/src/db/commit.rs:694`) is
@@ -91,6 +98,12 @@ present and pinned. Both cutters are deterministic given their inputs
 `(text, path, position)`, `chunk_hash.rs:18-29`), so the churn is not
 non-determinism — it is instability across content edits.
 
+**Pin provenance:** engine cites taken at `expo-llm-wiki` `1d383061`
+(`origin/main`, 2026-11-28); CT cites verified by the controller
+against the `curated-thoughts` checkout at `c0959527` (`main`,
+2026-11-28); the 249/1,427 and 43-hash figures are from issue #486's
+CT production audit (2026-11-24).
+
 ## Responsibility boundary
 
 **Engine (expo-llm-wiki) owns today:**
@@ -100,14 +113,15 @@ non-determinism — it is instability across content edits.
   `schema.ts:71-80`, `:82-89`).
 - Doc-level content addressing (`sha256Hex(text)` → `text_hash`,
   `sourceStoreUpsert.ts:47`) and the hash-first `source_ref_index`
-  registry at doc granularity (`schema.ts:56-66`, `:358-359`).
+  registry at doc granularity (`schema.ts:56-66`; registry index
+  `:64-66`).
 - Ingest-time chunking for LLM extraction, which is ephemeral and never
   persisted (`IngestionService.ts:184`; `chunkText` at `pure.ts:722`).
 - Engine grounding is quote-substring only: `checkGrounding`
   (`utils/grounding.ts:68-86`) returns a normalized substring verdict; no
   chunk id or hash participates.
 - On a changed re-ingest: destroy-and-regenerate of all passage identity
-  (`sourceStoreUpsert.ts:89-106`).
+  (`sourceStoreUpsert.ts:89-109`).
 
 **CT (curated-thoughts) owns today:**
 
@@ -137,20 +151,34 @@ Hash the chunk text without the position/path terms (or match on a
 text-only secondary key) so a boundary shift with identical text keeps the
 hash. Lives entirely in CT (`chunk_hash.rs`, `pipeline/mod.rs`,
 `commit.rs:694`, `evidence_reanchor.rs`). No engine change. Limitation:
-any edit inside a chunk still changes the text hash.
+any edit inside a chunk still changes the text hash. Collision note: the
+text-only key stays doc-scoped at lookup — CT's liveness index is already
+`(doc_id, content_hash)` (`CT src-tauri/src/db/schema.rs:561`,
+`:160-166`) — so identical boilerplate in a *different* document cannot
+resurrect dead evidence; a same-document duplicate-text collision is
+benign for liveness (the hashed text genuinely survives in that
+document). Rationale for the dropped terms: `position` is the
+boundary-shift instigator; `path` is replaced by doc-scoped lookup
+rather than by hash input.
 
 **(b) Content-containment fallback before declaring dead — CT-side.**
 When the hash-first lookup misses, test whether the evidence quote is
-still contained in a live chunk of the same document (the #486 spot check
+still contained in the same document's live text (the #486 spot check
 is exactly this case); re-anchor instead of soft-deleting. Lives entirely
 in CT (`commit.rs:694`, `evidence_reanchor.rs:296-366`). No engine
 change. This is the piece that directly fixes the observed 249-entry
 projection, because it tolerates shifted boundaries and surviving text.
+Straddle note: a boundary shift can split a previously single-chunk
+quote across two new chunks, so containment against single chunks
+misses it — the same single-part limit the engine's own `checkGrounding`
+has (`grounding.ts:78`). The fallback must therefore test containment
+against the concatenation of adjacent live chunks of the same document
+(equivalently, the document's live text), never against single chunks.
 
 **(c) Stable chunk identity across re-chunks — either side.**
 Engine-side variant: derive passage ids (or per-passage text hashes) from
 content instead of `generateId`, so unchanged passages keep identity
-across `sourceStoreUpsert.ts:89-106`. Text is recoverable via offsets, so
+across `sourceStoreUpsert.ts:89-109`. Text is recoverable via offsets, so
 a read-time hash needs no migration; a stored column would (rule 2
 implication flagged in Intent check). CT-side variant: same normalization
 as (a) applied to CT's own hash. The engine-side variant is a real API
@@ -169,12 +197,15 @@ CT-side only. Exact touched files, all in `curated-thoughts`:
 
 - `src-tauri/src/db/chunk_hash.rs` — add a text-only normalized hash
   variant (shape (a)); keep `compute_chunk_hash` for compatibility with
-  stored hashes.
+  stored hashes. The normalized variant stays doc-scoped at lookup
+  (shape (a)'s collision note).
 - `src-tauri/src/pipeline/mod.rs` — compute the normalized variant
   alongside the position-bound hash at ingest (`:986`).
 - `src-tauri/src/db/commit.rs` — `evidence_has_live_chunk` (`:694`)
   gains a containment fallback (shape (b)): on hash miss, check the
-  evidence quote against live chunks of the same document before
+  evidence quote against the live text of the same document —
+  adjacent-chunk concatenation included, so a quote split across two
+  re-cut chunks still matches (shape (b)'s straddle note) — before
   returning false.
 - `src-tauri/src/db/evidence_reanchor.rs` — re-anchor (`:296-366`)
   rewrites to the normalized hash when containment rescues an anchor.
@@ -185,7 +216,8 @@ CT-side only. Exact touched files, all in `curated-thoughts`:
 What stays additive: no CT schema change beyond what exists (the
 `content_hash` column and indexes at `CT schema.rs:160-166`, `:561` are
 already shipped); no engine change at all; every engine public surface
-(`index.ts:18-19`, `WikiMemory.ts:789,1183-1206`) untouched. If the owner
+(`index.ts:18-19` `chunkText`/default exports, `WikiMemory.ts:789,1183-1206`
+facade methods) untouched. If the owner
 also wants the engine-side stable-identity piece in this lane
 *(conditional on Q2)*, the touched files would additionally be
 `packages/core/src/db/schema.ts` (a `source_passages` column — rule 2),
@@ -242,10 +274,15 @@ No INTENT rule constrains CT; CT is a separate repository.
 1. CT: a D-test against `evidence_has_live_chunk` (`commit.rs` test
    module) reproducing the #486 spot check — same text, shifted
    boundaries, new position-bound hash — asserting the containment
-   fallback returns true and re-anchor rewrites the hash.
+   fallback returns true and re-anchor rewrites the hash; plus a
+   straddling-quote variant — the quote split across two re-cut
+   chunks — asserting adjacent-chunk-concatenation containment still
+   rescues it (the MAJOR-1 hole this spec pins shut).
 2. CT: a regression test that genuinely-dead content (quote absent from
-   every live chunk of the doc) still soft-deletes — the fallback must
-   not paralyze heal.
+   the document's live text) still soft-deletes — the fallback must
+   not paralyze heal; include a cross-document collision case:
+   identical text living in a *different* document must not keep the
+   dead anchor alive (shape (a)'s collision note).
 3. Engine (only if Q2 keeps it in-lane): pin that unchanged text yields
    identical per-passage hashes across a changed re-ingest, and that
    `ImportExportService.ts:116-133,181` import still re-derives hashes
