@@ -1,0 +1,268 @@
+# Content-hash grounding: re-ingest churn kills hash-first anchors (issue #486)
+
+**Status:** Draft — pending owner approval (2026-11-28).
+**Date:** 2026-11-28
+**Intent check:** The recommended shape below is Curated-Thoughts-side only
+(see Proposed change), so it touches no engine schema. If the owner instead
+adopts the engine-side stable-identity piece (open question Q2), that shape
+adds a column to `source_passages` and touches INTENT rule 2 (schema and
+migrations), which governs schema/migrations only — API additivity rests on
+semver, not rule 2. Both candidate shapes keep every public engine export
+additive (`packages/core/src/index.ts:18-19`, `WikiMemory.ts:789,
+1183-1206`). CT is a separate repository with its own release process; an
+engine-repo spec can only record the cross-repo contract note, not the CT
+implementation (open question Q3).
+
+## Problem
+
+Every sweep over the CT production brain re-arms a mass soft-delete
+projection. The issue reports 249 of 1,427 live entries at risk; 43 distinct
+dead content hashes. A spot check shows the pattern: text quoted from
+chunk_id 28029 (hash `98cc2f2b…`) still exists verbatim as chunk 44843 —
+but under a different hash, with line boundaries shifted from 10–29 to
+1–28. The content survived; the anchor died anyway.
+
+The anchor dies because the anchor key is a content hash that is bound to
+chunk *position*, and every re-ingest/re-chunk shifts positions. Neither
+side of the seam owns a chunk identity that survives a re-chunk.
+
+## Root cause
+
+Three facts compose:
+
+1. **The engine has no chunk-level content hash.** `source_documents`
+   carries doc-level `source_hash` and `text_hash` only
+   (`packages/core/src/db/schema.ts:71-80`, `:75` and `:77`); `text_hash`
+   is recomputed, never trusted (`sourceStoreUpsert.ts:47`). There is no
+   per-passage or per-chunk hash anywhere in the engine (identifier-level
+   grep confirms zero `content_hash`/`contentHash` hits). Passage identity
+   is a fresh random TEXT id per write (`schema.ts:82-89`).
+2. **A changed re-ingest destroys engine passage identity wholesale.** When
+   `text_hash` changes, `upsertStoredSource` hard-DELETEs all of the
+   document's passages and the document row, then inserts a fresh `sdoc_`
+   row and re-cuts passages with fresh random `spas_` ids
+   (`sourceStoreUpsert.ts:89-93`, `:95-109`). Nothing engine-side is stable
+   across a changed re-ingest.
+3. **CT's chunk hash is position-bound and its rowids renumber.** CT
+   computes `compute_chunk_hash(text, doc_path, position)` — SHA-256 over
+   text ‖ path ‖ position-le_u64, first 16 bytes hex — at pipeline ingest
+   (`CT src-tauri/src/db/chunk_hash.rs:18-29`; call site
+   `CT src-tauri/src/pipeline/mod.rs:986`). The function's own doc comment
+   warns the hash breaks silently if ordering/positions shift. On a
+   content change CT wipes the document's chunks
+   (`CT src-tauri/src/db/queries.rs:50-52`) and re-inserts with
+   AUTOINCREMENT rowids, so both the rowid and the position term change
+   whenever an edit moves a boundary — even when the quoted text survives
+   byte-for-byte.
+
+The grounding contract that consumes these hashes is CT-side:
+`evidence_has_live_chunk` (`CT src-tauri/src/db/commit.rs:694`) is
+hash-first — it looks up `chunks.content_hash` and falls back to the
+`chunk_id` rowid only when no usable hash is present — and
+`source_ref_is_still_grounded` (`commit.rs:780`) drives the heal path,
+whose re-anchor pass rewrites `chunk_id`/`content_hash`/lines
+(`CT src-tauri/src/db/evidence_reanchor.rs:296-366`) and whose consumers
+produce the mass soft-delete (`CT src-tauri/src/db/heal.rs:50,97,142`).
+Provenance trail: `f19a690d`, `a1f5fae9`, `9649f558`, with hardening in
+`5582f2c7`. The older handoff cite "CT commit 43c29da5 grounding contract"
+is wrong (that commit is a backup-atomicity merge) and is not used here.
+
+## Evidence
+
+From issue #486, CT production brain (2026-11-28):
+
+- 249 of 1,427 live entries carry anchors that a sweep would soft-delete.
+- 43 distinct dead content hashes are implicated.
+- Spot check: chunk_id 28029, hash `98cc2f2b…` — the quoted text still
+  exists as chunk 44843 under a different hash; boundaries moved from
+  lines 10–29 to 1–28. Containment holds; equality of the anchor key
+  does not.
+
+From the worktree traces (pins above): the failure needs only (a) an edit
+anywhere before a chunk boundary, (b) CT's position-bound hash, and (c) a
+hash-first liveness check with no containment fallback. All three are
+present and pinned. Both cutters are deterministic given their inputs
+(engine `cutPassages`, `passageCutter.ts:7,28-51`; CT hash given
+`(text, path, position)`, `chunk_hash.rs:18-29`), so the churn is not
+non-determinism — it is instability across content edits.
+
+## Responsibility boundary
+
+**Engine (expo-llm-wiki) owns today:**
+
+- The source store: `source_documents` (full text + `source_hash` +
+  `text_hash`) and `source_passages` (UTF-16 offset spans only;
+  `schema.ts:71-80`, `:82-89`).
+- Doc-level content addressing (`sha256Hex(text)` → `text_hash`,
+  `sourceStoreUpsert.ts:47`) and the hash-first `source_ref_index`
+  registry at doc granularity (`schema.ts:56-66`, `:358-359`).
+- Ingest-time chunking for LLM extraction, which is ephemeral and never
+  persisted (`IngestionService.ts:184`; `chunkText` at `pure.ts:722`).
+- Engine grounding is quote-substring only: `checkGrounding`
+  (`utils/grounding.ts:68-86`) returns a normalized substring verdict; no
+  chunk id or hash participates.
+- On a changed re-ingest: destroy-and-regenerate of all passage identity
+  (`sourceStoreUpsert.ts:89-109`).
+
+**CT (curated-thoughts) owns today:**
+
+- Its own `chunks` table (AUTOINCREMENT rowids, `CT schema.rs:42-47`)
+  over the exported wiki markdown, chunk hashing
+  (`chunk_hash.rs:18-29`, computed at `pipeline/mod.rs:986`), the
+  evidence mint (`librarian/synthesis.rs:363-437`), and the entire
+  grounding/heal/re-anchor contract (`commit.rs:694`, `commit.rs:780`,
+  `evidence_reanchor.rs:296-366`, `heal.rs:50,97,142`).
+- **CT expects nothing hash-level from the engine.** CT chunks the
+  exported markdown itself. The seam's only coupling is that engine
+  re-ingest changes the exported text, which re-triggers CT chunking.
+
+**What changes under the recommended shape:** nothing in the engine. CT
+gains two liveness behaviors (hash normalization independent of boundary
+shifts, and a content-containment fallback before declaring a chunk dead)
+inside the functions it already owns. Under the optional engine-side
+piece *(conditional on Q2)*, the engine additionally mints stable
+per-passage content hashes, and CT's contract note would record accepting
+them — still nothing hash-level *required* from the engine for the core
+fix.
+
+## Fix shapes evaluated
+
+**(a) Content-hash normalization independent of boundary shifts — CT-side.**
+Hash the chunk text without the position/path terms (or match on a
+text-only secondary key) so a boundary shift with identical text keeps the
+hash. Lives entirely in CT (`chunk_hash.rs`, `pipeline/mod.rs`,
+`commit.rs:694`, `evidence_reanchor.rs`). No engine change. Limitation:
+any edit inside a chunk still changes the text hash.
+
+**(b) Content-containment fallback before declaring dead — CT-side.**
+When the hash-first lookup misses, test whether the evidence quote is
+still contained in a live chunk of the same document (the #486 spot check
+is exactly this case); re-anchor instead of soft-deleting. Lives entirely
+in CT (`commit.rs:694`, `evidence_reanchor.rs:296-366`). No engine
+change. This is the piece that directly fixes the observed 249-entry
+projection, because it tolerates shifted boundaries and surviving text.
+
+**(c) Stable chunk identity across re-chunks — either side.**
+Engine-side variant: derive passage ids (or per-passage text hashes) from
+content instead of `generateId`, so unchanged passages keep identity
+across `sourceStoreUpsert.ts:89-109`. Text is recoverable via offsets, so
+a read-time hash needs no migration; a stored column would (rule 2
+implication flagged in Intent check). CT-side variant: same normalization
+as (a) applied to CT's own hash. The engine-side variant is a real API
+surface change and a cross-repo contract (CT would need to consume it);
+it is not required to stop the bleed.
+
+**Honest reading:** (a) and (b) are CT-side-only and sufficient for the
+failure mode in evidence. (c) engine-side is additive and durable but is
+a separate cross-repo project. A blend — CT (a)+(b) now, engine stable
+passage identity as a future additive API — is the recommended shape; the
+pick is the owner's *(conditional on Q1)*.
+
+## Proposed change (recommended shape, conditional on Q1)
+
+CT-side only. Exact touched files, all in `curated-thoughts`:
+
+- `src-tauri/src/db/chunk_hash.rs` — add a text-only normalized hash
+  variant (shape (a)); keep `compute_chunk_hash` for compatibility with
+  stored hashes.
+- `src-tauri/src/pipeline/mod.rs` — compute the normalized variant
+  alongside the position-bound hash at ingest (`:986`).
+- `src-tauri/src/db/commit.rs` — `evidence_has_live_chunk` (`:694`)
+  gains a containment fallback (shape (b)): on hash miss, check the
+  evidence quote against live chunks of the same document before
+  returning false.
+- `src-tauri/src/db/evidence_reanchor.rs` — re-anchor (`:296-366`)
+  rewrites to the normalized hash when containment rescues an anchor.
+- `src-tauri/src/db/heal.rs` — unchanged; it consumes the same
+  `source_ref_is_still_grounded` verdict, which now declines to
+  soft-delete surviving content.
+
+What stays additive: no CT schema change beyond what exists (the
+`content_hash` column and indexes at `CT schema.rs:160-166`, `:561` are
+already shipped); no engine change at all; every engine public surface
+(`index.ts:18-19`, `WikiMemory.ts:789,1183-1206`) untouched. If the owner
+also wants the engine-side stable-identity piece in this lane
+*(conditional on Q2)*, the touched files would additionally be
+`packages/core/src/db/schema.ts` (a `source_passages` column — rule 2),
+`packages/core/src/services/sourceStoreUpsert.ts` (`:95-109`), and
+`packages/core/src/utils/passageCutter.ts`; that piece is spec'd as a
+separate cycle, not folded here.
+
+## Scope ruling
+
+Not yet ruled *(conditional on Q1, Q2, Q3)*. Prior owner rulings on this
+seam: `specs/source-store/spec.md` §3/§5 (passages are offsets; changed
+copy replaces text + passages) with `ingestDocument()` fenced out of
+store scope — any engine-side piece must respect that fence or amend it.
+
+## INTENT alignment
+
+The recommended shape touches no engine schema, so INTENT rule 2 is not
+implicated. API additivity holds trivially (no engine change). If the
+engine-side stable-identity variant is adopted, it adds a schema column
+and rule 2 governs that decision specifically — rule 2 is scoped to
+schema/migrations; API additivity for any new export rests on semver.
+No INTENT rule constrains CT; CT is a separate repository.
+
+## Open questions for the owner
+
+1. **Q1 — Which fix shape do you want adopted: (recommended) the CT-side
+   blend of hash normalization plus containment fallback, because it is
+   sufficient for the observed 249-entry failure with zero engine
+   change; (a) normalization alone, which misses edited-but-surviving
+   text; (b) containment alone, which leaves position-bound hashes
+   brittle; or (c) engine-side stable passage identity as the primary
+   fix, which is the most durable but the largest cross-repo change?**
+2. **Q2 — Should the engine-side stable-identity piece (per-passage
+   content hash or content-derived passage ids) be in scope for this
+   lane or deferred to a follow-up cycle: (recommended) defer it, because
+   the CT-side blend stops the bleed and the engine piece adds a rule-2
+   schema decision plus a new cross-repo contract that deserves its own
+   spec?**
+3. **Q3 — Should the CT-side change be recorded in this engine-repo spec
+   as a cross-repo contract note (this spec documents the contract; CT
+   implements and specs it separately) or treated as fully out of scope
+   here: (recommended) record the contract note here, because the seam
+   responsibility boundary is the part only this repo's spec can state
+   authoritatively while the implementation belongs to CT's cycle?**
+4. **Q4 — If the engine piece is ever adopted, should it hash passage
+   text at read time from offsets (no migration) or store a
+   `content_hash` column on `source_passages` (a rule-2 schema
+   migration): (recommended) read-time hashing first, because it needs
+   no migration and the column can be added later if read-time cost ever
+   matters?** *(conditional on Q2)*
+
+## Test plan (sketch, pending Q1)
+
+1. CT: a D-test against `evidence_has_live_chunk` (`commit.rs` test
+   module) reproducing the #486 spot check — same text, shifted
+   boundaries, new position-bound hash — asserting the containment
+   fallback returns true and re-anchor rewrites the hash.
+2. CT: a regression test that genuinely-dead content (quote absent from
+   every live chunk of the doc) still soft-deletes — the fallback must
+   not paralyze heal.
+3. Engine (only if Q2 keeps it in-lane): pin that unchanged text yields
+   identical per-passage hashes across a changed re-ingest, and that
+   `ImportExportService.ts:116-133,181` import still re-derives hashes
+   ignoring dump values.
+
+## Rejected alternatives
+
+- **Citing "CT commit 43c29da5 grounding contract."** Refuted by recon:
+  that commit is the backup-atomicity merge (PR #361), not the origin of
+  the grounding contract. The correct cites are `commit.rs:694`/`:780`
+  with the `f19a690d`/`a1f5fae9`/`9649f558` trail and `5582f2c7`
+  hardening.
+- **Making the engine's `chunkText` offset-capable so ingest chunks could
+  be persisted with hashes.** Rejected: ingest chunking is ephemeral by
+  design (`IngestionService.ts:184`), the persisted identity lives in
+  `cutPassages`, and owner scope rulings fence `ingestDocument()` out of
+  the store.
+- **Having CT accept engine-supplied hashes as anchor keys now.**
+  Rejected for this cycle: it is a cross-repo contract change with no
+  engine producer yet *(conditional on Q2)*; the containment fallback
+  needs no contract change.
+
+## Errata
+
+- (none yet)
