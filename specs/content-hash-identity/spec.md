@@ -49,8 +49,7 @@ Three facts compose:
    same-hash copy falls through — so any existing-row write that is not
    short-circuited hard-DELETEs all of the document's passages and the
    document row (`sourceStoreUpsert.ts:89-93`), then inserts a fresh
-   `sdoc_` row and
-   re-cuts passages with fresh random `spas_` ids
+   `sdoc_` row and re-cuts passages with fresh random `spas_` ids
    (`sourceStoreUpsert.ts:95-109`). Nothing engine-side is stable
    across a changed re-ingest.
 3. **CT's chunk hash is position-bound and its rowids renumber.** CT
@@ -303,8 +302,11 @@ No INTENT rule constrains CT; CT is a separate repository.
    chunks — asserting adjacent-chunk-concatenation containment still
    rescues it (the split-quote hole from shape (b)'s straddle note);
    plus a same-document-repeats case — the cited chunk's copy removed,
-   the quote recurring elsewhere in the document — pinning whichever
-   policy Q5 selects.
+   the quote recurring elsewhere in the document — asserting the
+   default policy's expectation: `evidence_has_live_chunk` returns
+   true and the re-anchor targets the surviving copy (if Q5 is
+   overruled, that expectation is replaced by the
+   position-neighborhood one).
 2. CT: a regression test that genuinely-dead content (quote absent from
    the document's live text) still soft-deletes — the fallback must
    not paralyze heal; include a cross-document collision case:
