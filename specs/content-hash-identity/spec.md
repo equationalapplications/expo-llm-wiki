@@ -1,6 +1,8 @@
 # Content-hash grounding: re-ingest churn kills hash-first anchors (issue #486)
 
-**Status:** Draft — pending owner approval (2026-11-28).
+**Status:** Draft — pending owner approval (2026-11-28). `plan.md` and
+`LEDGER.md` follow the spec gate per the house lifecycle
+(`specs/README.md`); they are intentionally absent from this draft.
 **Date:** 2026-11-28
 **Intent check:** The recommended shape below is Curated-Thoughts-side only
 (see Proposed change), so it touches no engine schema. If the owner instead
@@ -39,13 +41,15 @@ Three facts compose:
    grep confirms zero `content_hash`/`contentHash` hits). Passage identity
    is a fresh random TEXT id per write (`schema.ts:82-89`).
 2. **A changed re-ingest destroys engine passage identity wholesale.** When
-   a changed copy arrives for an existing `source_ref` — the write is
-   refused with `source_store_hash_mismatch` when `source_hash` matches
-   but `text_hash` differs (`sourceStoreUpsert.ts:61-62`), and the
-   idempotent same-pair short-circuit (`sourceStoreUpsert.ts:61-68`)
-   otherwise returns without writing — any other existing-row write
-   hard-DELETEs all of the document's passages and the document row
-   (`sourceStoreUpsert.ts:89-93`), then inserts a fresh `sdoc_` row and
+   a changed copy arrives for an existing `source_ref` — when
+   `opts.idempotentSamePair` is set, a same-`source_hash` write with a
+   differing `text_hash` is refused (`sourceStoreUpsert.ts:61-62`) and a
+   fully matching pair returns idempotently without writing
+   (`sourceStoreUpsert.ts:61-68`); without the flag even an identical
+   same-hash copy falls through — so any existing-row write that is not
+   short-circuited hard-DELETEs all of the document's passages and the
+   document row (`sourceStoreUpsert.ts:89-93`), then inserts a fresh
+   `sdoc_` row and
    re-cuts passages with fresh random `spas_` ids
    (`sourceStoreUpsert.ts:95-109`). Nothing engine-side is stable
    across a changed re-ingest.
@@ -174,6 +178,16 @@ misses it — the same single-part limit the engine's own `checkGrounding`
 has (`grounding.ts:78`). The fallback must therefore test containment
 against the concatenation of adjacent live chunks of the same document
 (equivalently, the document's live text), never against single chunks.
+Same-document-repeats policy *(recommended default, confirmable at
+Q5)*: a quote that survives verbatim anywhere in the same document
+counts as live — heal re-anchors to the surviving copy instead of
+soft-deleting. Consequence: an entry whose cited passage was removed
+but whose quote recurs elsewhere in the document (repeated
+boilerplate, a restated sentence) is retained, with the re-anchor
+pointing at the surviving copy. The tighter alternative — scoping
+containment to the cited position's neighborhood — trades bleed-stop
+coverage for positional strictness and is deferred with the policy
+question.
 
 **(c) Stable chunk identity across re-chunks — either side.**
 Engine-side variant: derive passage ids (or per-passage text hashes) from
@@ -268,6 +282,16 @@ No INTENT rule constrains CT; CT is a separate repository.
    migration): (recommended) read-time hashing first, because it needs
    no migration and the column can be added later if read-time cost ever
    matters?** *(conditional on Q2)*
+5. **Q5 — Should the containment fallback treat a quote that survives
+   verbatim anywhere in the same document as live, even when the
+   specific passage it cited was removed: (recommended) yes for this
+   cycle, because heal's purpose is removing demonstrably-stale refs
+   and a verbatim-surviving quote is not demonstrably stale —
+   over-retention is the safe direction and tightening to
+   position-neighborhood scoping later is a one-line policy change; or
+   no, scope containment to the cited position's neighborhood from the
+   start, at the cost of leaving some surviving-text entries on the
+   soft-delete path this spec exists to close?**
 
 ## Test plan (sketch, pending Q1)
 
@@ -277,7 +301,10 @@ No INTENT rule constrains CT; CT is a separate repository.
    fallback returns true and re-anchor rewrites the hash; plus a
    straddling-quote variant — the quote split across two re-cut
    chunks — asserting adjacent-chunk-concatenation containment still
-   rescues it (the MAJOR-1 hole this spec pins shut).
+   rescues it (the split-quote hole from shape (b)'s straddle note);
+   plus a same-document-repeats case — the cited chunk's copy removed,
+   the quote recurring elsewhere in the document — pinning whichever
+   policy Q5 selects.
 2. CT: a regression test that genuinely-dead content (quote absent from
    the document's live text) still soft-deletes — the fallback must
    not paralyze heal; include a cross-document collision case:
