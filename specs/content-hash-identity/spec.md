@@ -38,10 +38,15 @@ Three facts compose:
    grep confirms zero `content_hash`/`contentHash` hits). Passage identity
    is a fresh random TEXT id per write (`schema.ts:82-89`).
 2. **A changed re-ingest destroys engine passage identity wholesale.** When
-   `text_hash` changes, `upsertStoredSource` hard-DELETEs all of the
-   document's passages and the document row, then inserts a fresh `sdoc_`
-   row and re-cuts passages with fresh random `spas_` ids
-   (`sourceStoreUpsert.ts:89-93`, `:95-109`). Nothing engine-side is stable
+   a changed copy arrives for an existing `source_ref` — the write is
+   refused with `source_store_hash_mismatch` when `source_hash` matches
+   but `text_hash` differs (`sourceStoreUpsert.ts:61-62`), and the
+   idempotent same-pair short-circuit (`sourceStoreUpsert.ts:61-68`)
+   otherwise returns without writing — any other existing-row write
+   hard-DELETEs all of the document's passages and the document row
+   (`sourceStoreUpsert.ts:89-92`), then inserts a fresh `sdoc_` row and
+   re-cuts passages with fresh random `spas_` ids
+   (`sourceStoreUpsert.ts:94-106`). Nothing engine-side is stable
    across a changed re-ingest.
 3. **CT's chunk hash is position-bound and its rowids renumber.** CT
    computes `compute_chunk_hash(text, doc_path, position)` — SHA-256 over
@@ -102,7 +107,7 @@ non-determinism — it is instability across content edits.
   (`utils/grounding.ts:68-86`) returns a normalized substring verdict; no
   chunk id or hash participates.
 - On a changed re-ingest: destroy-and-regenerate of all passage identity
-  (`sourceStoreUpsert.ts:89-109`).
+  (`sourceStoreUpsert.ts:89-106`).
 
 **CT (curated-thoughts) owns today:**
 
@@ -145,7 +150,7 @@ projection, because it tolerates shifted boundaries and surviving text.
 **(c) Stable chunk identity across re-chunks — either side.**
 Engine-side variant: derive passage ids (or per-passage text hashes) from
 content instead of `generateId`, so unchanged passages keep identity
-across `sourceStoreUpsert.ts:89-109`. Text is recoverable via offsets, so
+across `sourceStoreUpsert.ts:89-106`. Text is recoverable via offsets, so
 a read-time hash needs no migration; a stored column would (rule 2
 implication flagged in Intent check). CT-side variant: same normalization
 as (a) applied to CT's own hash. The engine-side variant is a real API
@@ -184,7 +189,7 @@ already shipped); no engine change at all; every engine public surface
 also wants the engine-side stable-identity piece in this lane
 *(conditional on Q2)*, the touched files would additionally be
 `packages/core/src/db/schema.ts` (a `source_passages` column — rule 2),
-`packages/core/src/services/sourceStoreUpsert.ts` (`:95-109`), and
+`packages/core/src/services/sourceStoreUpsert.ts` (`:94-106`), and
 `packages/core/src/utils/passageCutter.ts`; that piece is spec'd as a
 separate cycle, not folded here.
 
