@@ -84,6 +84,16 @@ function resolveRelativePath(fromFile: string, linkPath: string): string {
   return resolved.join('/');
 }
 
+/** §B2 (refinement 25) — the strict rule both link callers share on a v0.3
+ *  bundle: a `/`-prefixed target strips the slash and is looked up as an
+ *  exact bundle-root path; a bare target resolves from `fromFile`'s
+ *  directory. Returns the bundle-root-relative target path. */
+function strictTargetPath(fromFile: string, strippedPath: string): string {
+  return strippedPath.startsWith('/')
+    ? strippedPath.slice(1)
+    : resolveRelativePath(fromFile, strippedPath);
+}
+
 function decodeLinkPath(path: string): string {
   if (!path.includes('%')) return path;
   try {
@@ -499,17 +509,27 @@ function extractEdgesFromLinks(
   resolvedId: string,
   links: Array<{ text: string; path: string }>,
   pathToResolvedId: Map<string, string>,
+  bundleRootPathToId: Map<string, string>,
   entityId: string,
   now: number,
   seenEdges: Set<string>,
   edges: WikiEdge[],
+  isV3Bundle: boolean,
 ): void {
   for (const link of links) {
     const strippedPath = stripLinkSuffix(decodeLinkPath(link.path));
-    const directTargetId = lookupResolvedId(pathToResolvedId, strippedPath);
     const resolvedTargetPath = resolveRelativePath(filePath, strippedPath);
     if (isStructuralPath(strippedPath) || isStructuralPath(resolvedTargetPath)) continue;
-    const targetId = directTargetId ?? lookupResolvedId(pathToResolvedId, resolvedTargetPath);
+    // §B2 (refinement 14f): a v0.3 bundle resolves only the two §6 forms —
+    // the `/`-rooted exact bundle-root lookup and file-directory resolution —
+    // with every legacy pre-match (direct full-path/`./`/entity-relative
+    // alias lookup, the §12.1 bundle-root fallback) gated off. Bundles that
+    // declare 0.2-or-earlier or no version keep today's order and results
+    // byte-identical.
+    const targetId = isV3Bundle
+      ? bundleRootPathToId.get(strictTargetPath(filePath, strippedPath))
+      : (lookupResolvedId(pathToResolvedId, strippedPath) ??
+        lookupResolvedId(pathToResolvedId, resolvedTargetPath));
     if (!targetId) continue;
     const edgeKey = `${resolvedId}\u0000${targetId}\u0000${link.text}`;
     if (seenEdges.has(edgeKey)) continue;
@@ -567,8 +587,10 @@ export interface OkfBundleLayout {
   /** Any of the three 0.3 branches; a declared version above 0.3 is included,
    *  best-effort (§12). The v0.3-only gates — strict path resolution (§B2),
    *  the type-less skip (§B6) and the `x-llm-wiki-lifecycle` restore (§B9) —
-   *  hang off this; §B5's Citations gate fires on its inverse (0.2-or-earlier
-   *  or no version only) and its tags/sources fixes apply to every version. */
+   *  hang off this; the §13.1 Citations synthesis is skipped for any
+   *  `isV3Bundle` bundle (`!hasSourcesKey && !isV3Bundle`), including explicit
+   *  `llm-wiki/3` declaring ≤0.2; §B5's tags/sources fixes apply to every
+   *  version. */
   isV3Bundle: boolean;
   /** Entity summary is a profile >= 1 feature (profile §4.8). */
   summaryEligible: boolean;
@@ -662,8 +684,9 @@ export function parseOkfBundle(
   // unknown-profile best-effort), and a declared version above 0.3 reads as
   // v0.3 best-effort (§12). The v0.3-only gates — strict path resolution
   // (§B2), the type-less skip (§B6) and the `x-llm-wiki-lifecycle` restore
-  // (§B9) — hang off `isV3Bundle`; §B5's Citations gate fires on its inverse
-  // (0.2-or-earlier or no version only) and its tags/sources fixes apply to
+  // (§B9) — hang off `isV3Bundle`; the §13.1 Citations synthesis is skipped
+  // for any `isV3Bundle` bundle (`!hasSourcesKey && !isV3Bundle`), including
+  // explicit `llm-wiki/3` declaring ≤0.2; §B5's tags/sources fixes apply to
   // every version.
   const { isProfile1, isProfile2, isLegacyV1, isV3Bundle, summaryEligible } = detectOkfBundleLayout(profileMeta);
   let entitySummary: string | undefined;
@@ -674,6 +697,11 @@ export function parseOkfBundle(
   }
 
   const pathToResolvedId = new Map<string, string>();
+  // §B2: canonical bundle-root paths only — no addPathAliases aliases — so
+  // the strict `/`-rooted lookups (and the ≤0.2 log-link pre-lookup) can
+  // never hit an entity-relative alias (refinement 25: `/facts/x.md` never
+  // names `entities/demo/facts/x.md`).
+  const bundleRootPathToId = new Map<string, string>();
 
   for (const file of allowedFiles) {
     if (!isConceptFile(file.path)) continue;
@@ -683,6 +711,7 @@ export function parseOkfBundle(
     const resolvedId =
       typeof frontmatter.id === 'string' && frontmatter.id ? frontmatter.id : basenameMd(file.path);
     addPathAliases(pathToResolvedId, file.path, resolvedId);
+    bundleRootPathToId.set(file.path, resolvedId);
   }
 
   const facts: WikiFact[] = [];
@@ -733,10 +762,12 @@ export function parseOkfBundle(
       resolvedId,
       edgeLinks,
       pathToResolvedId,
+      bundleRootPathToId,
       entityId,
       now,
       seenEdges,
       edges,
+      isV3Bundle,
     );
   }
 
@@ -752,12 +783,30 @@ export function parseOkfBundle(
       if (!parsed) continue;
       let related_entry_id: string | null = null;
       if (parsed.linkPath) {
-        const targetPath = resolveRelativePath(
-          logPath,
-          stripLinkSuffix(decodeLinkPath(parsed.linkPath)),
-        );
+        const strippedLink = stripLinkSuffix(decodeLinkPath(parsed.linkPath));
+        let targetPath: string;
+        if (isV3Bundle) {
+          // §B2 (refinement 25): the log link resolves by the same strict
+          // rule as the edge builder — `/` form is the bundle root, bare is
+          // log-directory-relative; `/facts/x.md` names nothing.
+          targetPath = strictTargetPath(logPath, strippedLink);
+        } else if (
+          strippedLink.startsWith('/') &&
+          bundleRootPathToId.has(strippedLink.slice(1))
+        ) {
+          // §B2 (refinement 41): on a bundle declaring 0.2-or-earlier or no
+          // version, a `/`-prefixed log link gains the exact bundle-root
+          // pre-lookup; when it misses, today's resolution runs below, so
+          // `/facts/x.md` keeps resolving there.
+          targetPath = strippedLink.slice(1);
+        } else {
+          targetPath = resolveRelativePath(logPath, strippedLink);
+        }
+        // The log caller's facts-only filter stays.
         if (!isStructuralPath(targetPath) && targetPath.includes('/facts/')) {
-          related_entry_id = lookupResolvedId(pathToResolvedId, targetPath) ?? null;
+          related_entry_id = isV3Bundle
+            ? (bundleRootPathToId.get(targetPath) ?? null)
+            : (lookupResolvedId(pathToResolvedId, targetPath) ?? null);
         }
       }
       const created_at = new Date(`${entry.date}T00:00:00.000Z`).getTime();

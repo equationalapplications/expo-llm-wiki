@@ -176,3 +176,55 @@ Body.
     ]);
   });
 });
+
+// §B2 (refinements 14f/25/41): the same links under a v0.2 and a v0.3 root
+// index. On ≤0.2 every link that resolves today keeps resolving to the same
+// target — the edge builder's legacy pre-matches stay, and the log link gains
+// only the `/`-rooted exact-root pre-lookup; on v0.3 the `/`-rooted and
+// file-relative forms are the only ones.
+describe('OKF §B2 — one path resolver across versions', () => {
+  const TARGET =
+    '---\ntype: fact\ntitle: X\nid: x_id\nentity_id: demo\ncreated_at: 1700000000000\n---\n\nBody.\n';
+  const V2_ROOT = `---\nokf_version: 0.2\n---\n\n## Entities\n\n* [demo](entities/demo/index.md)\n`;
+  const V3_ROOT = `---\nokf_version: 0.3\n---\n\n## Entities\n\n* [demo](entities/demo/index.md)\n`;
+
+  function linkedBundle(rootIndex: string): OkfFile[] {
+    const source =
+      '---\ntype: fact\ntitle: F\nid: f_id\nentity_id: demo\ncreated_at: 1700000000000\n---\n\n## Related\n\n- [alias](facts/x.md)\n- [full](entities/demo/facts/x.md)\n- [rooted](/facts/x.md)\n';
+    return [
+      { path: 'index.md', content: rootIndex },
+      { path: 'entities/demo/facts/x.md', content: TARGET },
+      { path: 'entities/demo/facts/f.md', content: source },
+      {
+        path: 'entities/demo/log.md',
+        content:
+          '## 2026-01-01\n\n- (observation) [log-rooted](/facts/x.md)\n- (decision) [log-full](/entities/demo/facts/x.md)\n',
+      },
+    ];
+  }
+
+  function edgeTypes(dump: ReturnType<typeof parseOkfBundle>): string[] {
+    return dump.entities.demo.edges.map((e) => e.edge_type);
+  }
+  function logTargets(dump: ReturnType<typeof parseOkfBundle>): Array<string | null | undefined> {
+    return dump.entities.demo.events.map((e) => e.related_entry_id);
+  }
+
+  it('on ≤0.2 the alias and full-path pre-matches resolve exactly as today; /facts/x.md does not', () => {
+    const dump = parseOkfBundle('demo', linkedBundle(V2_ROOT));
+    // Entity-relative alias and bare full path both resolve today (the direct
+    // pre-match); the `/`-rooted body form resolves nowhere (as today).
+    expect(edgeTypes(dump)).toEqual(['alias', 'full']);
+    // Log links: `/facts/x.md` keeps resolving (refinement 41), and the
+    // `/`-rooted full path now gains the exact bundle-root pre-lookup.
+    expect(logTargets(dump)).toEqual(['x_id', 'x_id']);
+  });
+
+  it('on v0.3 only the /-rooted and file-relative forms resolve', () => {
+    const dump = parseOkfBundle('demo', linkedBundle(V3_ROOT));
+    // None of the three Related links is a strict form → no edges.
+    expect(edgeTypes(dump)).toEqual([]);
+    // `/facts/x.md` sets none; the `/`-rooted full path does.
+    expect(logTargets(dump)).toEqual([null, 'x_id']);
+  });
+});

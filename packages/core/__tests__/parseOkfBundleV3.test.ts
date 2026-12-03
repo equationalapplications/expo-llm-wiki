@@ -372,6 +372,93 @@ describe('parseOkfBundle §B5 — scalar tags, single-item sources, Citations ga
   });
 });
 
+// §B2 (refinements 14f/25): on a v0.3 bundle the strict rule is the ONLY
+// resolution — a `/`-prefixed target strips the slash and is looked up as an
+// exact bundle-root path, a bare target resolves from the concept file's
+// directory — and every legacy pre-match (the direct full-path/`./`/
+// entity-relative-alias lookup and the §12.1 bundle-root fallback) is gated
+// off, so `/facts/x.md` never names `entities/demo/facts/x.md`.
+describe('parseOkfBundle §B2 — v0.3 strict path resolution', () => {
+  function strictBundle(relatedMd: string, logLine?: string): OkfFile[] {
+    const target =
+      '---\ntype: fact\ntitle: X\nid: x_id\nentity_id: demo\ncreated_at: 1700000000000\n---\n\nBody.\n';
+    const source = `---\ntype: fact\ntitle: F\nid: f_id\nentity_id: demo\ncreated_at: 1700000000000\n---\n\n${relatedMd}`;
+    const files: OkfFile[] = [
+      { path: 'index.md', content: `---\nokf_version: 0.3\n---\n${ENTITIES_LINE}` },
+      { path: 'entities/demo/facts/x.md', content: target },
+      { path: 'entities/demo/facts/f.md', content: source },
+    ];
+    if (logLine !== undefined) {
+      files.push({
+        path: 'entities/demo/log.md',
+        content: `## 2026-01-01\n\n- (observation) ${logLine}\n`,
+      });
+    }
+    return files;
+  }
+
+  it('/-rooted full path resolves from a sibling file', () => {
+    const dump = parseOkfBundle(
+      'demo',
+      strictBundle('## Related\n\n- [rel](/entities/demo/facts/x.md)\n'),
+    );
+    expect(dump.entities.demo.edges).toHaveLength(1);
+    expect(dump.entities.demo.edges[0]).toMatchObject({
+      source_id: 'f_id',
+      target_id: 'x_id',
+      edge_type: 'rel',
+    });
+  });
+
+  it('entity-relative bare link produces no edge (alias pre-match gated off)', () => {
+    const dump = parseOkfBundle('demo', strictBundle('## Related\n\n- [rel](facts/x.md)\n'));
+    expect(dump.entities.demo.edges).toEqual([]);
+  });
+
+  it('bare full-path link produces no edge', () => {
+    const dump = parseOkfBundle(
+      'demo',
+      strictBundle('## Related\n\n- [rel](entities/demo/facts/x.md)\n'),
+    );
+    expect(dump.entities.demo.edges).toEqual([]);
+  });
+
+  it('/facts/x.md resolves nowhere in a body link', () => {
+    const dump = parseOkfBundle('demo', strictBundle('## Related\n\n- [rel](/facts/x.md)\n'));
+    expect(dump.entities.demo.edges).toEqual([]);
+  });
+
+  it('file-relative bare links still resolve on v0.3', () => {
+    const dump = parseOkfBundle('demo', strictBundle('## Related\n\n- [rel](./x.md)\n'));
+    expect(dump.entities.demo.edges).toHaveLength(1);
+    expect(dump.entities.demo.edges[0]).toMatchObject({ source_id: 'f_id', target_id: 'x_id' });
+  });
+
+  it('/facts/x.md in a log link sets no related_entry_id', () => {
+    const dump = parseOkfBundle('demo', strictBundle('', '[linked](/facts/x.md)'));
+    expect(dump.entities.demo.events).toHaveLength(1);
+    expect(dump.entities.demo.events[0]!.related_entry_id).toBeNull();
+  });
+
+  it('/entities/demo/facts/x.md in a log link sets related_entry_id', () => {
+    const dump = parseOkfBundle('demo', strictBundle('', '[linked](/entities/demo/facts/x.md)'));
+    expect(dump.entities.demo.events[0]!.related_entry_id).toBe('x_id');
+  });
+
+  it('bare log links resolve from the log file\'s directory', () => {
+    const dump = parseOkfBundle('demo', strictBundle('', '[linked](facts/x.md)'));
+    expect(dump.entities.demo.events[0]!.related_entry_id).toBe('x_id');
+  });
+
+  it('strictness hangs off isV3Bundle: explicit llm-wiki/3 declaring 0.2 is strict', () => {
+    // The carried T9 ruling: an `llm-wiki/3` bundle declaring okf_version 0.2
+    // rides the v0.3 path — §B2 strictness included.
+    const files = strictBundle('## Related\n\n- [rel](facts/x.md)\n');
+    files[0]!.content = `---\nokf_version: 0.2\nprofile: llm-wiki/3\n---\n${ENTITIES_LINE}`;
+    expect(parseOkfBundle('demo', files).entities.demo.edges).toEqual([]);
+  });
+});
+
 // §B11 import (refinements 18 and 24): `generated.at` parses through §5's
 // `parseOkfTimestamp`, not `parseFrontmatterTimestamp`'s `Date.parse` — an
 // offset-less date-time (§13.2-invalid) is NOT used, so the fallback applies

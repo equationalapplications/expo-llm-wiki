@@ -265,3 +265,65 @@ describe('parseOkfBundle §B5 — tags/sources forms and the Citations gate on �
     expect(dump.entities.demo.facts[0]!.okf_sources).toEqual([]);
   });
 });
+
+// §B2 regression (refinements 14f/41): on bundles declaring 0.2-or-earlier or
+// no version, the edge builder keeps today's order and results byte-identical
+// — the direct alias pre-match (the §12.1 bundle-root fallback) still fires
+// when file-directory resolution misses — and log links keep resolving
+// `/facts/x.md` while gaining the `/`-rooted exact-root pre-lookup.
+describe('parseOkfBundle §B2 — ≤0.2 legacy resolution regression', () => {
+  const V2_ROOT = `---\nokf_version: 0.2\n---\n\n## Entities\n\n* [demo](entities/demo/index.md)\n`;
+
+  function legacyBundle(sourcePath: string, sourceRelated: string, logLine?: string): OkfFile[] {
+    const target =
+      '---\ntype: fact\ntitle: X\nid: x_id\nentity_id: demo\ncreated_at: 1700000000000\n---\n\nBody.\n';
+    const source = `---\ntype: fact\ntitle: S\nid: s_id\nentity_id: demo\ncreated_at: 1700000000000\n---\n\n${sourceRelated}`;
+    const files: OkfFile[] = [
+      { path: 'index.md', content: V2_ROOT },
+      { path: 'entities/demo/facts/x.md', content: target },
+      { path: sourcePath, content: source },
+    ];
+    if (logLine !== undefined) {
+      files.push({
+        path: 'entities/demo/log.md',
+        content: `## 2026-01-01\n\n- (observation) ${logLine}\n`,
+      });
+    }
+    return files;
+  }
+
+  it('the §12.1 bundle-root fallback still fires on a file-directory miss', () => {
+    // `facts/x.md` from entities/demo/tasks/t.md misses file-directory
+    // resolution; the entity-relative alias pre-match still resolves it.
+    const dump = parseOkfBundle(
+      'demo',
+      legacyBundle(
+        'entities/demo/tasks/t.md',
+        '## Related\n\n- [rel](facts/x.md)\n',
+      ),
+    );
+    expect(dump.entities.demo.edges).toHaveLength(1);
+    expect(dump.entities.demo.edges[0]).toMatchObject({ source_id: 's_id', target_id: 'x_id' });
+  });
+
+  it('/-rooted body links keep today\'s results (both resolve nowhere)', () => {
+    const full = parseOkfBundle(
+      'demo',
+      legacyBundle('entities/demo/facts/f.md', '## Related\n\n- [rel](/entities/demo/facts/x.md)\n'),
+    );
+    expect(full.entities.demo.edges).toEqual([]);
+    const bare = parseOkfBundle(
+      'demo',
+      legacyBundle('entities/demo/facts/f.md', '## Related\n\n- [rel](/facts/x.md)\n'),
+    );
+    expect(bare.entities.demo.edges).toEqual([]);
+  });
+
+  it('a /facts/x.md log link still resolves', () => {
+    const dump = parseOkfBundle(
+      'demo',
+      legacyBundle('entities/demo/facts/f.md', '', '[linked](/facts/x.md)'),
+    );
+    expect(dump.entities.demo.events[0]!.related_entry_id).toBe('x_id');
+  });
+});
