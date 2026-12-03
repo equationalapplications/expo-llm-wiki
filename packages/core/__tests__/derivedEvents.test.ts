@@ -22,13 +22,13 @@ async function cols(db: any): Promise<string[]> {
 }
 
 describe('test 1: schema v18', () => {
-  it('fresh store has the column and stamps the current version (19 since forget-event-exclusion)', async () => {
-    expect(CURRENT_SCHEMA_VERSION).toBe(19);
+  it('fresh store has the column and stamps the current version (20 since okf-v03 §F)', async () => {
+    expect(CURRENT_SCHEMA_VERSION).toBe(20);
     const db = openTestDatabase();
     await new WikiMemory(db, { llmProvider: llm } as any).setup();
     expect(await cols(db)).toContain('derived_events');
     const row = await db.getFirstAsync<{ value: string }>(`SELECT value FROM ${P}meta WHERE key='schema_version'`);
-    expect(row!.value).toBe('19');
+    expect(row!.value).toBe('20');
   });
 
   it('migrates a v17 store by ALTER and is idempotent (helper and setup)', async () => {

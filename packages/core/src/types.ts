@@ -653,9 +653,14 @@ export interface WikiFact {
    */
   okf_type?: string | null;
   // --- OKF v0.2 surface (additive; see spec §4.6) ---
-  /** OKF v0.2 lifecycle state. Defaults to 'stable' on the SQL side. */
-  lifecycle_status?: 'draft' | 'stable' | 'deprecated';
-  /** Absolute YYYY-MM-DD cutoff for staleness. NULL = never stale. */
+  /**
+   * Lifecycle state. Defaults to 'stable' on the SQL side. v0.3 (specs/okf-v03
+   * §B4): reads may return a stored raw string outside the vocabulary (an
+   * unknown wire `status` is kept, not coerced); the write APIs
+   * (`setLifecycleStatus`/`setLifecycleStatusTask`) keep the three-value union.
+   */
+  lifecycle_status?: 'draft' | 'stable' | 'deprecated' | (string & {});
+  /** Absolute cutoff for staleness (epoch ms). NULL = never stale. */
   stale_after?: number | null;
   /** Actor string per OKF v0.2 §7 (`<producer>/<version>`, `human:<id>`, `process:<id>`). */
   generated_by?: string | null;
@@ -665,6 +670,18 @@ export interface WikiFact {
   okf_verified?: OkfVerifiedEntry[];
   /** Sibling-of-sources usage window object. */
   okf_usage_window?: OkfSourceUsageWindow | null;
+  /**
+   * Verbatim `stale_after` wire value when it did not parse to a cutoff
+   * (specs/okf-v03 §B3; v20 column). Unparseable is never fresh (§5.5).
+   * Present on mapped facts only when non-null; NULL = absent/parsed.
+   */
+  stale_after_raw?: string | null;
+  /**
+   * Every unmapped OKF frontmatter key, verbatim (specs/okf-v03 §B8; v20
+   * column, JSON object). Present on mapped facts only when non-null;
+   * NULL = nothing to preserve.
+   */
+  okf_extra?: Record<string, unknown> | null;
   /** Convenience: epoch ms of the latest verifier. Derived; mirrored for query speed. */
   last_verified_at?: number | null;
   /** Convenience: actor string of the latest verifier. Derived; mirrored for query speed. */
@@ -723,12 +740,17 @@ export interface WikiTask {
   /** Verbatim OKF `type:` frontmatter value when this task originated from an OKF bundle. */
   okf_type?: string | null;
   // --- OKF v0.2 surface (additive; see spec §4.6) ---
-  lifecycle_status?: 'draft' | 'stable' | 'deprecated';
+  /** Mirrors {@link WikiFact.lifecycle_status}; write APIs keep the three-value union (specs/okf-v03 §B4). */
+  lifecycle_status?: 'draft' | 'stable' | 'deprecated' | (string & {});
   stale_after?: number | null;
   generated_by?: string | null;
   okf_sources?: OkfSource[];
   okf_verified?: OkfVerifiedEntry[];
   okf_usage_window?: OkfSourceUsageWindow | null;
+  /** Mirrors {@link WikiFact.stale_after_raw} (specs/okf-v03 §B3). */
+  stale_after_raw?: string | null;
+  /** Mirrors {@link WikiFact.okf_extra} (specs/okf-v03 §B8). */
+  okf_extra?: Record<string, unknown> | null;
   last_verified_at?: number | null;
   last_verified_by?: string | null;
   /**

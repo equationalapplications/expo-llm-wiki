@@ -19,6 +19,7 @@ import {
   formatSourcesJson,
   type OkfSource,
   type OkfVerified,
+  type ParsedRootIndexMd,
 } from '@equationalapplications/core-okf';
 import { generateId } from './ids';
 
@@ -478,7 +479,9 @@ export function parseOkfBundle(
     f => f.path === 'index.md' || f.path.startsWith(entityPrefix),
   );
   const rootIndex = allowedFiles.find(f => f.path === 'index.md');
-  const profileMeta = rootIndex ? parseRootIndexMd(rootIndex.content) : {};
+  // T6 widened parseRootIndexMd's return (§A5); the no-index fallback reads
+  // only the two optional detection keys.
+  const profileMeta: Partial<ParsedRootIndexMd> = rootIndex ? parseRootIndexMd(rootIndex.content) : {};
   const okfVersion = profileMeta.okf_version;
   const profile = profileMeta.profile;
   const isProfile1 = profile === 'llm-wiki/1';

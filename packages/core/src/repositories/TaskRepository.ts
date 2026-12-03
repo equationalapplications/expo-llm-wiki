@@ -7,9 +7,12 @@ import { isStaleAfter, deriveTrustTier } from '@equationalapplications/core-okf'
 function mapRowToTask(row: any): WikiTask {
   const okf_verified = parseJsonArray<NonNullable<WikiTask['okf_verified']>[number]>(row.okf_verified, []);
   // Mirror EntryRepository.mapRowToFact — see that file for the rationale on
-  // per-row Date.now() sampling vs. a shared per-call value.
+  // per-row Date.now() sampling vs. a shared per-call value, the §B11
+  // generatedAt sourcing, and the v0.3 columns' presence-only shape.
   const now = Date.now();
   const staleAfterRaw = row.stale_after != null ? Number(row.stale_after) : null;
+  const generatedAt = row.generated_by != null ? Number(row.updated_at) : null;
+  const okfExtra = parseJsonObject<Record<string, unknown>>(row.okf_extra);
 
   return {
     id: row.id,
@@ -31,9 +34,13 @@ function mapRowToTask(row: any): WikiTask {
     okf_usage_window: parseJsonObject<NonNullable<WikiTask['okf_usage_window']>>(row.okf_usage_window),
     last_verified_at: row.last_verified_at != null ? Number(row.last_verified_at) : null,
     last_verified_by: row.last_verified_by ?? null,
+    // v0.3 columns (specs/okf-v03 §F): keys appear only when set; NULL =
+    // nothing to preserve. A malformed stored okf_extra reads as absent.
+    ...(row.stale_after_raw != null ? { stale_after_raw: String(row.stale_after_raw) } : {}),
+    ...(okfExtra ? { okf_extra: okfExtra } : {}),
     // Spec §2.7 + §5.3: hydrate so read() consumers don't re-call the helpers.
     isStale: isStaleAfter(staleAfterRaw, now),
-    trustTier: deriveTrustTier(okf_verified),
+    trustTier: deriveTrustTier(okf_verified, generatedAt),
   };
 }
 
@@ -122,11 +129,14 @@ export class TaskRepository extends BaseRepository {
       okf_sources: string | null;
       okf_verified: string | null;
       okf_usage_window: string | null;
+      stale_after_raw: string | null;
+      okf_extra: string | null;
       last_verified_at: number | null;
       last_verified_by: string | null;
     }>(
       `SELECT id, lifecycle_status, stale_after, generated_by,
               okf_sources, okf_verified, okf_usage_window,
+              stale_after_raw, okf_extra,
               last_verified_at, last_verified_by
          FROM ${this.prefix}tasks WHERE id = ?`,
       [task.id],
@@ -138,8 +148,8 @@ export class TaskRepository extends BaseRepository {
         id, entity_id, description, status, priority,
         created_at, updated_at, resolved_at, deleted_at,
         lifecycle_status, stale_after, generated_by, last_verified_at, last_verified_by,
-        okf_sources, okf_verified, okf_usage_window
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        okf_sources, okf_verified, okf_usage_window, stale_after_raw, okf_extra
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         entity_id = excluded.entity_id,
         description = excluded.description,
@@ -169,6 +179,10 @@ export class TaskRepository extends BaseRepository {
         task.okf_sources ? JSON.stringify(task.okf_sources) : null,
         task.okf_verified ? JSON.stringify(task.okf_verified) : null,
         task.okf_usage_window ? JSON.stringify(task.okf_usage_window) : null,
+        // v0.3 columns — same INSERT-only policy; the SET-clause policy for
+        // these is a later task's (specs/okf-v03 §B8 storage).
+        task.stale_after_raw ?? null,
+        task.okf_extra ? JSON.stringify(task.okf_extra) : null,
       ],
     );
 
@@ -185,6 +199,11 @@ export class TaskRepository extends BaseRepository {
           okf_sources: parseJsonArray<NonNullable<WikiTask['okf_sources']>[number]>(existingRow.okf_sources, []),
           okf_verified: parseJsonArray<NonNullable<WikiTask['okf_verified']>[number]>(existingRow.okf_verified, []),
           okf_usage_window: parseJsonObject<NonNullable<WikiTask['okf_usage_window']>>(existingRow.okf_usage_window),
+          ...(existingRow.stale_after_raw != null ? { stale_after_raw: existingRow.stale_after_raw } : {}),
+          ...((() => {
+            const stored = parseJsonObject<Record<string, unknown>>(existingRow.okf_extra);
+            return stored ? { okf_extra: stored } : {};
+          })()),
           last_verified_at: existingRow.last_verified_at != null ? Number(existingRow.last_verified_at) : null,
           last_verified_by: existingRow.last_verified_by ?? null,
         }
@@ -213,8 +232,8 @@ export class TaskRepository extends BaseRepository {
         id, entity_id, description, status, priority,
         created_at, updated_at, resolved_at, deleted_at, okf_type,
         lifecycle_status, stale_after, generated_by, last_verified_at, last_verified_by,
-        okf_sources, okf_verified, okf_usage_window
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        okf_sources, okf_verified, okf_usage_window, stale_after_raw, okf_extra
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         entity_id = excluded.entity_id,
         description = excluded.description,
@@ -251,6 +270,10 @@ export class TaskRepository extends BaseRepository {
         task.okf_sources ? JSON.stringify(task.okf_sources) : null,
         task.okf_verified ? JSON.stringify(task.okf_verified) : null,
         task.okf_usage_window ? JSON.stringify(task.okf_usage_window) : null,
+        // v0.3 columns bound for INSERT; whether import's SET clause may
+        // overwrite them is a later task's policy call (specs/okf-v03 §B8/§B12).
+        task.stale_after_raw ?? null,
+        task.okf_extra ? JSON.stringify(task.okf_extra) : null,
       ],
     );
   }

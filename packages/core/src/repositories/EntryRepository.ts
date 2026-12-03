@@ -73,6 +73,11 @@ function mapRowToFact(row: any): WikiFact {
   const staleAfterRaw = row.stale_after != null ? Number(row.stale_after) : null;
   const sourcePointer = parseStoredSourcePointer(row.source_pointer);
   const derivedEvents = parseStoredDerivedEvents(row.derived_events);
+  // §B11 currency: with a generated_by on the row, only verifications at or
+  // after the row's last rewrite are current — sourced from the row itself,
+  // never Date.now(). Without one, every event counts (v0.2 sticky rule, R2).
+  const generatedAt = row.generated_by != null ? Number(row.updated_at) : null;
+  const okfExtra = parseJsonObject<Record<string, unknown>>(row.okf_extra);
 
   const mapped = {
     id: row.id,
@@ -103,7 +108,14 @@ function mapRowToFact(row: any): WikiFact {
     last_verified_by: row.last_verified_by ?? null,
     // Spec §2.7 + §5.3: hydrate so read() consumers don't re-call the helpers.
     isStale: isStaleAfter(staleAfterRaw, now),
-    trustTier: deriveTrustTier(okf_verified),
+    trustTier: deriveTrustTier(okf_verified, generatedAt),
+    // v0.3 columns (specs/okf-v03 §F): keys appear only when set — same
+    // rationale as the temporal fields below (existing deep-equality
+    // assertions and host snapshots stay unchanged; NULL = nothing to
+    // preserve). A malformed stored okf_extra reads as absent without
+    // throwing (parseJsonObject).
+    ...(row.stale_after_raw != null ? { stale_after_raw: String(row.stale_after_raw) } : {}),
+    ...(okfExtra ? { okf_extra: okfExtra } : {}),
     // Temporal (spec 2026-09-29 §4, §10.8): keys appear only when set so
     // existing deep-equality assertions and host snapshots are unchanged.
     ...(row.valid_from != null ? { valid_from: Number(row.valid_from) } : {}),
@@ -269,6 +281,8 @@ export class EntryRepository extends BaseRepository {
       okf_sources: string | null;
       okf_verified: string | null;
       okf_usage_window: string | null;
+      stale_after_raw: string | null;
+      okf_extra: string | null;
       last_verified_at: number | null;
       last_verified_by: string | null;
       source_pointer: string | null;
@@ -276,6 +290,7 @@ export class EntryRepository extends BaseRepository {
     }>(
       `SELECT id, entity_id, lifecycle_status, stale_after, generated_by,
               okf_sources, okf_verified, okf_usage_window,
+              stale_after_raw, okf_extra,
               last_verified_at, last_verified_by, source_pointer, derived_events
          FROM ${this.prefix}entries WHERE id = ?`,
       [fact.id],
@@ -297,8 +312,9 @@ export class EntryRepository extends BaseRepository {
         source_hash, source_ref, created_at, updated_at, last_accessed_at, access_count,
         deleted_at, embedding_blob, embedding, okf_type,
         lifecycle_status, stale_after, generated_by, last_verified_at, last_verified_by,
-        okf_sources, okf_verified, okf_usage_window, source_pointer, derived_events
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        okf_sources, okf_verified, okf_usage_window, stale_after_raw, okf_extra,
+        source_pointer, derived_events
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         title = excluded.title,
         body = excluded.body,
@@ -348,6 +364,10 @@ export class EntryRepository extends BaseRepository {
         fact.okf_sources ? JSON.stringify(fact.okf_sources) : null,
         fact.okf_verified ? JSON.stringify(fact.okf_verified) : null,
         fact.okf_usage_window ? JSON.stringify(fact.okf_usage_window) : null,
+        // v0.3 columns — same INSERT-only policy; the SET-clause policy for
+        // these is a later task's (specs/okf-v03 §B8 storage).
+        fact.stale_after_raw ?? null,
+        fact.okf_extra ? JSON.stringify(fact.okf_extra) : null,
         serializeSourcePointer(fact.source_pointer),
         serializeDerivedEvents(fact.derived_events),
         // derived_events is writable on conflict (the librarian's in-place
@@ -390,6 +410,11 @@ export class EntryRepository extends BaseRepository {
           okf_sources: parseJsonArray<NonNullable<WikiFact['okf_sources']>[number]>(existingRow.okf_sources, []),
           okf_verified: parseJsonArray<NonNullable<WikiFact['okf_verified']>[number]>(existingRow.okf_verified, []),
           okf_usage_window: parseJsonObject<NonNullable<WikiFact['okf_usage_window']>>(existingRow.okf_usage_window),
+          ...(existingRow.stale_after_raw != null ? { stale_after_raw: existingRow.stale_after_raw } : {}),
+          ...((() => {
+            const stored = parseJsonObject<Record<string, unknown>>(existingRow.okf_extra);
+            return stored ? { okf_extra: stored } : {};
+          })()),
           last_verified_at: existingRow.last_verified_at != null ? Number(existingRow.last_verified_at) : null,
           last_verified_by: existingRow.last_verified_by ?? null,
           source_pointer: parseStoredSourcePointer(existingRow.source_pointer),
@@ -513,8 +538,9 @@ export class EntryRepository extends BaseRepository {
         source_hash, source_ref, created_at, updated_at, last_accessed_at, access_count,
         deleted_at, embedding_blob, embedding, okf_type,
         lifecycle_status, stale_after, generated_by, last_verified_at, last_verified_by,
-        okf_sources, okf_verified, okf_usage_window, source_pointer, derived_events
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        okf_sources, okf_verified, okf_usage_window, stale_after_raw, okf_extra,
+        source_pointer, derived_events
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         entity_id = excluded.entity_id,
         title = excluded.title,
@@ -572,6 +598,10 @@ export class EntryRepository extends BaseRepository {
         fact.okf_sources ? JSON.stringify(fact.okf_sources) : null,
         fact.okf_verified ? JSON.stringify(fact.okf_verified) : null,
         fact.okf_usage_window ? JSON.stringify(fact.okf_usage_window) : null,
+        // v0.3 columns bound for INSERT; whether import's SET clause may
+        // overwrite them is a later task's policy call (specs/okf-v03 §B8/§B12).
+        fact.stale_after_raw ?? null,
+        fact.okf_extra ? JSON.stringify(fact.okf_extra) : null,
         serializeSourcePointer(fact.source_pointer),
         serializeDerivedEvents(fact.derived_events),
         // The presence flag binds to the SET clause's CASE, AFTER the INSERT
