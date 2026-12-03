@@ -1,3 +1,9 @@
+## [9.20.2](https://github.com/equationalapplications/expo-llm-wiki/compare/v9.20.1...v9.20.2) (2026-12-03)
+
+### Bug Fixes
+
+* **deps:** mature advisory bumps (glob, minimatch, ws) + critical cross-spawn fix + date-bounded tar audit bridge ([8e1feeb](https://github.com/equationalapplications/expo-llm-wiki/commit/8e1feeb6986c5fef95100cb7dbd10e085f3e37b2))
+
 ## [9.20.1](https://github.com/equationalapplications/expo-llm-wiki/compare/v9.20.0...v9.20.1) (2026-11-28)
 
 ### Bug Fixes
