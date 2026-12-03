@@ -139,7 +139,19 @@ function serializeFlowSequenceValue(arr: unknown[], depth = 0): string {
   return `[ ${parts.join(', ')} ]`;
 }
 
-export function serializeFrontmatter(fm: OkfFrontmatter): string {
+/** Options for {@link serializeFrontmatter} (§A7). */
+export interface SerializeFrontmatterOptions {
+  /**
+   * Verbatim lines §A3(d) handed back for one key each, written after the
+   * serialized keys and before the closing `---`, unchanged. The serializer
+   * does not parse or validate them; callers pass only blocks they stored
+   * from a parse. Without the option the output is byte-identical to the
+   * pre-v0.3 serializer's.
+   */
+  rawBlocks?: string[];
+}
+
+export function serializeFrontmatter(fm: OkfFrontmatter, options?: SerializeFrontmatterOptions): string {
   const lines: string[] = ['---'];
   for (const [key, value] of Object.entries(fm)) {
     if (value === undefined) continue;
@@ -163,6 +175,11 @@ export function serializeFrontmatter(fm: OkfFrontmatter): string {
     } else {
       lines.push(`${serializeKey(key)}: ${serializeValue(value)}`);
     }
+  }
+  // §A7: raw blocks go out verbatim (lines.join preserves their newlines),
+  // after the serialized keys and before the closing delimiter.
+  for (const block of options?.rawBlocks ?? []) {
+    lines.push(block);
   }
   lines.push('---');
   return lines.join('\n') + '\n';
@@ -254,13 +271,39 @@ function matchFrontmatterKeyValue(
 }
 
 /**
+ * Match a BLOCK mapping line (`k: v` at one indentation, §A3c). Like
+ * {@link matchFrontmatterKeyValue} — quoted keys with colons still split —
+ * but the separator must be a colon followed by a space or the end of the
+ * line (refinement 48), so `http://x/y` is not a mapping line. Top-level key
+ * matching is unchanged; only block content uses this rule.
+ */
+function matchBlockKeyValue(
+  line: string,
+): { key: string; value: string; hasValue: boolean } | null {
+  const kv = matchFrontmatterKeyValue(line);
+  if (!kv) return null;
+  const tail = line.slice(kv.key.length + 1);
+  if (tail.length > 0 && tail[0] !== ' ' && tail[0] !== '\t') return null;
+  return kv;
+}
+
+/** Width of a line's leading whitespace (§A3c's "one indentation"). */
+function indentWidth(line: string): number {
+  let n = 0;
+  while (n < line.length && (line[n] === ' ' || line[n] === '\t')) n++;
+  return n;
+}
+
+/**
  * True if `text` contains `&` or `*` at the start of a node — after the start
- * of the text, after `{`, `[`, `,`, or after a `:` or `-` with at most one
- * space — outside quotes. That is where YAML anchors/aliases actually live;
- * the same characters mid-scalar (`FP&A`, `R&D notes`, `a*b`, `user@*`) are
- * data (spec §A3e, refinement 35). Quoted spans are excluded from the scan so
- * an ordinary value like a URL query string (`"https://x/a?p=1&q=2"`) is never
- * misdetected as an anchor.
+ * of the text, or after `{`, `[`, `,`, `:`, or a `- ` dash that is itself at a
+ * node boundary, with any amount of whitespace between — outside quotes. That
+ * is where YAML anchors/aliases actually live; the same characters
+ * mid-scalar (`FP&A`, `R&D notes`, `a*b`, `user@*`, `a-*b`) are data (spec
+ * §A3e, refinement 35). Quoted spans are excluded from the scan so an
+ * ordinary value like a URL query string (`"https://x/a?p=1&q=2"`) is never
+ * misdetected as an anchor. A dash glued to preceding text (`a-*b`) is not a
+ * node boundary, so `*b` there is plain data too (T3-review carry-over).
  */
 function hasNodeStartAnchorOrAlias(text: string): boolean {
   let quote: '"' | "'" | null = null;
@@ -274,12 +317,19 @@ function hasNodeStartAnchorOrAlias(text: string): boolean {
     if (ch === '"' || ch === "'") { quote = ch; continue; }
     if (ch !== '&' && ch !== '*') continue;
     if (i === 0) return true;
-    const prev = text[i - 1];
-    if (prev === '{' || prev === '[' || prev === ',') return true;
-    if (prev === ':' || prev === '-') return true;
-    if (prev === ' ' || prev === '\t') {
-      const before = i >= 2 ? text[i - 2] : '';
-      if (before === '{' || before === '[' || before === ',' || before === ':' || before === '-') return true;
+    // Scan back over the whitespace run to the nearest non-space character
+    // (any amount of whitespace separates a node start from its opener).
+    let j = i - 1;
+    while (j >= 0 && (text[j] === ' ' || text[j] === '\t')) j--;
+    if (j < 0) return true;
+    const c = text[j];
+    if (c === '{' || c === '[' || c === ',' || c === ':') return true;
+    if (c === '-') {
+      // A dash opens a node only at the start of the text or after a node
+      // boundary itself; inside a scalar (`a-*b`, `a- *b`) it is data.
+      if (j === 0) return true;
+      const d = text[j - 1];
+      if (d === ' ' || d === '\t' || d === '{' || d === '[' || d === ',' || d === ':') return true;
     }
   }
   return false;
@@ -445,12 +495,22 @@ function splitFlowEntries(inner: string): string[] | null {
 /**
  * Result of the E-variant flow parsers: either a parsed value, or a rejection
  * with the reason the §A3d issue entry carries — `anchor_or_alias` when a
- * node-start `&`/`*` was rejected, `malformed` for a depth violation or a
- * flow syntax error.
+ * node-start `&`/`*` was rejected, `malformed` for a flow syntax error, and
+ * `too_deep` for a collection nested past the one-level bound. Callers map
+ * the reason onto the §A3d slug: at the top level `too_deep` reports as
+ * `malformed` (the value is one flow collection the parser refuses); inside
+ * a block (§A3c) it reports as `nested_too_deep` — the block's denoted value
+ * is then deeper than anything `serializeFrontmatter` can write (refinement
+ * 36).
  */
 type FlowParseResult =
   | { ok: true; value: OkfFrontmatterValue }
-  | { ok: false; reason: 'anchor_or_alias' | 'malformed' };
+  | { ok: false; reason: 'anchor_or_alias' | 'malformed' | 'too_deep' };
+
+/** Map a flow-parser rejection onto the §A3d slug a block issue carries. */
+function blockIssueReason(reason: 'anchor_or_alias' | 'malformed' | 'too_deep'): BlockIssueReason {
+  return reason === 'too_deep' ? 'nested_too_deep' : reason;
+}
 
 /**
  * `depth` counts levels of **mapping-value nesting** only: it increments when a
@@ -480,7 +540,7 @@ function parseFlowMappingE(text: string, depth = 0): FlowParseResult {
     const v = kv.value.trim();
     if (v.startsWith('{') || v.startsWith('[')) {
       // This IS a mapping-value nesting step: consumes one level of budget.
-      if (depth >= 1) return { ok: false, reason: 'malformed' }; // would be a 2nd level of mapping-value nesting — reject
+      if (depth >= 1) return { ok: false, reason: 'too_deep' }; // would be a 2nd level of mapping-value nesting — reject
       const nested = v.startsWith('{') ? parseFlowMappingE(v, depth + 1) : parseFlowSequenceE(v, depth + 1);
       if (!nested.ok) return nested;
       out[parseKey(kv.key)] = nested.value;
@@ -511,7 +571,7 @@ function parseFlowSequenceE(text: string, depth = 0): FlowParseResult {
     }
     if (v.startsWith('[')) {
       // Nested array consumes one level of depth budget.
-      if (depth >= 1) return { ok: false, reason: 'malformed' };
+      if (depth >= 1) return { ok: false, reason: 'too_deep' };
       const nested = parseFlowSequenceE(v, depth + 1);
       if (!nested.ok) return nested;
       out.push(nested.value);
@@ -533,6 +593,166 @@ export function parseFlowSequence(text: string, depth = 0): OkfFrontmatterValue[
 }
 
 /**
+ * Result of parsing a captured block (§A3c). `ok` carries the value the
+ * block denotes; a rejection carries the §A3d slug for the whole
+ * block-opening key — `anchor_or_alias` means the key goes to `issues` ONLY
+ * (never to `raw`), every other reason hands the key's lines back unparsed.
+ */
+type BlockIssueReason = 'nested_too_deep' | 'block_scalar' | 'multiline_scalar' | 'malformed' | 'anchor_or_alias';
+
+type BlockParseResult =
+  | { ok: true; value: OkfFrontmatterValue }
+  | { ok: false; reason: BlockIssueReason };
+
+/** Result of storing one entry: an entry has no single value of its own. */
+type BlockEntryResult = { ok: true } | { ok: false; reason: BlockIssueReason };
+
+/**
+ * Parse the non-blank, non-comment lines of a block that a top-level key with
+ * no inline value opened (§A3c): a block mapping (indented `k: v` at one
+ * indentation), a block list (`- ` items: scalars, single-line flow
+ * collections, or `- k: v` with aligned continuations), or — first line a
+ * `|`/`>` indicator — a block scalar, which is unrepresentable. Anything
+ * else (mixed forms, misaligned lines, a second indentation level) is not
+ * guessed at and comes back as `nested_too_deep`.
+ */
+function parseBlockLines(blockLines: string[]): BlockParseResult {
+  if (/^[|>][-+0-9]*$/.test(blockLines[0].trim())) {
+    return { ok: false, reason: 'block_scalar' };
+  }
+  return /^-\s/.test(blockLines[0].trimStart())
+    ? parseBlockList(blockLines)
+    : parseBlockMapping(blockLines);
+}
+
+/**
+ * Store one `k: v` entry of a block mapping or block-list item mapping. The
+ * value is a scalar, an empty list (key with no value, §11.2 rule 1), or a
+ * single-line flow collection parsed at depth 1 — the block's denoted value
+ * already sits at the serializer's depth 0, so a line-level flow collection
+ * has the one remaining nesting level (refinement 36: a block line
+ * `x: { a: { b: 1 } }` is therefore past the bound).
+ */
+function setBlockMappingEntry(
+  out: Record<string, OkfFrontmatterValue>,
+  kv: { key: string; value: string; hasValue: boolean },
+  content: string,
+): BlockEntryResult {
+  const key = parseKey(kv.key);
+  const valueText = stripInlineComment(content.slice(kv.key.length + 1));
+  if (valueText.length === 0) {
+    out[key] = [];
+    return { ok: true };
+  }
+  if (/^[|>][-+0-9]*$/.test(valueText)) return { ok: false, reason: 'block_scalar' };
+  if ((valueText[0] === '"' || valueText[0] === "'") && !quoteCloses(valueText)) {
+    return { ok: false, reason: 'multiline_scalar' };
+  }
+  if (hasNodeStartAnchorOrAlias(valueText)) return { ok: false, reason: 'anchor_or_alias' };
+  if (valueText.startsWith('{') || valueText.startsWith('[')) {
+    const flow = valueText.startsWith('{')
+      ? parseFlowMappingE(valueText, 1)
+      : parseFlowSequenceE(valueText, 1);
+    if (!flow.ok) return { ok: false, reason: blockIssueReason(flow.reason) };
+    out[key] = flow.value;
+    return { ok: true };
+  }
+  out[key] = parseScalarValue(valueText);
+  return { ok: true };
+}
+
+/** A block mapping: every line an indented `k: v` at one indentation. */
+function parseBlockMapping(blockLines: string[]): BlockParseResult {
+  const indent = indentWidth(blockLines[0]);
+  const out: Record<string, OkfFrontmatterValue> = {};
+  for (const line of blockLines) {
+    const content = line.trimStart();
+    if (indentWidth(line) !== indent || /^-\s/.test(content)) {
+      return { ok: false, reason: 'nested_too_deep' };
+    }
+    // A line whose unquoted key would start with a flow indicator is not a
+    // `k: v` mapping line of the §A3c grammar (a flow node cannot be a key
+    // here); leaving it to the key matcher would split at its first colon.
+    if (content[0] === '{' || content[0] === '[') return { ok: false, reason: 'nested_too_deep' };
+    if (hasNodeStartAnchorOrAlias(content)) return { ok: false, reason: 'anchor_or_alias' };
+    const kv = matchBlockKeyValue(content);
+    if (!kv) return { ok: false, reason: 'nested_too_deep' };
+    const stored = setBlockMappingEntry(out, kv, content);
+    if (!stored.ok) return stored;
+  }
+  return { ok: true, value: out };
+}
+
+/**
+ * A block list: `- ` items at one indentation, each a scalar (today's form),
+ * a single-line flow collection, or the start of a mapping whose remaining
+ * `k: v` lines sit aligned with the item's first key (§A3c, v0.3 §5.2's
+ * form). Flow-collection items parse at depth 0 — as a sequence's items they
+ * sit AT the denoted array's one nesting level, not below it.
+ */
+function parseBlockList(blockLines: string[]): BlockParseResult {
+  const dashIndent = indentWidth(blockLines[0]);
+  const out: OkfFrontmatterValue[] = [];
+  let idx = 0;
+  while (idx < blockLines.length) {
+    const line = blockLines[idx];
+    const content = line.trimStart();
+    if (indentWidth(line) !== dashIndent || !/^-\s/.test(content)) {
+      return { ok: false, reason: 'nested_too_deep' };
+    }
+    const afterDash = line.slice(dashIndent + 1);
+    const itemWs = afterDash.length - afterDash.trimStart().length;
+    // The prepended space keeps a leading `#` counting as "following
+    // whitespace" for the §A3a comment rule, as in the v0.2 scalar path. An
+    // empty item text (`- ` — what the serializer writes for an empty-string
+    // list item) stays a scalar, as today.
+    const itemText = stripInlineComment(` ${afterDash.trimStart()}`).trim();
+    if (hasNodeStartAnchorOrAlias(itemText)) return { ok: false, reason: 'anchor_or_alias' };
+    if (itemText.startsWith('{') || itemText.startsWith('[')) {
+      // A single-line flow collection is the item itself (§A3c), not a
+      // mapping whose key happens to start with `{`.
+      const flow = itemText.startsWith('{')
+        ? parseFlowMappingE(itemText, 0)
+        : parseFlowSequenceE(itemText, 0);
+      if (!flow.ok) return { ok: false, reason: blockIssueReason(flow.reason) };
+      out.push(flow.value);
+      idx++;
+      continue;
+    }
+    const kv = matchBlockKeyValue(itemText);
+    if (!kv) {
+      out.push(parseScalarValue(itemText));
+      idx++;
+      continue;
+    }
+    // A mapping item: `- k: v` followed by `k: v` lines aligned with the
+    // first key — i.e. at dashIndent + 1 + itemWs.
+    const item: Record<string, OkfFrontmatterValue> = {};
+    const contIndent = dashIndent + 1 + itemWs;
+    const started = setBlockMappingEntry(item, kv, itemText);
+    if (!started.ok) return started;
+    idx++;
+    while (idx < blockLines.length) {
+      const cont = blockLines[idx];
+      const ci = indentWidth(cont);
+      if (ci === dashIndent && /^-\s/.test(cont.trimStart())) break; // next item
+      if (ci !== contIndent) return { ok: false, reason: 'nested_too_deep' };
+      const cc = cont.trimStart();
+      if (/^-\s/.test(cc)) return { ok: false, reason: 'nested_too_deep' };
+      if (cc[0] === '{' || cc[0] === '[') return { ok: false, reason: 'nested_too_deep' };
+      if (hasNodeStartAnchorOrAlias(cc)) return { ok: false, reason: 'anchor_or_alias' };
+      const ckv = matchBlockKeyValue(cc);
+      if (!ckv) return { ok: false, reason: 'nested_too_deep' };
+      const stored = setBlockMappingEntry(item, ckv, cc);
+      if (!stored.ok) return stored;
+      idx++;
+    }
+    out.push(item);
+  }
+  return { ok: true, value: out };
+}
+
+/**
  * A key the parser could not represent, reported by key and reason slug —
  * never by content (spec §A3d). The reason is one of: `nested_too_deep`
  * (block structure beyond the representable level), `block_scalar` (a value
@@ -547,21 +767,31 @@ export interface FrontmatterIssue {
 
 /**
  * Parses the subset of YAML frontmatter that {@link serializeFrontmatter} produces:
- * scalar string/number/boolean/null values, quoted strings, and block string-lists.
- * NOT a general YAML parser. The grammar is the §A3 subset: full-line comments are
- * skipped; a `#` after whitespace outside quotes starts a comment (a URL fragment
- * and a `#` inside quotes are data); a line starting with whitespace is never a
- * top-level key; anchors/aliases (`&`/`*` at a node start) are rejected.
+ * scalar string/number/boolean/null values, quoted strings, block string-lists,
+ * and one bounded level of block structure (§A3c): a top-level key with no inline
+ * value opens a block mapping (indented `k: v` at one indentation) or a block
+ * list (`- ` items that are scalars, single-line flow collections, or `- k: v`
+ * with aligned continuations). NOT a general YAML parser. The grammar is the
+ * §A3 subset: full-line comments are skipped; a `#` after whitespace outside
+ * quotes starts a comment (a URL fragment and a `#` inside quotes are data); a
+ * line starting with whitespace is never a top-level key; inside a block a key
+ * is separated from its value by a colon + space or the end of the line;
+ * anchors/aliases (`&`/`*` at a node start) are rejected.
  *
  * Lines whose value the parser cannot represent are handed back unparsed in
  * `raw` (the key's lines verbatim, key line included, trailing blanks excluded)
  * with an entry in `issues`, and the key is absent from `frontmatter` — no key
  * is ever stored as `null`. An anchor/alias key goes to `issues` only, never to
- * `raw` (we must not become an emitter of anchors). An inexact plain scalar
- * (`1.10`, `1234567890123456789`, `True`, `~` — its serialized form differs
- * from its source text) is parsed as today AND its line is placed in `raw`
- * with no issue (§A3f). Unrecognized lines that match no key at all are still
- * skipped rather than throwing, so a foreign bundle never crashes the import.
+ * `raw` (we must not become an emitter of anchors). An inexact top-level plain
+ * scalar (`1.10`, `1234567890123456789`, `True`, `~` — its serialized form
+ * differs from its source text) is parsed as today AND its line is placed in
+ * `raw` with no issue (§A3f; the check is a top-level one by rule). Block
+ * content the grammar cannot represent — a block scalar, a second indentation
+ * level, a block line whose flow value nests past the serializer's bound, a
+ * multi-line flow — comes back in `raw` with the §A3d reason slug
+ * (`block_scalar`, `nested_too_deep`, `malformed`, `multiline_scalar`).
+ * Unrecognized lines that match no key at all are still skipped rather than
+ * throwing, so a foreign bundle never crashes the import.
  */
 export function parseFrontmatter(content: string): {
   frontmatter: OkfFrontmatter;
@@ -625,27 +855,27 @@ export function parseFrontmatter(content: string): {
     const valueText = stripInlineComment(line.slice(kv.key.length + 1));
 
     if (valueText.length === 0) {
-      // A key with no inline value opens a block (§A3c). The representable
-      // block form here is today's: scalar `- ` items, indented or not.
-      // Any other block content — a block mapping, a block scalar body, a
-      // mixed block — is unrepresentable and handed back unparsed (§A3d).
+      // A key with no inline value opens a block (§A3c): a block mapping, a
+      // block list (scalars, single-line flow collections, or `- k: v` with
+      // aligned continuations), or — first line a `|`/`>` indicator — a
+      // block scalar. Anything the one-level grammar cannot represent is
+      // handed back unparsed (§A3d); an anchor anywhere in the block sends
+      // the key to issues only, never to raw (§A3e).
       const region = captureRawLines(lines, i + 1, closingIndex, true);
       const blockLines = region.captured.filter((l) => l.trim() !== '' && !isFullLineComment(l));
       if (blockLines.length === 0) {
         // No inline value and no block: an empty list, as today.
         frontmatter[key] = [];
-      } else if (blockLines.every((l) => /^\s*-\s/.test(l))) {
-        // The leading space makes a `#` at the item's first position count as
-        // following whitespace (it sits after the `- ` separator on the line).
-        const itemTexts = blockLines.map((l) => stripInlineComment(` ${l.replace(/^\s*-\s/, '')}`));
-        if (itemTexts.some((t) => hasNodeStartAnchorOrAlias(t))) {
+      } else {
+        const block = parseBlockLines(blockLines);
+        if (block.ok) {
+          frontmatter[key] = block.value;
+        } else if (block.reason === 'anchor_or_alias') {
           issues.push({ key, reason: 'anchor_or_alias' });
         } else {
-          frontmatter[key] = itemTexts.map(parseScalarValue);
+          handBack(key, line, region.captured);
+          issues.push({ key, reason: block.reason });
         }
-      } else {
-        handBack(key, line, region.captured);
-        issues.push({ key, reason: 'nested_too_deep' });
       }
       i = region.next;
       continue;

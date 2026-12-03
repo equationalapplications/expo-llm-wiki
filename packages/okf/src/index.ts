@@ -17,7 +17,7 @@ export type {
   OkfSource,
   OkfFootnote,
 } from './types';
-export { serializeFrontmatter, parseFrontmatter, serializeActorString, parseFlowMapping, parseFlowSequence } from './frontmatter';
+export { serializeFrontmatter, parseFrontmatter, serializeActorString, parseFlowMapping, parseFlowSequence, type SerializeFrontmatterOptions, type FrontmatterIssue } from './frontmatter';
 export { buildConceptDocument, parseConcept } from './concept';
 export { buildIndexMd, buildRootIndexMd, parseRootIndexMd } from './index-md';
 export { buildEntityIndexMd, parseEntityIndexMd } from './entity-index-md';
