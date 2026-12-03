@@ -314,6 +314,42 @@ describe('importDump okf field checks (§B12)', () => {
       expect(okfDiagnostics()[0].detail).toEqual({ factId: 'f1', reason: 'raw_block_invalid' });
     });
 
+    it('drops a raw entry whose QUOTED slot key re-derives as a mapped key', async () => {
+      // The key grammar tries the quoted branches first and parseKey
+      // unquotes, so slot key "title" (with quote characters) on line
+      // `"title": spoofed` re-derives as top-level `title` — the same
+      // injection as the colon smuggle, through the quoted form.
+      await importExportService.importDump(
+        dumpWith([fact('f1', { okf_extra: { 'x-llm-wiki-raw': { '"title"': '"title": spoofed' } } })]),
+      );
+
+      expect(mockEntryRepo.upsertForImport.mock.calls[0][0].okf_extra).toBeNull();
+      expect(okfDiagnostics()).toHaveLength(1);
+      expect(okfDiagnostics()[0].detail).toEqual({ factId: 'f1', reason: 'raw_block_invalid' });
+    });
+
+    it('drops a raw entry whose single-quoted slot key re-derives as a mapped key', async () => {
+      await importExportService.importDump(
+        dumpWith([fact('f1', { okf_extra: { 'x-llm-wiki-raw': { "'title'": "'title': spoofed" } } })]),
+      );
+
+      expect(mockEntryRepo.upsertForImport.mock.calls[0][0].okf_extra).toBeNull();
+      expect(okfDiagnostics()).toHaveLength(1);
+      expect(okfDiagnostics()[0].detail).toEqual({ factId: 'f1', reason: 'raw_block_invalid' });
+    });
+
+    it('keeps an entry whose key line pads before the colon (parseKey trims)', async () => {
+      const entry = 'spec key : verbatim value';
+      await importExportService.importDump(
+        dumpWith([fact('f1', { okf_extra: { 'x-llm-wiki-raw': { 'spec key': entry } } })]),
+      );
+
+      expect(mockEntryRepo.upsertForImport.mock.calls[0][0].okf_extra).toEqual({
+        'x-llm-wiki-raw': { 'spec key': entry },
+      });
+      expect(okfDiagnostics()).toHaveLength(0);
+    });
+
     it('applies the route constant per route: a fact-only key is a valid task raw entry', async () => {
       const rawSlot = { tags: 'tags: task-with-tags', priority: 'priority: 1' };
       await importExportService.importDump(
@@ -503,6 +539,28 @@ describe('importDump okf field checks (§B12)', () => {
       const drops = okfDiagnostics().filter((d) => d.detail?.reason === 'raw_block_invalid');
       expect(drops).toHaveLength(1);
       expect(JSON.stringify(drops[0])).not.toContain('okf_version: x: 9.9');
+    });
+
+    it('drops a QUOTED okf_version slot key that re-derives as the builder-owned key', async () => {
+      // Same bypass through the quoted branch of the key grammar: slot key
+      // "okf_version" (with quote characters) on line `"okf_version": 9.9`
+      // re-derives as the builder-owned `okf_version` and would inject an
+      // untrusted version into the emitted root index.
+      const dump = dumpWith([fact('f1')], [], {
+        bundleMetadata: {
+          'x-llm-wiki-raw': {
+            '"okf_version"': '"okf_version": 9.9',
+            clean: 'clean: 1',
+          },
+        },
+      });
+      await importExportService.importDump(dump);
+
+      const meta = (dump.entities.user_1 as { bundleMetadata?: Record<string, unknown> }).bundleMetadata;
+      expect(meta).toEqual({ 'x-llm-wiki-raw': { clean: 'clean: 1' } });
+      const drops = okfDiagnostics().filter((d) => d.detail?.reason === 'raw_block_invalid');
+      expect(drops).toHaveLength(1);
+      expect(JSON.stringify(drops[0])).not.toContain('9.9');
     });
 
     it('emits nothing when the record is absent', async () => {

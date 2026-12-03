@@ -93,12 +93,51 @@ function isSerializableWithinBound(value: unknown, depth: number): boolean {
 }
 
 /**
+ * The key TEXT the §A3 grammar binds on a frontmatter line — the key branch
+ * of matchFrontmatterKeyValue (packages/okf/src/frontmatter.ts:262-271),
+ * copied verbatim: a double- or single-quoted key first, else the `[^:]+`
+ * run up to the FIRST colon. Returns null when the line matches no `key:`
+ * shape at all. Only the extraction is mirrored; the parseKey normalization
+ * (unquote, unescape, trim) comes from the parser itself via probeParseKey.
+ */
+function matchRawBlockKeyText(line: string): string | null {
+  const keyMatch = /^(?:"(?:\\.|[^"\\])*"|'(?:''|[^'])*'|[^:]+)/.exec(line);
+  if (!keyMatch || keyMatch[0].length === 0 || line[keyMatch[0].length] !== ':') return null;
+  return keyMatch[0];
+}
+
+/**
+ * parseKey via the real parser (`matchFrontmatterKeyValue`/`parseKey` are
+ * not exported): a probe document whose only key line is
+ * `<keyText>: __probe__`, read back from the frontmatter result. The parser
+ * synthesizes `type: ''` only after the parse loop, so a derived key that is
+ * not `type` is always the first frontmatter key; when the only key is
+ * `type`, the probe value distinguishes the entry's own key from the
+ * synthesis (null = the line binds no key).
+ */
+function probeParseKey(keyText: string): string | null {
+  const parsed = parseFrontmatter(`---\n${keyText}: __probe__\n---`);
+  const keys = Object.keys(parsed.frontmatter);
+  if (keys[0] !== 'type') return keys[0] ?? null;
+  return parsed.frontmatter['type'] === '__probe__' ? 'type' : null;
+}
+
+/**
  * §B12 (refinement 39): a raw-slot entry must be what a parse would have
  * stored — its key outside `mappedKeys` (and never the slot itself), its
  * first line `key:` with the parse's key separator (colon + space/tab or end
  * of line), every later line blank or indented, and §A3(e)'s test passed.
+ *
+ * The slot key must EQUAL the key the grammar derives from the first line.
+ * The grammar's quoted branches run first and parseKey unquotes and trims,
+ * so a colon-bearing slot key (`"title: x"` on line `title: x: y`) and a
+ * quoted slot key (`'"title"'` on line `"title": spoofed`) alike re-derive a
+ * DIFFERENT key — emitting the entry verbatim would inject a top-level
+ * `title:` (or builder-owned `okf_version:`) line that the
+ * route-constant/owner-key exclusion never saw.
+ *
  * The anchor test runs the actual §A3 parser on the entry alone and asks
- * whether it rejects the key for an anchor or alias, so the check cannot
+ * whether it rejects the key for an anchor or alias, so that half cannot
  * drift from what a parse accepts; block-scalar content stays exempt
  * (§A3e's own carve-out — the parser applies it).
  */
@@ -106,14 +145,9 @@ function isValidRawBlockEntry(key: string, lines: string, mappedKeys: ReadonlySe
   if (mappedKeys.has(key) || key === OKF_RAW_SLOT) return false;
   const allLines = lines.split(/\r?\n/);
   const first = allLines[0] ?? '';
-  // The key must be exactly what a parse derives from the line: the parser
-  // splits at a line's FIRST colon (matchFrontmatterKeyValue), so a slot key
-  // holding a colon ("okf_version: x" on line "okf_version: x: 9.9") would
-  // pass a prefix check while the emitted line re-derives as a top-level
-  // `okf_version:` — the route-constant/owner-key exclusion would be bypassed.
-  const firstColon = first.indexOf(':');
-  if (firstColon <= 0 || first.slice(0, firstColon) !== key) return false;
-  const afterColon = first.slice(firstColon + 1);
+  const keyText = matchRawBlockKeyText(first);
+  if (keyText === null || probeParseKey(keyText) !== key) return false;
+  const afterColon = first.slice(keyText.length + 1);
   if (afterColon.length > 0 && afterColon[0] !== ' ' && afterColon[0] !== '\t') return false;
   for (const line of allLines.slice(1)) {
     if (line.trim() === '' || /^[ \t]/.test(line)) continue;
