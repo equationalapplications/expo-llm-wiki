@@ -157,8 +157,15 @@ overrides:
   # active ws pins (8.23.0 / 7.5.14); the original 2026-10 pins sat here.
   # GHSA-ghv9-86vm-4v8m (CRITICAL, cross-spawn): patched 7.1.0, with
   # 7.1.1 (2026-11-28) and 7.1.2 (2026-11-29) following the same day.
-  # ADOPTED SUB-GATE under the priority-ladder critical-security
-  # exemption (tier 2 overrides the 14-day cooldown; standing EA policy).
+  # ADOPTED SUB-GATE (recorded 2026-12-03) under the owner's STANDING
+  # WRITTEN DIRECTIVE, quoted verbatim from the EA vault
+  # dependency-supply-chain SOP (priority-ladder amendment, Kurt
+  # VanDusen): "CRITICAL-severity security fixes may adopt a fresh
+  # release immediately — an actively exploited CVE outranks poison
+  # risk (Kurt amended the ladder to put critical security above
+  # everything but legal, same day)." Tier 2 outranks the 14-day
+  # cooldown; this admission is that standing directive applied, not a
+  # new per-instance ask — and Kurt can override in-thread.
   # Cross-spawn 7.0.6 (2024-11-18) resolved in-range across expo/metro
   # tooling chains. Scope ends at the 7.x line — parents declare ^7.
   'cross-spawn@>=7.0.7 <8.0.0': 7.1.2
