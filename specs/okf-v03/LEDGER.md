@@ -1,6 +1,6 @@
 # OKF v0.2 → v0.3 adoption — ledger
 
-In flight: T11 — core stale_after pair (§B3)
+In flight: T12 — core tags/sources/citations gate (§B5)
 
 - [x] 1. T1 okf `parseOkfTimestamp` + `isStaleAfter` (§A1) — evidence: commit `a0f467c`; `pnpm -C packages/okf test` 15 files / 206 passed; core 276 files / 3479 passed after okf rebuild
 - [x] 2. T2 okf `deriveTrustTier` currency (§A2) — evidence: commit `91f4c40`; okf 213 passed; core 3479 passed. Owner amendment 2026-12-03: zero current events → `unverified` (commit `98008278`)
@@ -12,7 +12,7 @@ In flight: T11 — core stale_after pair (§B3)
 - [x] 8. T8 core migration v20 + Rust pin 20 (§F) — evidence: commit `c2b5757a`; core 277 files / 3489 passed; core typecheck clean; cargo 136 passed (incl. schema_parity); migrated-vs-fresh parity tested both directions; includes disclosed 2-line type-only fix in parseOkfBundle.ts (T6's parseRootIndexMd widening had left core typecheck red)
 - [x] 9. T9 core v0.3 detection branches (§B1) — evidence: commit `02712d73`; core 278 files / 3501 passed; core typecheck clean; `detectOkfBundleLayout` exported (three 0.3 branches + integer version compare + 0.4 best-effort + non-conforming = no version; four v0.3 gates introduced as the `isV3Bundle` boolean, unwired); V2 regression additions pin version-only 0.1/0.2 and unknown-profile 0.2 branches
 - [x] 10. T10 core status vocabulary (§B4 storage) — evidence: commit `1328b1e8`; core 278 files / 3519 passed (+18 §B4 tests), typecheck clean; RED first (8 of them failed on today's coerce-to-`stable`); `parseLifecycleStatus` shared by both routes (raw string verbatim, ''/null/absent ⇒ `stable`, scalar ⇒ string form, list/mapping ⇒ compact JSON text; report deferred to T18); v0.1 task rule now stores lifecycle `stable` always (refinement 34 — wire `status: draft` no longer leaks into lifecycle); v0.2 fallback byte-identical (unusable `execution_status` + execution-valued wire `status` ⇒ execution from `status`, lifecycle `stable`), every other out-of-vocab value stored raw
-- [ ] 11. T11 core stale_after pair (§B3) — evidence:
+- [x] 11. T11 core stale_after pair (§B3) — evidence: commit `1b73bfd0`; core 278 files / 3531 passed (12 new §B3 tests), typecheck clean; RED first (all 12 failed: parse emitted no `stale_after_raw`, writers left the raw column untouched); `parseStaleAfterPair` shared by both routes via okf `parseOkfTimestamp` (date-only + offset-bearing RFC 3339 ⇒ epoch + raw NULL; unparseable ⇒ raw verbatim + epoch NULL; absent/`null`/`''`/`[]` ⇒ both NULL; scalar ⇒ string form, list/mapping ⇒ compact JSON; parser-unreadable ⇒ `unreadable` rule defined, wired by T15); `setStaleAfter`/`setStaleAfterTask` set `stale_after_raw = NULL` alongside the cutoff (valid write clears raw, clearing NULLs both), `updated_at` untouched; no clip on the wire parse — the `IMPORT_TITLE_MAX` clip is T16's importDump check
 - [ ] 12. T12 core tags/sources/citations gate (§B5) — evidence:
 - [ ] 13. T13 core generated.at timestamps (§B11) — evidence:
 - [ ] 14. T14 core path resolution (§B2) — evidence:
