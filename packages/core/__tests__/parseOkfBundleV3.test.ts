@@ -707,12 +707,13 @@ describe('parseOkfBundle §B8 — okf_extra extraction and reserved slots', () =
   });
 
   it('a wire key literally named x-llm-wiki-raw is dropped, parsed or unparsed', () => {
-    // Parsed form (a flow mapping on the wire).
-    const parsed = factWith('f_rawwire', 'x-llm-wiki-raw: { a: 1 }\nx-keep: yes\n');
-    expect(parsed.okf_extra).toEqual({ 'x-keep': 'yes' });
+    // Parsed form (a flow mapping on the wire). The companion key is a plain
+    // non-§A3f scalar, so it stays a parsed-value extra.
+    const parsed = factWith('f_rawwire', 'x-llm-wiki-raw: { a: 1 }\nx-keep: keeper\n');
+    expect(parsed.okf_extra).toEqual({ 'x-keep': 'keeper' });
     // Unparsed form (a block scalar) — never rides the reserved slot either.
-    const unparsed = factWith('f_rawwire2', 'x-llm-wiki-raw: |\n  blocked\nx-keep: yes\n');
-    expect(unparsed.okf_extra).toEqual({ 'x-keep': 'yes' });
+    const unparsed = factWith('f_rawwire2', 'x-llm-wiki-raw: |\n  blocked\nx-keep: keeper\n');
+    expect(unparsed.okf_extra).toEqual({ 'x-keep': 'keeper' });
   });
 
   it('raw lines of an unparsed unmapped key land in the x-llm-wiki-raw slot', () => {
@@ -723,10 +724,22 @@ describe('parseOkfBundle §B8 — okf_extra extraction and reserved slots', () =
     expect(f.okf_extra?.['x-note']).toBeUndefined();
   });
 
-  it('an inexact plain scalar keeps its parsed value without a raw-slot duplicate (§A3f)', () => {
+  it('an inexact plain scalar rides the raw slot verbatim, never rounded (§A3f, refinement 48)', () => {
+    // §A3f: the key keeps its parsed value AND its line. For an UNMAPPED key
+    // the raw line carries the value — the parsed 1.1 is rounded — so the
+    // parsed value is suppressed and the line rides the slot, keeping
+    // `x-v: 1.10` byte-equal across export (spec §A3f via §B8; refinement 48).
     const f = factWith('f_inexact', 'x-v: 1.10\n');
-    expect(f.okf_extra?.['x-v']).toBe(1.1);
-    expect(f.okf_extra?.['x-llm-wiki-raw']).toBeUndefined();
+    expect(f.okf_extra?.['x-v']).toBeUndefined();
+    expect(f.okf_extra?.['x-llm-wiki-raw']).toEqual({ 'x-v': 'x-v: 1.10' });
+  });
+
+  it('a mapped inexact scalar keeps its parsed value and stores no raw line (§A3f)', () => {
+    // The spec sentence's mapped half: a mapped key keeps its parsed value;
+    // the raw slot is unmapped-only, so the line never rides it.
+    const f = factWith('f_inexact_mapped', 'access_count: 1.10\n');
+    expect(f.access_count).toBe(1.1);
+    expect(f.okf_extra).toBeUndefined();
   });
 
   it('unknown nested keys of generated land in the reserved slot; by/at are excluded', () => {

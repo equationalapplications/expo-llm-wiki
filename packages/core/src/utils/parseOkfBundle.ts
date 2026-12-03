@@ -307,10 +307,18 @@ interface UnparsedFrontmatter {
 }
 
 /** §B8 (refinement 37): true when the wire carried `key` but the parser could
- *  not read it — the key has an issue entry and no `frontmatter` key. Absent
- *  keys get neither. */
-function isUnreadable(issues: FrontmatterIssue[], key: string): boolean {
-  return issues.some((i) => i.key === key);
+ *  not read it — the key has an issue entry and no `frontmatter` key (a key
+ *  that reached `frontmatter` was read, even one carrying a §A3f raw line).
+ *  Absent keys get neither, so they are not unreadable either. */
+function isUnreadable(
+  frontmatter: OkfFrontmatter,
+  issues: FrontmatterIssue[],
+  key: string,
+): boolean {
+  return (
+    issues.some((i) => i.key === key) &&
+    !Object.prototype.hasOwnProperty.call(frontmatter, key)
+  );
 }
 
 /**
@@ -318,10 +326,12 @@ function isUnreadable(issues: FrontmatterIssue[], key: string): boolean {
  * route does not map to a column or family — spec-known keys with no column
  * (`description`, the §10.2 Attested Computation keys) included — plus the
  * two reserved slots:
- * - `x-llm-wiki-raw`: the verbatim lines of unparsed unmapped keys (§A3d).
- *   A §A3f inexact plain scalar keeps its parsed value AND its line — the
- *   value rides as the extra, the line must not ride the slot (export would
- *   emit the key twice).
+ * - `x-llm-wiki-raw`: the verbatim lines the parser handed back for unmapped
+ *   keys (§A3d hand-backs, and §A3f inexact plain scalars — §A3f keeps the
+ *   parsed value AND its line, and for an unmapped key the raw line carries
+ *   the value, so the line rides the slot and the rounded parsed value is
+ *   suppressed; a mapped key keeps its parsed value and its line never rides
+ *   the slot, per §A3f's mapped/unmapped split).
  * - `generated`: unknown nested keys of a parsed `generated` mapping, with
  *   `by`/`at` excluded (`generated_by` is a scalar column with nowhere else
  *   to carry them; a `generated` the parser read as a non-mapping is a
@@ -338,12 +348,20 @@ function extractOkfExtra(
   const extras: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(frontmatter)) {
     if (mapped.has(key) || key === RAW_SLOT_KEY) continue;
+    // §A3f: a key whose verbatim line the parser kept carries its value in
+    // the line, not in the rounded parsed value — suppressed here, the line
+    // rides the slot below. Mapped keys were already skipped above (§A3f's
+    // mapped half keeps the parsed value).
+    if (Object.prototype.hasOwnProperty.call(unparsed.raw, key)) continue;
     extras[key] = value;
   }
   const rawSlot: Record<string, string> = {};
   for (const [key, lines] of Object.entries(unparsed.raw)) {
+    // §A3d hand-backs and §A3f inexact scalars alike: every UNMAPPED key the
+    // parser kept a line for rides the slot. (A key parsed without a raw
+    // line never enters this loop; a mapped key's §A3f line is excluded by
+    // the mapped skip — its parsed value feeds the column.)
     if (mapped.has(key) || key === RAW_SLOT_KEY) continue;
-    if (Object.prototype.hasOwnProperty.call(frontmatter, key)) continue;
     rawSlot[key] = lines;
   }
   if (Object.keys(rawSlot).length > 0) extras[RAW_SLOT_KEY] = rawSlot;
@@ -394,7 +412,7 @@ function frontmatterToFact(
   // §B8 (refinement 37): a `sources` the parser could not read counts as
   // present for the Citations rule — the wire declared provenance, so the
   // §13.1 fallback must not synthesize behind its back.
-  const hasSourcesKey = rawSources !== undefined || isUnreadable(unparsed.issues, 'sources');
+  const hasSourcesKey = rawSources !== undefined || isUnreadable(frontmatter, unparsed.issues, 'sources');
   // §B5 sources side: the §A4 flexible parse. A bare mapping is the one item
   // (§11.2 rule 2); an entry that is not a mapping with a non-empty string
   // `resource` is ignored — counted `sources_entry_invalid:<n>` in the parse
@@ -408,12 +426,12 @@ function frontmatterToFact(
   // §B8 (refinement 37): a `status` the parser could not read stores the
   // unknown string `unreadable` — not `stable` (§5.4); §B4's reads treat it
   // as any unknown status (excludeDrafts / lint().unknownStatus included).
-  const lifecycle_status = isUnreadable(unparsed.issues, 'status')
+  const lifecycle_status = isUnreadable(frontmatter, unparsed.issues, 'status')
     ? 'unreadable'
     : parseLifecycleStatus((frontmatter as any).status);
   const { stale_after, stale_after_raw } = parseStaleAfterPair(
     (frontmatter as any).stale_after,
-    isUnreadable(unparsed.issues, 'stale_after'),
+    isUnreadable(frontmatter, unparsed.issues, 'stale_after'),
   );
   const generated_by = (frontmatter as any).generated?.by ?? null;
   // §B8: the unmapped passthrough plus the two reserved slots (undefined —
@@ -570,14 +588,14 @@ function frontmatterToTask(
   const lifecycle_status: WikiTask['lifecycle_status'] =
     usesV1StatusRule || executionFromWire
       ? 'stable'
-      : isUnreadable(unparsed.issues, 'status')
+      : isUnreadable(frontmatter, unparsed.issues, 'status')
         ? 'unreadable'
         : parseLifecycleStatus(lifecycleRaw);
   // stale_after is symmetric with facts (spec §2.5) — the §B3 pair parse,
   // not hardcoded to null.
   const { stale_after, stale_after_raw } = parseStaleAfterPair(
     (frontmatter as any).stale_after,
-    isUnreadable(unparsed.issues, 'stale_after'),
+    isUnreadable(frontmatter, unparsed.issues, 'stale_after'),
   );
   // §B8: the unmapped passthrough plus the two reserved slots (undefined —
   // not null — when the concept carries nothing unmapped).
