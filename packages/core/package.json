@@ -65,11 +65,11 @@
   },
   "devDependencies": {
     "@types/better-sqlite3": "9.6.0",
-    "@types/sql.js": "1.4.11",
-    "better-sqlite3": "13.0.3",
+    "@types/sql.js": "1.16.0",
+    "better-sqlite3": "13.2.0",
     "tsup": "9.0.0",
     "typescript": "5.9.3",
-    "sql.js": "1.15.2",
-    "vitest": "5.1.0"
+    "sql.js": "1.17.0",
+    "vitest": "5.1.1"
   }
 }
