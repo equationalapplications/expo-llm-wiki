@@ -1,7 +1,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { parseOkfBundle, detectOkfBundleLayout } from '../src/utils/parseOkfBundle';
+import {
+  parseOkfBundle,
+  detectOkfBundleLayout,
+  FACT_MAPPED_KEYS,
+  TASK_MAPPED_KEYS,
+} from '../src/utils/parseOkfBundle';
 import { parseRootIndexMd } from '@equationalapplications/core-okf';
 import type { OkfFile } from '@equationalapplications/core-okf';
+import type { WikiFact, WikiTask } from '../src/types';
 
 beforeEach(() => vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000));
 afterEach(() => vi.restoreAllMocks());
@@ -574,5 +580,210 @@ describe('parseOkfBundle §B11 — generated.at parse + fallback chain', () => {
       b11Updated('task', 'generated: { by: "engine/x", at: "2025-06-01T12:00:00" }\n', `timestamp: ${TIMESTAMP}\n`)
         .updated_at,
     ).toBe(TIMESTAMP);
+  });
+});
+
+// §B8 (refinements 14b/22/37/43): okf_extra holds every parsed top-level key
+// the route does not map to a column or family — spec-known keys with no
+// column (`description`, the §10.2 Attested Computation keys) included —
+// plus the two reserved slots: `x-llm-wiki-raw` (verbatim lines of unparsed
+// unmapped keys) and `generated` (unknown nested keys of a parsed `generated`
+// mapping, `by`/`at` excluded). The mapped set is export-emitted ∪
+// import-read per route, `id`/`entity_id` included, so re-importing our own
+// export under a new entity leaks no old id. Unparsed MAPPED keys are dropped
+// with three exceptions where absent would assert something the wire did not:
+// `stale_after` ⇒ `stale_after_raw = 'unreadable'` (never fresh, §5.5),
+// `status` ⇒ `lifecycle_status = 'unreadable'`, `sources` counts as present
+// for the `# Citations` rule.
+describe('parseOkfBundle §B8 — okf_extra extraction and reserved slots', () => {
+  function conceptWith(kind: 'fact' | 'task', id: string, fm: string, body = 'Body.\n'): OkfFile[] {
+    const head =
+      kind === 'fact'
+        ? `---\ntype: fact\ntitle: F\nid: ${id}\nentity_id: demo\ncreated_at: 1700000000000\n`
+        : `---\ntype: task\ntitle: T\nid: ${id}\npriority: 1\ncreated_at: 1700000000000\n`;
+    const content = `${head}${fm}---\n\n${body}`;
+    return [
+      { path: 'index.md', content: `---\nokf_version: 0.3\n---\n${ENTITIES_LINE}` },
+      { path: `entities/demo/${kind === 'fact' ? 'facts' : 'tasks'}/${id}.md`, content },
+    ];
+  }
+  function factWith(id: string, fm: string, body = 'Body.\n'): WikiFact {
+    return parseOkfBundle('demo', conceptWith('fact', id, fm, body)).entities.demo.facts[0]!;
+  }
+  function taskWith(id: string, fm: string): WikiTask {
+    return parseOkfBundle('demo', conceptWith('task', id, fm)).entities.demo.tasks[0]!;
+  }
+
+  it('the route constants are the spec §B8 lists, verbatim', () => {
+    expect(FACT_MAPPED_KEYS).toEqual([
+      'type', 'title', 'tags', 'timestamp', 'resource', 'id', 'entity_id',
+      'confidence', 'source_type', 'source_hash', 'created_at', 'updated_at',
+      'access_count', 'last_accessed_at', 'deleted_at', 'status', 'stale_after',
+      'generated', 'verified', 'sources', 'usage_window', 'valid_from',
+      'valid_to', 'superseded_by', 'superseded_at', 'prior_valid_to',
+      'source_pointer', 'derived_events', 'x-llm-wiki-lifecycle',
+    ]);
+    expect(TASK_MAPPED_KEYS).toEqual([
+      'type', 'title', 'timestamp', 'id', 'entity_id', 'status',
+      'execution_status', 'priority', 'created_at', 'updated_at', 'resolved_at',
+      'deleted_at', 'stale_after', 'generated', 'verified', 'sources',
+      'usage_window',
+    ]);
+  });
+
+  it('passthrough breadth (flow form): description, the §10.2 keys and an x- key all keep through parse', () => {
+    const f = factWith(
+      'f_pass_flow',
+      [
+        'description: A keeper',
+        'runtime: wasm',
+        'parameters: [ { name: month, type: string } ]',
+        'computation: ./q.sql',
+        'executor: { name: bq-runner, version: 2 }',
+        'attester: { resource: "human:controller" }',
+        'x-custom: hello',
+        '',
+      ].join('\n'),
+    );
+    expect(f.okf_extra).toEqual({
+      description: 'A keeper',
+      runtime: 'wasm',
+      parameters: [{ name: 'month', type: 'string' }],
+      computation: './q.sql',
+      executor: { name: 'bq-runner', version: 2 },
+      attester: { resource: 'human:controller' },
+      'x-custom': 'hello',
+    });
+  });
+
+  it('passthrough breadth (block form): block mappings and a block list keep as extras', () => {
+    const f = factWith(
+      'f_pass_block',
+      [
+        'description:',
+        '  purpose: revenue',
+        '  level: monthly',
+        'executor:',
+        '  name: bq-runner',
+        '  version: 2',
+        'parameters:',
+        '  - { name: month, type: string }',
+        'x-note: keep',
+        '',
+      ].join('\n'),
+    );
+    expect(f.okf_extra).toEqual({
+      description: { purpose: 'revenue', level: 'monthly' },
+      executor: { name: 'bq-runner', version: 2 },
+      parameters: [{ name: 'month', type: 'string' }],
+      'x-note': 'keep',
+    });
+  });
+
+  it('a fact-only key on the task route is unmapped there and is kept as an extra', () => {
+    const t = taskWith('t_pass', 'tags: [t1]\nconfidence: certain\ndescription: keep\n');
+    expect(t.okf_extra).toEqual({ tags: ['t1'], confidence: 'certain', description: 'keep' });
+  });
+
+  it('no mapped key lands in okf_extra on either route (id and entity_id included)', () => {
+    const f = factWith('f_noleak', 'status: stable\nid: f_noleak\nentity_id: demo\ntags: [a]\n');
+    expect('okf_extra' in f).toBe(false);
+    const t = taskWith(
+      't_noleak',
+      'status: stable\nexecution_status: pending\nid: t_noleak\nentity_id: demo\nresolved_at: 1700000000000\n',
+    );
+    expect('okf_extra' in t).toBe(false);
+  });
+
+  it('importing under a different entityId leaves no trace of the old id or entity_id', () => {
+    const files = conceptWith(
+      'fact',
+      'f_orig',
+      'id: f_orig\nentity_id: some_other_entity\n---\n\nBody.\n',
+    );
+    const f = parseOkfBundle('brand_new_entity', files).entities.brand_new_entity.facts[0]!;
+    expect(f.id).toBe('f_orig');
+    expect('okf_extra' in f).toBe(false);
+  });
+
+  it('a wire key literally named x-llm-wiki-raw is dropped, parsed or unparsed', () => {
+    // Parsed form (a flow mapping on the wire).
+    const parsed = factWith('f_rawwire', 'x-llm-wiki-raw: { a: 1 }\nx-keep: yes\n');
+    expect(parsed.okf_extra).toEqual({ 'x-keep': 'yes' });
+    // Unparsed form (a block scalar) — never rides the reserved slot either.
+    const unparsed = factWith('f_rawwire2', 'x-llm-wiki-raw: |\n  blocked\nx-keep: yes\n');
+    expect(unparsed.okf_extra).toEqual({ 'x-keep': 'yes' });
+  });
+
+  it('raw lines of an unparsed unmapped key land in the x-llm-wiki-raw slot', () => {
+    const f = factWith('f_rawslot', 'x-note: |\n  first line\n  second line\n');
+    expect(f.okf_extra?.['x-llm-wiki-raw']).toEqual({
+      'x-note': 'x-note: |\n  first line\n  second line',
+    });
+    expect(f.okf_extra?.['x-note']).toBeUndefined();
+  });
+
+  it('an inexact plain scalar keeps its parsed value without a raw-slot duplicate (§A3f)', () => {
+    const f = factWith('f_inexact', 'x-v: 1.10\n');
+    expect(f.okf_extra?.['x-v']).toBe(1.1);
+    expect(f.okf_extra?.['x-llm-wiki-raw']).toBeUndefined();
+  });
+
+  it('unknown nested keys of generated land in the reserved slot; by/at are excluded', () => {
+    const f = factWith(
+      'f_gen',
+      'generated: { by: "engine/x", at: "2025-03-15T10:00:00Z", model: "gpt", run_id: 7 }\n',
+    );
+    expect(f.okf_extra).toEqual({ generated: { model: 'gpt', run_id: 7 } });
+    expect(f.generated_by).toBe('engine/x');
+  });
+
+  it('a generated mapping with only by/at stores no slot; a wrong-typed generated is dropped', () => {
+    expect('okf_extra' in factWith('f_gen2', 'generated: { by: "engine/x" }\n')).toBe(false);
+    const wrong = factWith('f_gen3', 'generated: "x"\n');
+    expect('okf_extra' in wrong).toBe(false);
+    expect(wrong.generated_by).toBeNull();
+  });
+
+  it('a block-scalar stale_after stores stale_after_raw = unreadable (fact and task)', () => {
+    const raw = 'stale_after: |\n  2026-09-23\n';
+    const f = factWith('f_sa_unreadable', raw);
+    expect(f.stale_after).toBeNull();
+    expect(f.stale_after_raw).toBe('unreadable');
+    // The raw lines of a mapped key never ride the reserved slot.
+    expect(f.okf_extra).toBeUndefined();
+    const t = taskWith('t_sa_unreadable', raw);
+    expect(t.stale_after_raw).toBe('unreadable');
+  });
+
+  it('a block-scalar status stores lifecycle_status = unreadable', () => {
+    const f = factWith('f_status_unreadable', 'status: |\n  draft\n');
+    expect(f.lifecycle_status).toBe('unreadable');
+    const t = taskWith('t_status_unreadable', 'status: |\n  draft\n');
+    expect(t.lifecycle_status).toBe('unreadable');
+    expect(t.status).toBe('pending'); // the execution state cannot come from an unreadable value
+  });
+
+  it('under the v0.1 rule a task status is never a lifecycle value, unreadable included (refinement 34)', () => {
+    const files = conceptWith('task', 't_v1_status', 'status: |\n  done\n');
+    files[0]!.content = '---\nprofile: llm-wiki/1\n---\n' + ENTITIES_LINE;
+    const t = parseOkfBundle('demo', files).entities.demo.tasks[0]!;
+    expect(t.lifecycle_status).toBe('stable');
+    expect(t.status).toBe('pending');
+  });
+
+  it('a parser-unreadable sources counts as present for the # Citations rule', () => {
+    const body = 'Body.\n\n# Citations\n\n- https://legacy.example.com/x\n';
+    // The fallback fires when the key is truly absent (the gate is §B5's:
+    // bundles declaring 0.2-or-earlier or no version).
+    const absentFiles = conceptWith('fact', 'f_cit_absent', '', body);
+    absentFiles[0]!.content = '---\nokf_version: 0.2\n---\n' + ENTITIES_LINE;
+    const absent = parseOkfBundle('demo', absentFiles).entities.demo.facts[0]!;
+    expect(absent.okf_sources).toEqual([{ resource: 'https://legacy.example.com/x' }]);
+    // A sources the parser could not read is present: no synthesis behind it.
+    const files = conceptWith('fact', 'f_cit_unreadable', 'sources: |\n  blocked\n', body);
+    files[0]!.content = '---\nokf_version: 0.2\n---\n' + ENTITIES_LINE;
+    const unreadable = parseOkfBundle('demo', files).entities.demo.facts[0]!;
+    expect(unreadable.okf_sources).toEqual([]);
   });
 });

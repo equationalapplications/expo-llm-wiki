@@ -71,6 +71,9 @@ function mapRowToFact(row: any): WikiFact {
   // read. Date.now() is cheap enough that per-row sampling is fine.
   const now = Date.now();
   const staleAfterRaw = row.stale_after != null ? Number(row.stale_after) : null;
+  // §B3: the pair's raw half, read before the isStale hydration below so the
+  // §B3 read rule can see it.
+  const staleAfterRawText = row.stale_after_raw != null ? String(row.stale_after_raw) : null;
   const sourcePointer = parseStoredSourcePointer(row.source_pointer);
   const derivedEvents = parseStoredDerivedEvents(row.derived_events);
   // §B11 currency: with a generated_by on the row, only verifications at or
@@ -106,15 +109,18 @@ function mapRowToFact(row: any): WikiFact {
     okf_usage_window: parseJsonObject<NonNullable<WikiFact['okf_usage_window']>>(row.okf_usage_window),
     last_verified_at: row.last_verified_at != null ? Number(row.last_verified_at) : null,
     last_verified_by: row.last_verified_by ?? null,
-    // Spec §2.7 + §5.3: hydrate so read() consumers don't re-call the helpers.
-    isStale: isStaleAfter(staleAfterRaw, now),
+    // Spec §2.7 + §5.3: hydrate so read() consumers don't re-call the
+    // helpers. §B3 read rule (refinement 37): a stored raw value means the
+    // wire value never parsed, so it is stale — never fresh (§5.5) — even
+    // beside an epoch column the writers would not have paired with it.
+    isStale: staleAfterRawText != null ? true : isStaleAfter(staleAfterRaw, now),
     trustTier: deriveTrustTier(okf_verified, generatedAt),
     // v0.3 columns (specs/okf-v03 §F): keys appear only when set — same
     // rationale as the temporal fields below (existing deep-equality
     // assertions and host snapshots stay unchanged; NULL = nothing to
     // preserve). A malformed stored okf_extra reads as absent without
     // throwing (parseJsonObject).
-    ...(row.stale_after_raw != null ? { stale_after_raw: String(row.stale_after_raw) } : {}),
+    ...(staleAfterRawText != null ? { stale_after_raw: staleAfterRawText } : {}),
     ...(okfExtra ? { okf_extra: okfExtra } : {}),
     // Temporal (spec 2026-09-29 §4, §10.8): keys appear only when set so
     // existing deep-equality assertions and host snapshots are unchanged.
@@ -364,8 +370,9 @@ export class EntryRepository extends BaseRepository {
         fact.okf_sources ? JSON.stringify(fact.okf_sources) : null,
         fact.okf_verified ? JSON.stringify(fact.okf_verified) : null,
         fact.okf_usage_window ? JSON.stringify(fact.okf_usage_window) : null,
-        // v0.3 columns — same INSERT-only policy; the SET-clause policy for
-        // these is a later task's (specs/okf-v03 §B8 storage).
+        // v0.3 columns (specs/okf-v03 §B8, §C3) — same INSERT-only policy:
+        // an in-place engine write preserves both; only upsertForImport
+        // overwrites them.
         fact.stale_after_raw ?? null,
         fact.okf_extra ? JSON.stringify(fact.okf_extra) : null,
         serializeSourcePointer(fact.source_pointer),
@@ -569,6 +576,8 @@ export class EntryRepository extends BaseRepository {
         okf_sources = excluded.okf_sources,
         okf_verified = excluded.okf_verified,
         okf_usage_window = excluded.okf_usage_window,
+        stale_after_raw = excluded.stale_after_raw,
+        okf_extra = excluded.okf_extra,
         source_pointer = CASE WHEN ? THEN excluded.source_pointer ELSE source_pointer END,
         derived_events = CASE WHEN ? THEN excluded.derived_events ELSE derived_events END`,
       [
@@ -598,8 +607,10 @@ export class EntryRepository extends BaseRepository {
         fact.okf_sources ? JSON.stringify(fact.okf_sources) : null,
         fact.okf_verified ? JSON.stringify(fact.okf_verified) : null,
         fact.okf_usage_window ? JSON.stringify(fact.okf_usage_window) : null,
-        // v0.3 columns bound for INSERT; whether import's SET clause may
-        // overwrite them is a later task's policy call (specs/okf-v03 §B8/§B12).
+        // v0.3 columns (specs/okf-v03 §B8): bound for INSERT and overwritten
+        // on conflict — the dump is authoritative here, same replace
+        // semantics as the okf columns above. The engine's in-place `upsert`
+        // keeps its INSERT-only policy for both (§C3).
         fact.stale_after_raw ?? null,
         fact.okf_extra ? JSON.stringify(fact.okf_extra) : null,
         serializeSourcePointer(fact.source_pointer),

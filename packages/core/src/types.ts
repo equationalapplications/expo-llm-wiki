@@ -689,9 +689,11 @@ export interface WikiFact {
   /**
    * Hydrated at read time: `isStaleAfter(stale_after, now)`. `true` once the
    * absolute stale_after cutoff has passed; `false` otherwise (including when
-   * stale_after is null). Surfaced per spec §2.7 + §5.3 so hosts can render
-   * staleness without recomputing. Always present on read paths that go
-   * through `mapRowToFact` / `mapRowToTask`.
+   * stale_after is null). §B3 read rule (specs/okf-v03, refinement 37): a
+   * non-null `stale_after_raw` also reads `true` — a value the importer could
+   * not parse is never fresh (§5.5). Surfaced per spec §2.7 + §5.3 so hosts
+   * can render staleness without recomputing. Always present on read paths
+   * that go through `mapRowToFact` / `mapRowToTask`.
    */
   isStale?: boolean;
   /**
@@ -754,10 +756,11 @@ export interface WikiTask {
   last_verified_at?: number | null;
   last_verified_by?: string | null;
   /**
-   * Hydrated at read time: `isStaleAfter(stale_after, now)`. Mirrors
-   * {@link WikiFact.isStale} (spec §2.5 + §5.3 treat stale_after symmetrically
-   * for tasks and facts). Always present on read paths that go through
-   * `mapRowToTask`.
+   * Hydrated at read time: `isStaleAfter(stale_after, now)`, plus the §B3
+   * read rule — non-null `stale_after_raw` ⇒ `true` (never fresh, §5.5).
+   * Mirrors {@link WikiFact.isStale} (spec §2.5 + §5.3 treat stale_after
+   * symmetrically for tasks and facts). Always present on read paths that go
+   * through `mapRowToTask`.
    */
   isStale?: boolean;
   /**

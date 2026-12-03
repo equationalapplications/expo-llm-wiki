@@ -1,7 +1,12 @@
 import type { MemoryDump, WikiFact, WikiTask, WikiEvent, WikiEdge } from '../types';
 import { validateSourcePointerValue } from './sourcePointer';
 import { validateDerivedEventsValue } from './derivedEvents';
-import type { OkfFile, OkfFrontmatter, OkfFrontmatterValue } from '@equationalapplications/core-okf';
+import type {
+  OkfFile,
+  OkfFrontmatter,
+  OkfFrontmatterValue,
+  FrontmatterIssue,
+} from '@equationalapplications/core-okf';
 import {
   parseConcept,
   parseLogMd,
@@ -42,6 +47,35 @@ const SOURCE_TYPES = new Set([
 const TASK_STATUSES = new Set(['pending', 'in_progress', 'done', 'abandoned']);
 const LIFECYCLE_VALUES = new Set(['draft', 'stable', 'deprecated']);
 const EVENT_TYPES = new Set(['observation', 'decision', 'action', 'outcome']);
+
+/**
+ * §B8 mapped-key constants (refinements 22/43): the union of the keys export
+ * emits and the keys import reads, per route — not only the keys
+ * `frontmatterToFact`/`frontmatterToTask` read, which would leak `id` (read
+ * in `parseOkfBundle`) and `entity_id` (emitted on export, never read) into
+ * `okf_extra` on every re-import of our own export. One constant, shared by
+ * import and the export filter (§B8); verbatim lists from spec §B8.
+ */
+export const FACT_MAPPED_KEYS: readonly string[] = [
+  'type', 'title', 'tags', 'timestamp', 'resource', 'id', 'entity_id',
+  'confidence', 'source_type', 'source_hash', 'created_at', 'updated_at',
+  'access_count', 'last_accessed_at', 'deleted_at', 'status', 'stale_after',
+  'generated', 'verified', 'sources', 'usage_window', 'valid_from',
+  'valid_to', 'superseded_by', 'superseded_at', 'prior_valid_to',
+  'source_pointer', 'derived_events', 'x-llm-wiki-lifecycle',
+];
+export const TASK_MAPPED_KEYS: readonly string[] = [
+  'type', 'title', 'timestamp', 'id', 'entity_id', 'status',
+  'execution_status', 'priority', 'created_at', 'updated_at', 'resolved_at',
+  'deleted_at', 'stale_after', 'generated', 'verified', 'sources',
+  'usage_window',
+];
+const FACT_MAPPED = new Set<string>(FACT_MAPPED_KEYS);
+const TASK_MAPPED = new Set<string>(TASK_MAPPED_KEYS);
+
+/** §B8: the reserved slot that carries the verbatim lines (§A3d) of unparsed
+ *  unmapped keys. `x-llm-wiki-*` is this producer's namespace under §4.1. */
+const RAW_SLOT_KEY = 'x-llm-wiki-raw';
 
 function basenameMd(filePath: string): string {
   const name = filePath.slice(filePath.lastIndexOf('/') + 1);
@@ -158,17 +192,23 @@ function parseFrontmatterTimestamp(value: OkfFrontmatterValue | undefined, fallb
  * `null`, `''` and an empty list are absent (§11.2 rule 1, refinement 37).
  * A non-string scalar keeps its string form; a list or mapping its compact
  * JSON text. A `stale_after` the frontmatter parser could not read at all
- * stores the fixed text `unreadable` — the rule is defined here, wired with
- * T15's issues handling. Import replaces the pair wholesale from the wire.
+ * (§A3d/§A3e — the key reached `issues`, never `frontmatter`) stores the
+ * fixed text `unreadable` (§B8, refinement 37): `parserUnreadable` is the
+ * code-level signal that separates this from absent, which arrives the same
+ * way (`raw === undefined`) but carries no issue entry. Import replaces the
+ * pair wholesale from the wire.
  * (Supersedes the date-only-only import parse, which returned null — read as
  * fresh — for calendar-invalid dates and RFC 3339 date-times alike; the
  * accepted forms still parse to a finite epoch, so the old NaN-bind crash
  * stays impossible.)
  */
-function parseStaleAfterPair(raw: unknown): {
-  stale_after: number | null;
-  stale_after_raw: string | null;
-} {
+function parseStaleAfterPair(
+  raw: unknown,
+  parserUnreadable: boolean,
+): { stale_after: number | null; stale_after_raw: string | null } {
+  if (parserUnreadable) {
+    return { stale_after: null, stale_after_raw: 'unreadable' };
+  }
   if (raw === undefined || raw === null || raw === '' || (Array.isArray(raw) && raw.length === 0)) {
     return { stale_after: null, stale_after_raw: null };
   }
@@ -258,6 +298,67 @@ function parseLifecycleStatus(raw: unknown): WikiFact['lifecycle_status'] {
   return String(raw);
 }
 
+/** The §A3d/§A3e hand-backs of one concept's frontmatter parse: the verbatim
+ *  lines the parser could not represent, and the issues that say why a key
+ *  on the wire never reached `frontmatter`. */
+interface UnparsedFrontmatter {
+  raw: Record<string, string>;
+  issues: FrontmatterIssue[];
+}
+
+/** §B8 (refinement 37): true when the wire carried `key` but the parser could
+ *  not read it — the key has an issue entry and no `frontmatter` key. Absent
+ *  keys get neither. */
+function isUnreadable(issues: FrontmatterIssue[], key: string): boolean {
+  return issues.some((i) => i.key === key);
+}
+
+/**
+ * §B8 (refinement 14b): `okf_extra` holds every parsed top-level key the
+ * route does not map to a column or family — spec-known keys with no column
+ * (`description`, the §10.2 Attested Computation keys) included — plus the
+ * two reserved slots:
+ * - `x-llm-wiki-raw`: the verbatim lines of unparsed unmapped keys (§A3d).
+ *   A §A3f inexact plain scalar keeps its parsed value AND its line — the
+ *   value rides as the extra, the line must not ride the slot (export would
+ *   emit the key twice).
+ * - `generated`: unknown nested keys of a parsed `generated` mapping, with
+ *   `by`/`at` excluded (`generated_by` is a scalar column with nowhere else
+ *   to carry them; a `generated` the parser read as a non-mapping is a
+ *   wrong_type drop, reported by T18, and stores no slot).
+ * A wire key literally named `x-llm-wiki-raw` is never stored as an extra —
+ * dropped and reported (§B13, T18). Returns undefined when there is nothing
+ * to store: absent stays absent, no null placeholder.
+ */
+function extractOkfExtra(
+  mapped: ReadonlySet<string>,
+  frontmatter: OkfFrontmatter,
+  unparsed: UnparsedFrontmatter,
+): Record<string, unknown> | undefined {
+  const extras: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(frontmatter)) {
+    if (mapped.has(key) || key === RAW_SLOT_KEY) continue;
+    extras[key] = value;
+  }
+  const rawSlot: Record<string, string> = {};
+  for (const [key, lines] of Object.entries(unparsed.raw)) {
+    if (mapped.has(key) || key === RAW_SLOT_KEY) continue;
+    if (Object.prototype.hasOwnProperty.call(frontmatter, key)) continue;
+    rawSlot[key] = lines;
+  }
+  if (Object.keys(rawSlot).length > 0) extras[RAW_SLOT_KEY] = rawSlot;
+  const generated = (frontmatter as Record<string, unknown>).generated;
+  if (generated !== null && typeof generated === 'object' && !Array.isArray(generated)) {
+    const nested: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(generated as Record<string, unknown>)) {
+      if (k === 'by' || k === 'at') continue;
+      nested[k] = v;
+    }
+    if (Object.keys(nested).length > 0) extras.generated = nested;
+  }
+  return Object.keys(extras).length > 0 ? extras : undefined;
+}
+
 function frontmatterToFact(
   entityId: string,
   id: string,
@@ -266,6 +367,7 @@ function frontmatterToFact(
   now: number,
   droppedPointerValues: Array<{ factId: string; reason: string }>,
   isV3Bundle: boolean,
+  unparsed: UnparsedFrontmatter,
 ): WikiFact {
   const created_at = parseFrontmatterTimestamp(frontmatter.created_at, now);
   // Precedence (spec §2.4): v0.2 `generated.at` -> v0.1 `timestamp` -> legacy
@@ -289,7 +391,10 @@ function frontmatterToFact(
 
   const verified: OkfVerified = parseVerifiedFlexible((frontmatter as any).verified);
   const rawSources = (frontmatter as any).sources;
-  const hasSourcesKey = rawSources !== undefined;
+  // §B8 (refinement 37): a `sources` the parser could not read counts as
+  // present for the Citations rule — the wire declared provenance, so the
+  // §13.1 fallback must not synthesize behind its back.
+  const hasSourcesKey = rawSources !== undefined || isUnreadable(unparsed.issues, 'sources');
   // §B5 sources side: the §A4 flexible parse. A bare mapping is the one item
   // (§11.2 rule 2); an entry that is not a mapping with a non-empty string
   // `resource` is ignored — counted `sources_entry_invalid:<n>` in the parse
@@ -300,9 +405,20 @@ function frontmatterToFact(
     ? (frontmatter as any).usage_window as { from: string; to: string }
     : null;
   const lastV = latestVerified(verified, now);
-  const lifecycle_status = parseLifecycleStatus((frontmatter as any).status);
-  const { stale_after, stale_after_raw } = parseStaleAfterPair((frontmatter as any).stale_after);
+  // §B8 (refinement 37): a `status` the parser could not read stores the
+  // unknown string `unreadable` — not `stable` (§5.4); §B4's reads treat it
+  // as any unknown status (excludeDrafts / lint().unknownStatus included).
+  const lifecycle_status = isUnreadable(unparsed.issues, 'status')
+    ? 'unreadable'
+    : parseLifecycleStatus((frontmatter as any).status);
+  const { stale_after, stale_after_raw } = parseStaleAfterPair(
+    (frontmatter as any).stale_after,
+    isUnreadable(unparsed.issues, 'stale_after'),
+  );
   const generated_by = (frontmatter as any).generated?.by ?? null;
+  // §B8: the unmapped passthrough plus the two reserved slots (undefined —
+  // not null — when the concept carries nothing unmapped).
+  const okf_extra = extractOkfExtra(FACT_MAPPED, frontmatter, unparsed);
 
   // Spec §13.1 fallback (applies to v0.1, profile-0, AND v0.2 paths): body
   // `# Citations` -> synthetic sources, one entry per URL. The fallback only
@@ -310,8 +426,8 @@ function frontmatterToFact(
   // `sources: []` (an author clearing provenance) MUST NOT have body citations
   // silently synthesized back into it. `hasSourcesKey` distinguishes absent
   // from explicitly-empty; a `sources` the frontmatter parser could not read
-  // also counts as present — the rule is defined here, wired with T15's
-  // issues handling (§B8). And it is gated to bundles declaring
+  // also counts as present — `hasSourcesKey` ORs in the parser-issue signal
+  // above (§B8, refinement 37). And it is gated to bundles declaring
   // 0.2-or-earlier or no version (refinement 50): upstream §12.1 lists the
   // fallback among the rules for earlier bundles, so a v0.3 bundle never
   // synthesizes.
@@ -358,6 +474,7 @@ function frontmatterToFact(
     okf_usage_window: usageWindow,
     last_verified_at: lastV?.at ?? null,
     last_verified_by: lastV?.by ?? null,
+    ...(okf_extra ? { okf_extra } : {}),
     ...optionalEpoch('valid_from', (frontmatter as any).valid_from),
     ...optionalEpoch('valid_to', (frontmatter as any).valid_to),
     ...(typeof (frontmatter as any).superseded_by === 'string' ? { superseded_by: (frontmatter as any).superseded_by } : {}),
@@ -410,6 +527,7 @@ function frontmatterToTask(
   // `status` on the wire is the v0.1 execution state. Profile-2 (and unknown
   // profile with okf_version 0.2) uses the v0.2 rename rule.
   usesV1StatusRule: boolean,
+  unparsed: UnparsedFrontmatter,
 ): WikiTask {
   const created_at = parseFrontmatterTimestamp(frontmatter.created_at, now);
   // Precedence (spec §2.4, §B11 refinements 18/24) — same chain as
@@ -444,11 +562,26 @@ function frontmatterToTask(
   //   out-of-vocabulary value is stored raw (parseLifecycleStatus).
   const executionFromWire =
     !TASK_STATUSES.has(String(executionRaw)) && TASK_STATUSES.has(String(lifecycleRaw));
+  // §B8 (refinement 37): a `status` the parser could not read stores the
+  // unknown string `unreadable` — not `stable` (§5.4). Under the v0.1 rule
+  // the wire `status` is never a lifecycle value at all (refinement 34), so
+  // the lifecycle stays `stable` there even when the wire value is
+  // unreadable.
   const lifecycle_status: WikiTask['lifecycle_status'] =
-    usesV1StatusRule || executionFromWire ? 'stable' : parseLifecycleStatus(lifecycleRaw);
+    usesV1StatusRule || executionFromWire
+      ? 'stable'
+      : isUnreadable(unparsed.issues, 'status')
+        ? 'unreadable'
+        : parseLifecycleStatus(lifecycleRaw);
   // stale_after is symmetric with facts (spec §2.5) — the §B3 pair parse,
   // not hardcoded to null.
-  const { stale_after, stale_after_raw } = parseStaleAfterPair((frontmatter as any).stale_after);
+  const { stale_after, stale_after_raw } = parseStaleAfterPair(
+    (frontmatter as any).stale_after,
+    isUnreadable(unparsed.issues, 'stale_after'),
+  );
+  // §B8: the unmapped passthrough plus the two reserved slots (undefined —
+  // not null — when the concept carries nothing unmapped).
+  const okf_extra = extractOkfExtra(TASK_MAPPED, frontmatter, unparsed);
 
   // Execution rename rule (spec §2.3, lifecycle per §B4 above):
   // - v0.1 / profile 0: wire `status` = execution -> `task.status`.
@@ -497,6 +630,7 @@ function frontmatterToTask(
     okf_usage_window: usageWindow,
     last_verified_at: lastV?.at ?? null,
     last_verified_by: lastV?.by ?? null,
+    ...(okf_extra ? { okf_extra } : {}),
   };
 }
 
@@ -730,7 +864,10 @@ export function parseOkfBundle(
     }
     if (!isConceptFile(file.path)) continue;
 
-    const { frontmatter, body } = parseConcept(file.content);
+    // §B8: the parser's hand-backs (`raw` lines + `issues`) ride beside the
+    // frontmatter into the route builders — the unreadable-key rules and the
+    // reserved raw slot read from them.
+    const { frontmatter, body, raw: unparsedRaw, issues } = parseConcept(file.content);
     const route = resolveRoute(file.path, frontmatter.type ?? '', options);
     if (route === 'ignore') continue;
 
@@ -750,10 +887,18 @@ export function parseOkfBundle(
 
     if (route === 'fact') {
       facts.push(
-        frontmatterToFact(entityId, resolvedId, frontmatter, storedBody, now, droppedPointerValues, isV3Bundle),
+        frontmatterToFact(entityId, resolvedId, frontmatter, storedBody, now, droppedPointerValues, isV3Bundle, {
+          raw: unparsedRaw,
+          issues,
+        }),
       );
     } else {
-      tasks.push(frontmatterToTask(entityId, resolvedId, frontmatter, now, usesV1StatusRule));
+      tasks.push(
+        frontmatterToTask(entityId, resolvedId, frontmatter, now, usesV1StatusRule, {
+          raw: unparsedRaw,
+          issues,
+        }),
+      );
     }
 
     const seenEdges = new Set<string>();

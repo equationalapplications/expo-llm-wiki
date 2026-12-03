@@ -11,6 +11,7 @@ function mapRowToTask(row: any): WikiTask {
   // generatedAt sourcing, and the v0.3 columns' presence-only shape.
   const now = Date.now();
   const staleAfterRaw = row.stale_after != null ? Number(row.stale_after) : null;
+  const staleAfterRawText = row.stale_after_raw != null ? String(row.stale_after_raw) : null;
   const generatedAt = row.generated_by != null ? Number(row.updated_at) : null;
   const okfExtra = parseJsonObject<Record<string, unknown>>(row.okf_extra);
 
@@ -36,10 +37,12 @@ function mapRowToTask(row: any): WikiTask {
     last_verified_by: row.last_verified_by ?? null,
     // v0.3 columns (specs/okf-v03 §F): keys appear only when set; NULL =
     // nothing to preserve. A malformed stored okf_extra reads as absent.
-    ...(row.stale_after_raw != null ? { stale_after_raw: String(row.stale_after_raw) } : {}),
+    ...(staleAfterRawText != null ? { stale_after_raw: staleAfterRawText } : {}),
     ...(okfExtra ? { okf_extra: okfExtra } : {}),
-    // Spec §2.7 + §5.3: hydrate so read() consumers don't re-call the helpers.
-    isStale: isStaleAfter(staleAfterRaw, now),
+    // Spec §2.7 + §5.3: hydrate so read() consumers don't re-call the
+    // helpers. §B3 read rule (refinement 37): raw non-null ⇒ stale — mirror
+    // of the fact side.
+    isStale: staleAfterRawText != null ? true : isStaleAfter(staleAfterRaw, now),
     trustTier: deriveTrustTier(okf_verified, generatedAt),
   };
 }
@@ -179,8 +182,9 @@ export class TaskRepository extends BaseRepository {
         task.okf_sources ? JSON.stringify(task.okf_sources) : null,
         task.okf_verified ? JSON.stringify(task.okf_verified) : null,
         task.okf_usage_window ? JSON.stringify(task.okf_usage_window) : null,
-        // v0.3 columns — same INSERT-only policy; the SET-clause policy for
-        // these is a later task's (specs/okf-v03 §B8 storage).
+        // v0.3 columns (specs/okf-v03 §B8, §C3) — same INSERT-only policy:
+        // an in-place engine write preserves both; only upsertForImport
+        // overwrites them.
         task.stale_after_raw ?? null,
         task.okf_extra ? JSON.stringify(task.okf_extra) : null,
       ],
@@ -250,7 +254,9 @@ export class TaskRepository extends BaseRepository {
         last_verified_by = excluded.last_verified_by,
         okf_sources = excluded.okf_sources,
         okf_verified = excluded.okf_verified,
-        okf_usage_window = excluded.okf_usage_window`,
+        okf_usage_window = excluded.okf_usage_window,
+        stale_after_raw = excluded.stale_after_raw,
+        okf_extra = excluded.okf_extra`,
       [
         task.id,
         task.entity_id,
@@ -270,8 +276,10 @@ export class TaskRepository extends BaseRepository {
         task.okf_sources ? JSON.stringify(task.okf_sources) : null,
         task.okf_verified ? JSON.stringify(task.okf_verified) : null,
         task.okf_usage_window ? JSON.stringify(task.okf_usage_window) : null,
-        // v0.3 columns bound for INSERT; whether import's SET clause may
-        // overwrite them is a later task's policy call (specs/okf-v03 §B8/§B12).
+        // v0.3 columns (specs/okf-v03 §B8): bound for INSERT and overwritten
+        // on conflict — the dump is authoritative here, mirroring
+        // EntryRepository.upsertForImport. The engine's in-place `upsert`
+        // keeps its INSERT-only policy for both (§C3).
         task.stale_after_raw ?? null,
         task.okf_extra ? JSON.stringify(task.okf_extra) : null,
       ],

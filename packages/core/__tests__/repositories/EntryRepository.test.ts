@@ -397,6 +397,42 @@ describe('EntryRepository OKF v0.3 columns (specs/okf-v03 §F, §B11)', () => {
     expect(found.okf_extra).toEqual({ k: 'v' });
   });
 
+  it('upsertForImport overwrites stale_after_raw and okf_extra on conflict (dump is authoritative)', async () => {
+    await db.withTransactionAsync(async (tx) => {
+      await repo.upsertForImport(makeFact({ id: 'f_imp_set', stale_after_raw: 'old-raw', okf_extra: { old: true } }), tx);
+    });
+    await db.withTransactionAsync(async (tx) => {
+      await repo.upsertForImport(makeFact({ id: 'f_imp_set', stale_after_raw: null, okf_extra: { fresh: 1 } }), tx);
+    });
+
+    const stored = await db.getFirstAsync<{ stale_after_raw: string | null; okf_extra: string | null }>(
+      `SELECT stale_after_raw, okf_extra FROM llm_wiki_entries WHERE id = 'f_imp_set'`,
+    );
+    expect(stored?.stale_after_raw).toBeNull();
+    expect(JSON.parse(stored?.okf_extra ?? 'null')).toEqual({ fresh: 1 });
+  });
+
+  it('§B3 read rule: a non-null stale_after_raw hydrates isStale true (never fresh, §5.5)', async () => {
+    // The importer stores a raw value only when the wire value never parsed,
+    // so the read rule is unconditional: raw non-null ⇒ stale — even beside a
+    // future epoch column (a pair the writers never produce together, but the
+    // read side must not depend on that discipline).
+    const future = Date.now() + 86_400_000;
+    const past = Date.now() - 86_400_000;
+    const base = `INSERT INTO llm_wiki_entries (id, entity_id, title, body, tags, confidence, source_type, created_at, updated_at, access_count, stale_after, stale_after_raw)
+      VALUES (?, 'e_r', 'T', 'B', '[]', 'certain', 'user_stated', 1, 1, 0, ?, ?)`;
+    await db.runAsync(base, ['r_raw', future, '2026-13-45']);
+    await db.runAsync(base, ['r_future', future, null]);
+    await db.runAsync(base, ['r_past', past, null]);
+
+    const byId = new Map(
+      (await repo.findByIds(['r_raw', 'r_future', 'r_past'])).map((f) => [f.id, f]),
+    );
+    expect(byId.get('r_raw')?.isStale).toBe(true);
+    expect(byId.get('r_future')?.isStale).toBe(false);
+    expect(byId.get('r_past')?.isStale).toBe(true);
+  });
+
   it('absent v0.3 columns read as absent keys (NULL = nothing to preserve)', async () => {
     const fact = makeFact({ id: 'f_null' });
     await db.withTransactionAsync(async () => {

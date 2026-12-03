@@ -135,12 +135,18 @@ describe('OKF profile conformance — golden-v2', () => {
     const attested = bundle.facts.find((f) => f.id === 'f_attested')!;
     expect(attested.okf_type).toBe('Attested Computation');
     expect(attested.source_type).toBe('immutable_document');
-    // `runtime`, `parameters`, `computation`, `executor`, `attester` are NOT
-    // preserved (spec §2.9 — `WikiFact` has no opaque-passthrough column for
-    // unrecognized frontmatter keys; this is a known, accepted v0.2 limitation,
-    // not something the round-trip test below verifies or should be expected
-    // to pass). Only the fields `WikiFact` actually has columns for — status,
-    // generated, verified, stale_after, sources, usage_window — round-trip.
+    // §B8 (refinement 14b): the §10.2 Attested Computation keys have no
+    // dedicated column, so they pass through `okf_extra` — the formerly
+    // accepted v0.2 §2.9 loss is fixed, on every bundle version. `generated`
+    // carries only `by`/`at`, so the reserved `generated` slot stays empty
+    // and the extras object is exactly the five §10.2 keys.
+    expect(attested.okf_extra).toEqual({
+      runtime: 'bigquery',
+      parameters: [{ name: 'month', type: 'string', required: true }],
+      computation: './queries/monthly_revenue.sql',
+      executor: { resource: 'bq://finance-prod', receipt: ['job_id', 'executed_sql', 'result'] },
+      attester: { resource: 'human:controller@finance.example.com' },
+    });
 
     const stale = bundle.facts.find((f) => f.id === 'f_stale')!;
     expect(stale.stale_after).toBe(new Date('2025-01-01T00:00:00Z').getTime());
