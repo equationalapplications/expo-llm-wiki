@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'vitest';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { serializeFrontmatter, parseFrontmatter } from '../src/frontmatter';
 
 describe('serializeFrontmatter', () => {
@@ -206,6 +208,189 @@ describe('parseFrontmatter', () => {
     const { frontmatter } = parseFrontmatter('---\ntitle: T\n---\n');
     expect(frontmatter.type).toBe('');
     expect(frontmatter.title).toBe('T');
+  });
+});
+
+describe('parseFrontmatter — §A3 widened grammar (comments)', () => {
+  it('skips a full-line comment', () => {
+    const result = parseFrontmatter('---\n# a comment line\ntype: fact\n  # an indented comment\n---\n');
+    expect(result.frontmatter).toEqual({ type: 'fact' });
+    expect(result.issues).toEqual([]);
+    expect(result.raw).toEqual({});
+  });
+
+  it('strips an inline comment after a plain value: `status: stable   # note` reads stable', () => {
+    const { frontmatter, issues, raw } = parseFrontmatter('---\ntype: fact\nstatus: stable   # note\n---\n');
+    expect(frontmatter.status).toBe('stable');
+    expect(issues).toEqual([]);
+    expect(raw).toEqual({});
+  });
+
+  it('strips an inline comment after a quoted value: `"2026-12-31T00:00:00Z"   # note` reads the quoted timestamp', () => {
+    const { frontmatter } = parseFrontmatter(
+      '---\ntype: fact\nuntil: "2026-12-31T00:00:00Z"   # note\n---\n',
+    );
+    expect(frontmatter.until).toBe('2026-12-31T00:00:00Z');
+  });
+
+  it('keeps a # with no whitespace before it (URL fragment) as data', () => {
+    const { frontmatter } = parseFrontmatter('---\ntype: fact\nlink: https://x/y#frag\n---\n');
+    expect(frontmatter.link).toBe('https://x/y#frag');
+  });
+
+  it('keeps a # inside quotes as data', () => {
+    const { frontmatter } = parseFrontmatter('---\ntype: fact\ntitle: "a # b"\n---\n');
+    expect(frontmatter.title).toBe('a # b');
+  });
+
+  it('does not let a mid-scalar quote open a comment-exempt region: `title: R&D "notes" #2` strips the comment', () => {
+    // The quote is not at scalar start, so it does not open a quoted region;
+    // the `#` after whitespace still starts a comment.
+    const { frontmatter } = parseFrontmatter('---\ntype: fact\ntitle: R&D "notes" #2\n---\n');
+    expect(frontmatter.title).toBe('R&D "notes"');
+  });
+});
+
+describe('parseFrontmatter — §A3 widened grammar (anchors, indentation, raw/issues, inexact scalars)', () => {
+  it('reads a value with mid-scalar & as data: `title: R&D notes` reads whole', () => {
+    const { frontmatter, issues, raw } = parseFrontmatter('---\ntype: fact\ntitle: R&D notes\n---\n');
+    expect(frontmatter.title).toBe('R&D notes');
+    expect(issues).toEqual([]);
+    expect(raw).toEqual({});
+  });
+
+  it('rejects an anchor (&a) at node start to issues only — never raw, never frontmatter', () => {
+    const result = parseFrontmatter('---\ntype: fact\ngen: &a anchored value\n---\n');
+    expect(result.frontmatter.gen).toBeUndefined();
+    expect('gen' in result.raw).toBe(false);
+    expect(result.issues).toEqual([{ key: 'gen', reason: 'anchor_or_alias' }]);
+  });
+
+  it('rejects an alias (*a) at node start to issues only', () => {
+    const result = parseFrontmatter('---\ntype: fact\nref: *a\n---\n');
+    expect(result.frontmatter.ref).toBeUndefined();
+    expect('ref' in result.raw).toBe(false);
+    expect(result.issues).toEqual([{ key: 'ref', reason: 'anchor_or_alias' }]);
+  });
+
+  it('sends an indented continuation to raw with reason multiline_scalar and never stores the first line', () => {
+    const result = parseFrontmatter('---\ntype: fact\ntitle: R&D\n  notes continued\nstatus: kept\n---\n');
+    expect(result.frontmatter.title).toBeUndefined();
+    expect(result.frontmatter.status).toBe('kept');
+    expect(result.raw.title).toBe('title: R&D\n  notes continued');
+    expect(result.issues).toEqual([{ key: 'title', reason: 'multiline_scalar' }]);
+  });
+
+  it('never hoists an indented key line under a block-opening key (interim: raw + nested_too_deep)', () => {
+    // §A3b: a line starting with whitespace is never a top-level key. Until T4
+    // implements the block grammar, the block is handed back unparsed.
+    const result = parseFrontmatter('---\ntype: fact\nsources:\n  resource: https://x\n---\n');
+    expect(result.frontmatter.resource).toBeUndefined();
+    expect(result.frontmatter.sources).toBeUndefined();
+    expect(result.raw.sources).toBe('sources:\n  resource: https://x');
+    expect(result.issues).toEqual([{ key: 'sources', reason: 'nested_too_deep' }]);
+  });
+
+  it('parses an inexact big integer and hands its line back in raw with no issue', () => {
+    const result = parseFrontmatter('---\ntype: fact\nx-id: 1234567890123456789\n---\n');
+    expect(result.frontmatter['x-id']).toBe(1234567890123456800);
+    expect(result.raw['x-id']).toBe('x-id: 1234567890123456789');
+    expect(result.issues).toEqual([]);
+  });
+
+  it('parses an inexact decimal (1.10) and hands its line back in raw with no issue', () => {
+    const result = parseFrontmatter('---\ntype: fact\nx-v: 1.10\n---\n');
+    expect(result.frontmatter['x-v']).toBe(1.1);
+    expect(result.raw['x-v']).toBe('x-v: 1.10');
+    expect(result.issues).toEqual([]);
+  });
+
+  it('parses True and ~ as today and hands their lines back in raw with no issue', () => {
+    const result = parseFrontmatter('---\ntype: fact\nx-t: True\nx-n: ~\n---\n');
+    expect(result.frontmatter['x-t']).toBe('True');
+    expect(result.frontmatter['x-n']).toBe('~');
+    expect(result.raw['x-t']).toBe('x-t: True');
+    expect(result.raw['x-n']).toBe('x-n: ~');
+    expect(result.issues).toEqual([]);
+  });
+
+  it('captures a block-scalar indicator value (|) with its indented lines as raw, reason block_scalar', () => {
+    const result = parseFrontmatter('---\ntype: fact\ndesc: |\n  line one\n  line two\nstatus: kept\n---\n');
+    expect(result.frontmatter.desc).toBeUndefined();
+    expect(result.raw.desc).toBe('desc: |\n  line one\n  line two');
+    expect(result.issues).toEqual([{ key: 'desc', reason: 'block_scalar' }]);
+    expect(result.frontmatter.status).toBe('kept');
+  });
+
+  it('drops a left-open flow collection whose continuation is in column 0: issues only, no raw', () => {
+    const result = parseFrontmatter('---\ntype: fact\nbad: { a: 1,\nnext: 2\n---\n');
+    expect(result.frontmatter.bad).toBeUndefined();
+    expect('bad' in result.raw).toBe(false);
+    expect(result.issues).toEqual([{ key: 'bad', reason: 'malformed' }]);
+    expect(result.frontmatter.next).toBe(2);
+  });
+
+  it('captures an indented multi-line flow collection as raw with reason malformed', () => {
+    const result = parseFrontmatter('---\ntype: fact\nbad: { a: 1,\n  b: 2 }\n---\n');
+    expect(result.frontmatter.bad).toBeUndefined();
+    expect(result.raw.bad).toBe('bad: { a: 1,\n  b: 2 }');
+    expect(result.issues).toEqual([{ key: 'bad', reason: 'malformed' }]);
+  });
+});
+
+// Regression gate (spec §A3, plan T3): every frontmatter block in the golden-v1,
+// golden-v2 and legacy-profile-0 fixtures must parse to the values the v0.2-era
+// parser produced (captured 2026-12-03, before the §A3 widening), with no
+// issues and no raw hand-back — our own bundles stay byte-identical.
+const FIXTURE_FRONTMATTER_GOLDEN: Record<string, Record<string, unknown>> = {
+  'golden-v1/entities/demo/facts/fact_alpha.md': {"type":"fact","title":"Alpha fact","tags":["demo"],"timestamp":"2026-07-01T12:00:00.000Z","id":"fact_alpha","entity_id":"demo","confidence":"certain","source_type":"user_stated","created_at":1719835200000},
+  'golden-v1/entities/demo/facts/fact_beta.md': {"type":"fact","title":"Beta fact","timestamp":"2026-07-01T12:05:00.000Z","id":"fact_beta","entity_id":"demo","confidence":"inferred","source_type":"librarian_inferred","created_at":1719835500000},
+  'golden-v1/entities/demo/index.md': {"type":""},
+  'golden-v1/entities/demo/log.md': {"type":""},
+  'golden-v1/entities/demo/tasks/task_follow.md': {"type":"task","title":"Follow up","timestamp":"2026-07-01T12:10:00.000Z","id":"task_follow","entity_id":"demo","status":"pending","priority":1,"created_at":1719835800000,"resolved_at":null,"deleted_at":null},
+  'golden-v1/index.md': {"okf_version":0.1,"profile":"llm-wiki/1","type":""},
+  'golden-v2/entities/demo/facts/f_attested.md': {"type":"Attested Computation","title":"Monthly revenue","status":"stable","generated":{"by":"process:cron-nightly","at":"2026-01-01T00:00:00Z"},"runtime":"bigquery","parameters":[{"name":"month","type":"string","required":true}],"computation":"./queries/monthly_revenue.sql","executor":{"resource":"bq://finance-prod","receipt":["job_id","executed_sql","result"]},"attester":{"resource":"human:controller@finance.example.com"},"sources":[{"resource":"https://example.com/methodology"}],"id":"f_attested","entity_id":"demo","confidence":"certain","source_type":"immutable_document","created_at":1736899200000},
+  'golden-v2/entities/demo/facts/f_provenance.md': {"type":"fact","title":"Provenance fact","status":"stable","generated":{"by":"reference_agent/gemini-2.5-pro","at":"2026-01-01T00:00:00Z"},"verified":[{"by":"process:cron-nightly","at":"2026-02-01T00:00:00Z"},{"by":"human:ahormati","at":"2026-03-01T00:00:00Z"}],"sources":[{"id":"a","resource":"https://example.com/a"},{"id":"b","resource":"https://example.com/b","usage_window":{"from":"2025-01-01","to":"2025-12-31"}}],"usage_window":{"from":"2026-01-01","to":"2026-12-31"},"id":"f_provenance","entity_id":"demo","confidence":"certain","source_type":"user_stated","created_at":1736899200000},
+  'golden-v2/entities/demo/facts/f_stale.md': {"type":"fact","title":"Past-stale fact","status":"stable","stale_after":"2025-01-01","generated":{"by":"process:cron-nightly","at":"2024-01-01T00:00:00Z"},"verified":[{"by":"human:ahormati","at":"2024-06-01T00:00:00Z"}],"sources":[{"resource":"https://example.com/old"}],"id":"f_stale","entity_id":"demo","confidence":"inferred","source_type":"librarian_inferred","created_at":1704067200000},
+  'golden-v2/entities/demo/index.md': {"type":""},
+  'golden-v2/entities/demo/log.md': {"type":""},
+  'golden-v2/entities/demo/tasks/t_rename.md': {"type":"task","title":"Submit Q3 OKR","status":"stable","execution_status":"in_progress","generated":{"by":"reference_agent/gemini-2.5-pro","at":"2026-07-01T00:00:00Z"},"verified":[{"by":"human:ahormati","at":"2026-07-15T00:00:00Z"}],"id":"t_rename","entity_id":"demo","priority":1,"created_at":1736899200000},
+  'golden-v2/index.md': {"okf_version":0.2,"profile":"llm-wiki/2","type":""},
+  'legacy-profile-0/entities/demo/facts/fact_alpha.md': {"type":"fact","title":"Alpha fact","tags":["demo"],"timestamp":"2026-07-01T12:00:00.000Z","id":"fact_alpha","entity_id":"demo","confidence":"certain","source_type":"user_stated","created_at":1719835200000},
+  'legacy-profile-0/entities/demo/facts/fact_beta.md': {"type":"fact","title":"Beta fact","timestamp":"2026-07-01T12:05:00.000Z","id":"fact_beta","entity_id":"demo","confidence":"inferred","source_type":"librarian_inferred","created_at":1719835500000},
+  'legacy-profile-0/entities/demo/index.md': {"type":""},
+  'legacy-profile-0/entities/demo/log.md': {"type":""},
+  'legacy-profile-0/entities/demo/tasks/task_follow.md': {"type":"task","title":"Follow up","timestamp":"2026-07-01T12:10:00.000Z","id":"task_follow","entity_id":"demo","status":"pending","priority":1,"created_at":1719835800000,"resolved_at":null,"deleted_at":null},
+  'legacy-profile-0/index.md': {"okf_version":0.1,"type":""},
+};
+
+describe('parseFrontmatter — fixture regression (golden-v1, golden-v2, legacy-profile-0)', () => {
+  function walkMd(dir: string, out: string[] = []): string[] {
+    for (const name of readdirSync(dir)) {
+      const p = join(dir, name);
+      if (statSync(p).isDirectory()) walkMd(p, out);
+      else if (name.endsWith('.md')) out.push(p);
+    }
+    return out;
+  }
+
+  it('every fixture frontmatter block parses to today’s values with no issues and no raw', () => {
+    const fixtureRoot = join(__dirname, '../fixtures');
+    const files = ['golden-v1', 'golden-v2', 'legacy-profile-0']
+      .flatMap((d) => walkMd(join(fixtureRoot, d)))
+      .map((p) => p.slice(fixtureRoot.length + 1))
+      .sort();
+    const seen = new Set<string>();
+    for (const rel of files) {
+      const content = readFileSync(join(fixtureRoot, rel), 'utf8');
+      const result = parseFrontmatter(content);
+      seen.add(rel);
+      expect(result.frontmatter, rel).toEqual(FIXTURE_FRONTMATTER_GOLDEN[rel]);
+      expect(result.issues, rel).toEqual([]);
+      expect(result.raw, rel).toEqual({});
+    }
+    // No stale golden entries: every key must correspond to a file on disk.
+    expect([...seen].sort()).toEqual(Object.keys(FIXTURE_FRONTMATTER_GOLDEN).sort());
   });
 });
 

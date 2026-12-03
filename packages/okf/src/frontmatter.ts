@@ -3,7 +3,11 @@ import type { OkfFrontmatter, OkfFrontmatterScalar, OkfFrontmatterValue } from '
 const RESERVED_LITERALS = new Set(['true', 'false', 'yes', 'no', 'on', 'off', 'null', '~', '']);
 
 function looksLikeNumber(value: string): boolean {
-  return /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(value);
+  // linear: `\d+(?:\.\d*)?` accepts the same language as `\d+\.?\d*` with one
+  // parse per digit run (same fix as parseScalarValue, CodeQL #7 — the §A3f
+  // exactness check reaches this from the parse path, where a 100k-digit run
+  // must not go quadratic).
+  return /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value);
 }
 
 function isIso8601Timestamp(value: string): boolean {
@@ -250,12 +254,15 @@ function matchFrontmatterKeyValue(
 }
 
 /**
- * True if `text` contains an unquoted `&` or `*` — the anchor/alias indicators we
- * refuse to recognize (billion-laughs safety, profile-1 §8). Quoted spans are
- * excluded from the scan so an ordinary value like a URL query string
- * (`"https://x/a?p=1&q=2"`) is never misdetected as an anchor.
+ * True if `text` contains `&` or `*` at the start of a node — after the start
+ * of the text, after `{`, `[`, `,`, or after a `:` or `-` with at most one
+ * space — outside quotes. That is where YAML anchors/aliases actually live;
+ * the same characters mid-scalar (`FP&A`, `R&D notes`, `a*b`, `user@*`) are
+ * data (spec §A3e, refinement 35). Quoted spans are excluded from the scan so
+ * an ordinary value like a URL query string (`"https://x/a?p=1&q=2"`) is never
+ * misdetected as an anchor.
  */
-function hasUnquotedAnchorOrAlias(text: string): boolean {
+function hasNodeStartAnchorOrAlias(text: string): boolean {
   let quote: '"' | "'" | null = null;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
@@ -265,9 +272,137 @@ function hasUnquotedAnchorOrAlias(text: string): boolean {
       continue;
     }
     if (ch === '"' || ch === "'") { quote = ch; continue; }
-    if (ch === '&' || ch === '*') return true;
+    if (ch !== '&' && ch !== '*') continue;
+    if (i === 0) return true;
+    const prev = text[i - 1];
+    if (prev === '{' || prev === '[' || prev === ',') return true;
+    if (prev === ':' || prev === '-') return true;
+    if (prev === ' ' || prev === '\t') {
+      const before = i >= 2 ? text[i - 2] : '';
+      if (before === '{' || before === '[' || before === ',' || before === ':' || before === '-') return true;
+    }
   }
   return false;
+}
+
+/** A line whose first non-blank character is `#` (§A3a). */
+function isFullLineComment(line: string): boolean {
+  return /^[ \t]*#/.test(line);
+}
+
+/**
+ * Remove a trailing `# comment` from a raw key tail (everything after the
+ * `key:` separator), per §A3a: a `#` that follows whitespace and sits outside
+ * quotes starts a comment running to end of line; a `#` with no whitespace
+ * before it (`https://x/y#frag`, `a#b`, `key:#tag`) and a `#` inside quotes
+ * are data. A quote opens a comment-exempt region only at a node start — the
+ * start of the scalar itself, or (inside a flow collection, where each quoted
+ * string is a scalar of its own) after `{`, `[`, `,` or `:`/`-` with at most
+ * one space, the §A3e node-start positions. A quote appearing mid-scalar
+ * (`R&D "notes" #2`) does not shield a following comment. An unterminated
+ * quote keeps the whole tail (no comment strip is possible). Returns the
+ * value text with the comment and surrounding whitespace removed; an empty
+ * string means the key has no inline value.
+ */
+function stripInlineComment(tail: string): string {
+  let start = 0;
+  while (start < tail.length && (tail[start] === ' ' || tail[start] === '\t')) start++;
+  if (start >= tail.length) return '';
+  let quote: '"' | "'" | null = null;
+  for (let i = start; i < tail.length; i++) {
+    const ch = tail[i];
+    if (quote) {
+      if (ch === '\\' && quote === '"' && i + 1 < tail.length) { i++; continue; }
+      if (ch === quote) {
+        if (quote === "'" && tail[i + 1] === "'") { i++; continue; }
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '#' && i > 0 && (tail[i - 1] === ' ' || tail[i - 1] === '\t')) {
+      return tail.slice(0, i).trim();
+    }
+    if (ch === '"' || ch === "'") {
+      const prev = tail[i - 1];
+      const before = i >= 2 ? tail[i - 2] : '';
+      const nodeStart = i === start
+        || prev === '{' || prev === '[' || prev === ',' || prev === ':' || prev === '-'
+        || ((prev === ' ' || prev === '\t')
+          && (before === '{' || before === '[' || before === ',' || before === ':' || before === '-'));
+      if (nodeStart) quote = ch;
+    }
+  }
+  return tail.trim();
+}
+
+/**
+ * True when the quote opening `text` is closed on the same line — §A3b's
+ * "quoted string left open" check. Double-quoted strings honor backslash
+ * escapes; single-quoted honor the doubled-quote escape.
+ */
+function quoteCloses(text: string): boolean {
+  const q = text[0];
+  for (let i = 1; i < text.length; i++) {
+    if (q === '"' && text[i] === '\\') { i++; continue; }
+    if (text[i] === q) {
+      if (q === "'" && text[i + 1] === "'") { i++; continue; }
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * True when a flow collection's quotes or brackets do not balance within
+ * `text` — i.e. it was left open at end of line (§A3d's multi-line flow).
+ */
+function flowIsOpen(text: string): boolean {
+  let quote: '"' | "'" | null = null;
+  let brace = 0;
+  let bracket = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < text.length) { i++; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '{') brace++;
+    else if (ch === '}') brace--;
+    else if (ch === '[') bracket++;
+    else if (ch === ']') bracket--;
+  }
+  return brace !== 0 || bracket !== 0 || quote !== null;
+}
+
+/**
+ * The lines following a key line that belong to it (§A3d's capture): every
+ * following line that is blank or starts with whitespace, plus — when
+ * `includeColumn0Items` (a block-opening key) — `- ` item lines at column 0
+ * (a block list's items may sit at the key's own indentation, §A3c). Stops at
+ * the first other line that starts in column 0 or at the closing `---`;
+ * trailing blank lines are excluded.
+ */
+function captureRawLines(
+  lines: string[],
+  start: number,
+  closingIndex: number,
+  includeColumn0Items: boolean,
+): { captured: string[]; next: number } {
+  const captured: string[] = [];
+  let j = start;
+  while (j < closingIndex) {
+    const l = lines[j];
+    if (l.trim() === '' || /^[ \t]/.test(l) || (includeColumn0Items && /^-\s/.test(l))) {
+      captured.push(l);
+      j++;
+      continue;
+    }
+    break;
+  }
+  while (captured.length > 0 && captured[captured.length - 1].trim() === '') captured.pop();
+  return { captured, next: j };
 }
 
 /**
@@ -308,6 +443,16 @@ function splitFlowEntries(inner: string): string[] | null {
 }
 
 /**
+ * Result of the E-variant flow parsers: either a parsed value, or a rejection
+ * with the reason the §A3d issue entry carries — `anchor_or_alias` when a
+ * node-start `&`/`*` was rejected, `malformed` for a depth violation or a
+ * flow syntax error.
+ */
+type FlowParseResult =
+  | { ok: true; value: OkfFrontmatterValue }
+  | { ok: false; reason: 'anchor_or_alias' | 'malformed' };
+
+/**
  * `depth` counts levels of **mapping-value nesting** only: it increments when a
  * flow MAPPING's key has a value that is itself a flow collection, and is
  * rejected once it would exceed 1 (spec §2.6's "at most one level of nesting").
@@ -319,76 +464,118 @@ function splitFlowEntries(inner: string): string[] | null {
  * depth 1 — one level, allowed) while `{ a: { b: { c: 1 } } }` is rejected
  * (`a`'s value nests at depth 1; `b`'s value would need depth 2 — rejected).
  */
-export function parseFlowMapping(text: string, depth = 0): Record<string, OkfFrontmatterValue> | null {
+function parseFlowMappingE(text: string, depth = 0): FlowParseResult {
   const trimmed = text.trim();
-  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
-  // Anchor / alias hard ban, quoted spans excluded from the scan.
-  if (hasUnquotedAnchorOrAlias(trimmed)) return null;
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return { ok: false, reason: 'malformed' };
+  // Anchor / alias hard ban, node-start only, quoted spans excluded from the scan.
+  if (hasNodeStartAnchorOrAlias(trimmed)) return { ok: false, reason: 'anchor_or_alias' };
   const inner = trimmed.slice(1, -1).trim();
-  if (inner.length === 0) return {};
+  if (inner.length === 0) return { ok: true, value: {} };
   const entries = splitFlowEntries(inner);
-  if (!entries) return null;
+  if (!entries) return { ok: false, reason: 'malformed' };
   const out: Record<string, OkfFrontmatterValue> = {};
   for (const entry of entries) {
     const kv = matchFrontmatterKeyValue(entry);
-    if (!kv || !kv.hasValue) return null;
+    if (!kv || !kv.hasValue) return { ok: false, reason: 'malformed' };
     const v = kv.value.trim();
     if (v.startsWith('{') || v.startsWith('[')) {
       // This IS a mapping-value nesting step: consumes one level of budget.
-      if (depth >= 1) return null; // would be a 2nd level of mapping-value nesting — reject
-      const nested = v.startsWith('{') ? parseFlowMapping(v, depth + 1) : parseFlowSequence(v, depth + 1);
-      if (nested === null) return null;
-      out[parseKey(kv.key)] = nested as unknown as OkfFrontmatterValue;
+      if (depth >= 1) return { ok: false, reason: 'malformed' }; // would be a 2nd level of mapping-value nesting — reject
+      const nested = v.startsWith('{') ? parseFlowMappingE(v, depth + 1) : parseFlowSequenceE(v, depth + 1);
+      if (!nested.ok) return nested;
+      out[parseKey(kv.key)] = nested.value;
       continue;
     }
     out[parseKey(kv.key)] = parseScalarValue(v);
   }
-  return out;
+  return { ok: true, value: out };
 }
 
-export function parseFlowSequence(text: string, depth = 0): OkfFrontmatterValue[] | null {
+function parseFlowSequenceE(text: string, depth = 0): FlowParseResult {
   const trimmed = text.trim();
-  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) return null;
-  if (hasUnquotedAnchorOrAlias(trimmed)) return null;
+  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) return { ok: false, reason: 'malformed' };
+  if (hasNodeStartAnchorOrAlias(trimmed)) return { ok: false, reason: 'anchor_or_alias' };
   const inner = trimmed.slice(1, -1).trim();
-  if (inner.length === 0) return [];
+  if (inner.length === 0) return { ok: true, value: [] };
   const entries = splitFlowEntries(inner);
-  if (!entries) return null;
+  if (!entries) return { ok: false, reason: 'malformed' };
   const out: OkfFrontmatterValue[] = [];
   for (const entry of entries) {
     const v = entry.trim();
     if (v.startsWith('{')) {
       // Sequence item is a mapping: same depth (base array-of-objects shape).
-      const nested = parseFlowMapping(v, depth);
-      if (nested === null) return null;
-      out.push(nested as unknown as OkfFrontmatterValue);
+      const nested = parseFlowMappingE(v, depth);
+      if (!nested.ok) return nested;
+      out.push(nested.value);
       continue;
     }
     if (v.startsWith('[')) {
       // Nested array consumes one level of depth budget.
-      if (depth >= 1) return null;
-      const nested = parseFlowSequence(v, depth + 1);
-      if (nested === null) return null;
-      out.push(nested as unknown as OkfFrontmatterValue);
+      if (depth >= 1) return { ok: false, reason: 'malformed' };
+      const nested = parseFlowSequenceE(v, depth + 1);
+      if (!nested.ok) return nested;
+      out.push(nested.value);
       continue;
     }
     out.push(parseScalarValue(v));
   }
-  return out;
+  return { ok: true, value: out };
+}
+
+export function parseFlowMapping(text: string, depth = 0): Record<string, OkfFrontmatterValue> | null {
+  const res = parseFlowMappingE(text, depth);
+  return res.ok ? res.value as Record<string, OkfFrontmatterValue> : null;
+}
+
+export function parseFlowSequence(text: string, depth = 0): OkfFrontmatterValue[] | null {
+  const res = parseFlowSequenceE(text, depth);
+  return res.ok ? res.value as OkfFrontmatterValue[] : null;
+}
+
+/**
+ * A key the parser could not represent, reported by key and reason slug —
+ * never by content (spec §A3d). The reason is one of: `nested_too_deep`
+ * (block structure beyond the representable level), `block_scalar` (a value
+ * introduced by `|` or `>`), `multiline_scalar` (an inline scalar continued
+ * on indented lines), `malformed` (a flow collection left open or rejected
+ * for depth or syntax), or `anchor_or_alias` (a `&`/`*` at a node start).
+ */
+export interface FrontmatterIssue {
+  key: string;
+  reason: string;
 }
 
 /**
  * Parses the subset of YAML frontmatter that {@link serializeFrontmatter} produces:
  * scalar string/number/boolean/null values, quoted strings, and block string-lists.
- * NOT a general YAML parser — flow collections (`[...]`/`{...}`), multi-line block
- * scalars (`|`/`>`), anchors, and aliases are not recognized. Lines that don't match
- * a recognized shape are silently skipped rather than throwing, so a foreign bundle
- * never crashes
- * the import — it just loses fidelity on the unrecognized line.
+ * NOT a general YAML parser. The grammar is the §A3 subset: full-line comments are
+ * skipped; a `#` after whitespace outside quotes starts a comment (a URL fragment
+ * and a `#` inside quotes are data); a line starting with whitespace is never a
+ * top-level key; anchors/aliases (`&`/`*` at a node start) are rejected.
+ *
+ * Lines whose value the parser cannot represent are handed back unparsed in
+ * `raw` (the key's lines verbatim, key line included, trailing blanks excluded)
+ * with an entry in `issues`, and the key is absent from `frontmatter` — no key
+ * is ever stored as `null`. An anchor/alias key goes to `issues` only, never to
+ * `raw` (we must not become an emitter of anchors). An inexact plain scalar
+ * (`1.10`, `1234567890123456789`, `True`, `~` — its serialized form differs
+ * from its source text) is parsed as today AND its line is placed in `raw`
+ * with no issue (§A3f). Unrecognized lines that match no key at all are still
+ * skipped rather than throwing, so a foreign bundle never crashes the import.
  */
-export function parseFrontmatter(content: string): { frontmatter: OkfFrontmatter; rest: string } {
+export function parseFrontmatter(content: string): {
+  frontmatter: OkfFrontmatter;
+  rest: string;
+  raw: Record<string, string>;
+  issues: FrontmatterIssue[];
+} {
   const lines = content.split(/\r?\n/);
-  const fallback = { frontmatter: { type: '' } as OkfFrontmatter, rest: content };
+  const fallback = {
+    frontmatter: { type: '' } as OkfFrontmatter,
+    rest: content,
+    raw: {} as Record<string, string>,
+    issues: [] as FrontmatterIssue[],
+  };
 
   if (lines[0]?.trim() !== '---') return fallback;
 
@@ -402,57 +589,145 @@ export function parseFrontmatter(content: string): { frontmatter: OkfFrontmatter
   if (closingIndex === -1) return fallback;
 
   const frontmatter: Record<string, OkfFrontmatterValue> = {};
+  const raw: Record<string, string> = {};
+  const issues: FrontmatterIssue[] = [];
+  const handBack = (key: string, line: string, captured: string[]) => {
+    raw[key] = [line, ...captured].join('\n');
+  };
+
   let i = 1;
   while (i < closingIndex) {
     const line = lines[i];
+    // §A3a: a line whose first non-blank character is `#` is skipped; blank
+    // lines carry no key. §A3b: a line starting with whitespace is never a
+    // top-level key — before any key it is ignored (after a key it was
+    // already consumed by that key's capture).
+    if (line.trim() === '' || isFullLineComment(line) || /^[ \t]/.test(line)) {
+      i++;
+      continue;
+    }
+
+    // §A3e: `&`/`*` at the key node's start. The whole line is rejected to
+    // issues only — never kept as raw lines, never mapped.
+    if (line[0] === '&' || line[0] === '*') {
+      const guess = matchFrontmatterKeyValue(line);
+      issues.push({ key: guess ? parseKey(guess.key) : line.trim(), reason: 'anchor_or_alias' });
+      i++;
+      continue;
+    }
+
     const kv = matchFrontmatterKeyValue(line);
     if (!kv) {
       i++;
       continue;
     }
-    if (kv.value.trim() === '[]') {
-      frontmatter[parseKey(kv.key)] = [];
-      i++;
-      continue;
-    }
-    if (!kv.hasValue) {
-      const key = parseKey(kv.key);
-      const items: OkfFrontmatterScalar[] = [];
-      i++;
-      while (i < closingIndex && /^\s*-\s/.test(lines[i])) {
-        items.push(parseScalarValue(lines[i].replace(/^\s*-\s/, '')));
-        i++;
+    const key = parseKey(kv.key);
+    const valueText = stripInlineComment(line.slice(kv.key.length + 1));
+
+    if (valueText.length === 0) {
+      // A key with no inline value opens a block (§A3c). The representable
+      // block form here is today's: scalar `- ` items, indented or not.
+      // Any other block content — a block mapping, a block scalar body, a
+      // mixed block — is unrepresentable and handed back unparsed (§A3d).
+      const region = captureRawLines(lines, i + 1, closingIndex, true);
+      const blockLines = region.captured.filter((l) => l.trim() !== '' && !isFullLineComment(l));
+      if (blockLines.length === 0) {
+        // No inline value and no block: an empty list, as today.
+        frontmatter[key] = [];
+      } else if (blockLines.every((l) => /^\s*-\s/.test(l))) {
+        // The leading space makes a `#` at the item's first position count as
+        // following whitespace (it sits after the `- ` separator on the line).
+        const itemTexts = blockLines.map((l) => stripInlineComment(` ${l.replace(/^\s*-\s/, '')}`));
+        if (itemTexts.some((t) => hasNodeStartAnchorOrAlias(t))) {
+          issues.push({ key, reason: 'anchor_or_alias' });
+        } else {
+          frontmatter[key] = itemTexts.map(parseScalarValue);
+        }
+      } else {
+        handBack(key, line, region.captured);
+        issues.push({ key, reason: 'nested_too_deep' });
       }
-      frontmatter[key] = items;
+      i = region.next;
       continue;
     }
-    const valueRaw = kv.value.trim();
-    // OKF v0.2 flow collections: { k: v, k: v } and [ a, b, c ], at most one level
-    // of nesting (spec §2.6). Anchor/alias-opaque (handled inside the flow parsers).
-    if (valueRaw.startsWith('{')) {
-      const flowObj = parseFlowMapping(valueRaw);
-      if (flowObj !== null) { frontmatter[parseKey(kv.key)] = flowObj as unknown as OkfFrontmatterValue; i++; continue; }
-      // Rejected (anchor/alias, or nested more than one level deep): preserve the key
-      // with a null value rather than misreading `{ a: { b: 1 } }` as a scalar string.
-      frontmatter[parseKey(kv.key)] = null;
+
+    // §A3e: an anchor/alias at the value node's start is rejected to issues
+    // only — never raw, never mapped.
+    if (hasNodeStartAnchorOrAlias(valueText)) {
+      issues.push({ key, reason: 'anchor_or_alias' });
       i++;
       continue;
     }
-    if (valueRaw.startsWith('[')) {
-      // Empty flow sequence falls through to existing `[]` handling above.
-      if (valueRaw === '[]') {
-        frontmatter[parseKey(kv.key)] = [];
+
+    // §A3d: a value that starts with a block-scalar indicator (`|` or `>`,
+    // indicators included) is a block scalar — its indented lines are literal
+    // text the parser does not read.
+    if (/^[|>][-+0-9]*$/.test(valueText)) {
+      const region = captureRawLines(lines, i + 1, closingIndex, false);
+      handBack(key, line, region.captured);
+      issues.push({ key, reason: 'block_scalar' });
+      i = region.next;
+      continue;
+    }
+
+    // Lines after the key line that belong to it (§A3d capture; column-0
+    // lines stop it). A non-blank, non-comment one is a continuation of the
+    // inline value (§A3b) and makes the key unrepresentable.
+    const region = captureRawLines(lines, i + 1, closingIndex, false);
+    const hasContinuation = region.captured.some((l) => l.trim() !== '' && !isFullLineComment(l));
+
+    // OKF v0.2 flow collections: { k: v, k: v } and [ a, b, c ], at most one
+    // level of nesting (spec §2.6). Rejections come back with the reason the
+    // issue entry carries (§A3d).
+    if (valueText.startsWith('{') || valueText.startsWith('[')) {
+      const flow = valueText.startsWith('{')
+        ? parseFlowMappingE(valueText)
+        : parseFlowSequenceE(valueText);
+      if (flow.ok) {
+        if (hasContinuation) {
+          handBack(key, line, region.captured);
+          issues.push({ key, reason: 'multiline_scalar' });
+        } else {
+          frontmatter[key] = flow.value;
+        }
+        i = region.next;
+        continue;
+      }
+      if (flow.reason === 'anchor_or_alias') {
+        issues.push({ key, reason: 'anchor_or_alias' });
         i++;
         continue;
       }
-      const flowSeq = parseFlowSequence(valueRaw);
-      if (flowSeq !== null) { frontmatter[parseKey(kv.key)] = flowSeq as unknown as OkfFrontmatterValue; i++; continue; }
-      frontmatter[parseKey(kv.key)] = null;
-      i++;
+      // Malformed. A flow collection left open with its continuation in
+      // column 0 has no capturable lines: the key is dropped and listed in
+      // issues only.
+      if (flowIsOpen(valueText) && region.captured.length === 0) {
+        issues.push({ key, reason: 'malformed' });
+        i++;
+        continue;
+      }
+      handBack(key, line, region.captured);
+      issues.push({ key, reason: 'malformed' });
+      i = region.next;
       continue;
     }
-    frontmatter[parseKey(kv.key)] = parseScalarValue(kv.value);
-    i++;
+
+    // §A3b: a quoted string left open continues on the indented lines below.
+    const quoteOpen = (valueText[0] === '"' || valueText[0] === "'") && !quoteCloses(valueText);
+    const value = parseScalarValue(valueText);
+    if (quoteOpen || hasContinuation) {
+      handBack(key, line, region.captured);
+      issues.push({ key, reason: 'multiline_scalar' });
+      i = region.next;
+      continue;
+    }
+    frontmatter[key] = value;
+    // §A3f: an inexact plain scalar keeps its parsed value AND its line —
+    // re-serializing it would differ from the source text — with no issue.
+    if (valueText[0] !== '"' && valueText[0] !== "'" && serializeValue(value) !== valueText) {
+      raw[key] = line;
+    }
+    i = region.next;
   }
 
   if (typeof frontmatter['type'] !== 'string') {
@@ -462,5 +737,5 @@ export function parseFrontmatter(content: string): { frontmatter: OkfFrontmatter
   const restLines = lines.slice(closingIndex + 1);
   const rest = restLines.length > 0 ? restLines.join('\n') : '';
 
-  return { frontmatter: frontmatter as OkfFrontmatter, rest };
+  return { frontmatter: frontmatter as OkfFrontmatter, rest, raw, issues };
 }
