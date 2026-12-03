@@ -4,6 +4,7 @@ import type {
   OkfSource,
   OkfSourceUsageWindow,
 } from './types';
+import { parseOkfTimestamp } from './v03-helpers';
 
 export type TrustTier = 'unverified' | 'machine-confirmed' | 'human-reviewed';
 
@@ -15,34 +16,23 @@ export function deriveTrustTier(verified: OkfVerified | undefined): TrustTier {
   return 'machine-confirmed';
 }
 
-function parseStaleAfter(staleAfter: string | number | null): number | null {
-  if (staleAfter == null) return null;
-  if (typeof staleAfter === 'number') return Number.isFinite(staleAfter) ? staleAfter : null;
-  // YYYY-MM-DD — compare at day granularity: stale_after is the first day that IS stale.
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(staleAfter);
-  if (!match) return null;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const ts = Date.UTC(year, month - 1, day);
-  if (!Number.isFinite(ts)) return null;
-  // Date.UTC silently normalizes calendar-invalid dates (2025-02-29 → 2025-03-01);
-  // round-trip back through Date and reject any component that doesn't match.
-  const d = new Date(ts);
-  if (
-    d.getUTCFullYear() !== year ||
-    d.getUTCMonth() + 1 !== month ||
-    d.getUTCDate() !== day
-  ) {
-    return null;
-  }
-  return ts;
-}
-
+/**
+ * OKF v0.3 §5.5: a consumer MUST NOT treat a `stale_after` value that it
+ * cannot parse as fresh. `null`/`undefined`, an empty or whitespace-only
+ * string are absent — not stale (§11.2 rule 1). A finite number, or a string
+ * `parseOkfTimestamp` accepts, compares as `now >= cutoff`. Anything else —
+ * a string that does not parse, a non-finite number — is STALE.
+ */
 export function isStaleAfter(staleAfter: string | number | null, now: number): boolean {
-  const cutoff = parseStaleAfter(staleAfter);
-  if (cutoff == null) return false;
-  return now >= cutoff;
+  if (staleAfter == null) return false;
+  if (typeof staleAfter === 'number') {
+    return Number.isFinite(staleAfter) ? now >= staleAfter : true;
+  }
+  if (typeof staleAfter !== 'string') return true;
+  if (staleAfter.trim().length === 0) return false;
+  const cutoff = parseOkfTimestamp(staleAfter);
+  if (cutoff != null) return now >= cutoff;
+  return true;
 }
 
 export function parseVerifiedFlexible(value: unknown): OkfVerified {
@@ -65,10 +55,12 @@ export function formatVerifiedJson(entries: OkfVerified): string {
   // even though the latter is later in real time). Falls back to a deterministic
   // lexical tiebreak only when one or both values fail to parse.
   const sorted = [...entries].sort((a, b) => {
-    const ta = Date.parse(a.at);
-    const tb = Date.parse(b.at);
-    const fa = Number.isFinite(ta);
-    const fb = Number.isFinite(tb);
+    // §5 timestamps parse through parseOkfTimestamp: an offset-less date-time
+    // is invalid (§13.2) and must not sort by the importing machine's zone.
+    const ta = parseOkfTimestamp(a.at);
+    const tb = parseOkfTimestamp(b.at);
+    const fa = ta != null;
+    const fb = tb != null;
     if (fa && fb) return ta - tb;
     if (fa && !fb) return -1;
     if (!fa && fb) return 1;
@@ -92,8 +84,8 @@ export function latestVerified(
   let best: OkfVerifiedEntry | null = null;
   let bestAt = -Infinity;
   for (const e of entries) {
-    const ts = Date.parse(e.at);
-    if (Number.isFinite(ts) && ts > bestAt) {
+    const ts = parseOkfTimestamp(e.at);
+    if (ts != null && ts > bestAt) {
       best = e;
       bestAt = ts;
     }

@@ -48,8 +48,31 @@ describe('isStaleAfter', () => {
     expect(isStaleAfter(t, t + 86_400_000)).toBe(true);
     expect(isStaleAfter(t, t - 1)).toBe(false);
   });
-  it('treats malformed string as never-stale (non-throwing)', () => {
-    expect(isStaleAfter('not-a-date', 1_700_000_000_000)).toBe(false);
+  it('empty and whitespace-only strings are absent — not stale (§11.2 rule 1)', () => {
+    expect(isStaleAfter('', 1_700_000_000_000)).toBe(false);
+    expect(isStaleAfter('  ', 1_700_000_000_000)).toBe(false);
+  });
+  it('an RFC 3339 date-time with offset compares as now >= cutoff (§5.5)', () => {
+    const cutoff = new Date('2026-01-01T12:00:00+05:30').getTime();
+    expect(isStaleAfter('2026-01-01T12:00:00+05:30', cutoff)).toBe(true);
+    expect(isStaleAfter('2026-01-01T12:00:00+05:30', cutoff - 1)).toBe(false);
+  });
+  it('a present-but-unparseable value is STALE — never fresh (§5.5)', () => {
+    expect(isStaleAfter('not-a-date', 1_700_000_000_000)).toBe(true);
+    expect(isStaleAfter('2026-01-01T00:00:00', 1_700_000_000_000)).toBe(true); // offset-less is invalid
+    expect(isStaleAfter(NaN, 1_700_000_000_000)).toBe(true);
+    expect(isStaleAfter(undefined as unknown as string, 1_700_000_000_000)).toBe(false); // absent
+  });
+  it('latestVerified ignores an offset-less at (never "latest")', () => {
+    expect(
+      latestVerified(
+        [
+          { by: 'a', at: '2026-01-01T00:00:00' }, // offset-less — invalid
+          { by: 'b', at: '2025-01-01T00:00:00Z' },
+        ],
+        0,
+      )?.by,
+    ).toBe('b');
   });
 });
 
