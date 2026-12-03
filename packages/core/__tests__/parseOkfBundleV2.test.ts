@@ -218,3 +218,50 @@ created_at: 1700000000000
     expect(t.lifecycle_status).toBe('stable'); // default per spec §2.3 reader contract
   });
 });
+
+// §B5 on the ≤0.2 paths: the tags and sources forms apply to every version
+// (each fixes a misread no version intended), and the body `# Citations`
+// fallback still fires here — it is gated OFF only on v0.3 bundles
+// (refinement 50) — while `sources: []` keeps suppressing it.
+describe('parseOkfBundle §B5 — tags/sources forms and the Citations gate on ≤0.2', () => {
+  function versionOnlyV2Fact(factFm: string, body: string): OkfFile[] {
+    return [
+      { path: 'index.md', content: `---\nokf_version: 0.2\n---\n\n## Entities\n\n* [demo](entities/demo/index.md)\n` },
+      {
+        path: 'entities/demo/facts/f_v2_b5.md',
+        content: `---\ntype: fact\ntitle: V2 B5\nid: f_v2_b5\nentity_id: demo\ncreated_at: 1700000000000\n${factFm}---\n\n${body}`,
+      },
+    ];
+  }
+
+  it('scalar string tags imports as a one-element list; empty string is absent (every version)', () => {
+    const withTag = parseOkfBundle('demo', versionOnlyV2Fact('tags: research\n', 'Body.\n'));
+    expect(withTag.entities.demo.facts[0]!.tags).toEqual(['research']);
+    const empty = parseOkfBundle('demo', versionOnlyV2Fact('tags: ""\n', 'Body.\n'));
+    expect(empty.entities.demo.facts[0]!.tags).toEqual([]);
+  });
+
+  it('bare-mapping sources imports as one source', () => {
+    const dump = parseOkfBundle(
+      'demo',
+      versionOnlyV2Fact('sources: { resource: "https://example.com/one" }\n', 'Body.\n'),
+    );
+    expect(dump.entities.demo.facts[0]!.okf_sources).toEqual([{ resource: 'https://example.com/one' }]);
+  });
+
+  it('the # Citations fallback fires on a version-only v0.2 bundle', () => {
+    const dump = parseOkfBundle(
+      'demo',
+      versionOnlyV2Fact('', 'Body.\n\n# Citations\n\n- https://legacy.example.com/x\n'),
+    );
+    expect(dump.entities.demo.facts[0]!.okf_sources).toEqual([{ resource: 'https://legacy.example.com/x' }]);
+  });
+
+  it('sources: [] still suppresses the # Citations fallback', () => {
+    const dump = parseOkfBundle(
+      'demo',
+      versionOnlyV2Fact('sources: []\n', 'Body.\n\n# Citations\n\n- https://legacy.example.com/x\n'),
+    );
+    expect(dump.entities.demo.facts[0]!.okf_sources).toEqual([]);
+  });
+});

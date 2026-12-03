@@ -13,6 +13,7 @@ import {
   isAllowedOkfPath,
   extractMarkdownLinks,
   parseVerifiedFlexible,
+  parseSourcesFlexible,
   parseCitationsList,
   parseOkfTimestamp,
   latestVerified,
@@ -175,6 +176,20 @@ function parseStaleAfterPair(raw: unknown): {
   return { stale_after: null, stale_after_raw: String(raw) };
 }
 
+/**
+ * §B5 tags side (§11.2 rule 2): a scalar string tag imports as a
+ * one-element list; an empty string is absent (`[]`, §11.2 rule 1). A
+ * list keeps today's shape — string entries kept, the rest dropped.
+ * Anything else (null, a non-string scalar, a mapping) is not a tag:
+ * `[]`. Applies to every bundle version (§B intro: single-item lists
+ * fix a misread no version intended).
+ */
+function parseTagsList(raw: unknown): string[] {
+  if (typeof raw === 'string') return raw === '' ? [] : [raw];
+  if (Array.isArray(raw)) return raw.filter((t): t is string => typeof t === 'string');
+  return [];
+}
+
 /** Lone UTF-16 surrogates → U+FFFD, matching how deriveEventId's UTF-8 encoding hashes them. */
 function replaceLoneSurrogates(s: string): string {
   let out = '';
@@ -240,6 +255,7 @@ function frontmatterToFact(
   body: string,
   now: number,
   droppedPointerValues: Array<{ factId: string; reason: string }>,
+  isV3Bundle: boolean,
 ): WikiFact {
   const created_at = parseFrontmatterTimestamp(frontmatter.created_at, now);
   // Precedence (spec §2.4): v0.2 `generated.at` -> v0.1 `timestamp` -> legacy
@@ -257,7 +273,12 @@ function frontmatterToFact(
   const verified: OkfVerified = parseVerifiedFlexible((frontmatter as any).verified);
   const rawSources = (frontmatter as any).sources;
   const hasSourcesKey = rawSources !== undefined;
-  const sources: OkfSource[] = Array.isArray(rawSources) ? rawSources as OkfSource[] : [];
+  // §B5 sources side: the §A4 flexible parse. A bare mapping is the one item
+  // (§11.2 rule 2); an entry that is not a mapping with a non-empty string
+  // `resource` is ignored — counted `sources_entry_invalid:<n>` in the parse
+  // report (§B13, wired by T18) — and never cast into okf_sources. Applies
+  // to every bundle version.
+  const { sources } = parseSourcesFlexible(rawSources);
   const usageWindow = (frontmatter as any).usage_window && typeof (frontmatter as any).usage_window === 'object'
     ? (frontmatter as any).usage_window as { from: string; to: string }
     : null;
@@ -271,8 +292,13 @@ function frontmatterToFact(
   // fires when the `sources` key is ABSENT — a bundle that explicitly declares
   // `sources: []` (an author clearing provenance) MUST NOT have body citations
   // silently synthesized back into it. `hasSourcesKey` distinguishes absent
-  // from explicitly-empty.
-  if (!hasSourcesKey) {
+  // from explicitly-empty; a `sources` the frontmatter parser could not read
+  // also counts as present — the rule is defined here, wired with T15's
+  // issues handling (§B8). And it is gated to bundles declaring
+  // 0.2-or-earlier or no version (refinement 50): upstream §12.1 lists the
+  // fallback among the rules for earlier bundles, so a v0.3 bundle never
+  // synthesizes.
+  if (!hasSourcesKey && !isV3Bundle) {
     const urls = parseCitationsList(body);
     for (const url of urls) {
       sources.push({ resource: url });
@@ -284,9 +310,7 @@ function frontmatterToFact(
     entity_id: entityId,
     title: typeof frontmatter.title === 'string' ? frontmatter.title : '',
     body,
-    tags: Array.isArray(frontmatter.tags)
-      ? frontmatter.tags.filter((t): t is string => typeof t === 'string')
-      : [],
+    tags: parseTagsList(frontmatter.tags),
     confidence: CONFIDENCE_VALUES.has(String(frontmatter.confidence))
       ? (frontmatter.confidence as WikiFact['confidence'])
       : 'tentative',
@@ -381,7 +405,11 @@ function frontmatterToTask(
   );
 
   const verified: OkfVerified = parseVerifiedFlexible((frontmatter as any).verified);
-  const sources: OkfSource[] = Array.isArray((frontmatter as any).sources) ? (frontmatter as any).sources as OkfSource[] : [];
+  // §B5, symmetric with the fact route: the §A4 flexible parse on the task
+  // route too — a bare mapping is one source; entries without a mapping +
+  // string `resource` shape are ignored (counted for the §B13 report, wired
+  // by T18) and never cast into okf_sources.
+  const { sources } = parseSourcesFlexible((frontmatter as any).sources);
   const usageWindow = (frontmatter as any).usage_window && typeof (frontmatter as any).usage_window === 'object'
     ? (frontmatter as any).usage_window as { from: string; to: string }
     : null;
@@ -624,7 +652,7 @@ export function parseOkfBundle(
   // unknown-profile best-effort), and a declared version above 0.3 reads as
   // v0.3 best-effort (§12). The four v0.3-only gates (§B2/§B5/§B6/§B9) hang
   // off `isV3Bundle` and are wired by their tasks.
-  const { isProfile1, isProfile2, isLegacyV1, summaryEligible } = detectOkfBundleLayout(profileMeta);
+  const { isProfile1, isProfile2, isLegacyV1, isV3Bundle, summaryEligible } = detectOkfBundleLayout(profileMeta);
   let entitySummary: string | undefined;
   const entityIndex = allowedFiles.find(f => f.path === `${entityPrefix}index.md`);
   if (summaryEligible && entityIndex) {
@@ -679,7 +707,9 @@ export function parseOkfBundle(
     const usesV1StatusRule = isProfile1 || isLegacyV1 || (profile === undefined && okfVersion === undefined);
 
     if (route === 'fact') {
-      facts.push(frontmatterToFact(entityId, resolvedId, frontmatter, storedBody, now, droppedPointerValues));
+      facts.push(
+        frontmatterToFact(entityId, resolvedId, frontmatter, storedBody, now, droppedPointerValues, isV3Bundle),
+      );
     } else {
       tasks.push(frontmatterToTask(entityId, resolvedId, frontmatter, now, usesV1StatusRule));
     }

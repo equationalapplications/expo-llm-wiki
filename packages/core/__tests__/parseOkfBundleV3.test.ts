@@ -303,3 +303,71 @@ describe('parseOkfBundle §B3 — stale_after epoch/raw pair', () => {
     });
   });
 });
+
+// §B5: the single-item forms and the Citations gate. A scalar string `tags`
+// imports as a one-element list ('' is absent); both routes take the §A4
+// flexible `sources` parse — a bare mapping is one source, an entry that is
+// not a mapping with a string `resource` is ignored and never cast into
+// `okf_sources` (its count reaches the parse report when T18 wires §B13).
+// The body `# Citations` fallback is gated to bundles declaring
+// 0.2-or-earlier or no version (refinement 50): a v0.3 bundle never
+// synthesizes provenance from the body.
+describe('parseOkfBundle §B5 — scalar tags, single-item sources, Citations gate', () => {
+  function b5Concept(kind: 'fact' | 'task', id: string, fm: string, body = 'Body.\n'): OkfFile[] {
+    const content = `---\ntype: ${kind}\ntitle: X\nid: ${id}\nentity_id: demo\ncreated_at: 1700000000000\n${fm}---\n\n${body}`;
+    return [
+      { path: 'index.md', content: `---\nokf_version: 0.3\n---\n${ENTITIES_LINE}` },
+      { path: `entities/demo/${kind === 'fact' ? 'facts' : 'tasks'}/${id}.md`, content },
+    ];
+  }
+  function b5Tags(fm: string): unknown {
+    return parseOkfBundle('demo', b5Concept('fact', 'f_b5', fm)).entities.demo.facts[0]!.tags;
+  }
+
+  it('a scalar string tags imports as a one-element list; empty string is absent', () => {
+    expect(b5Tags('tags: research\n')).toEqual(['research']);
+    expect(b5Tags('tags: ""\n')).toEqual([]);
+    // The list form keeps today's shape: string entries kept, the rest dropped.
+    expect(b5Tags('tags: [a, 2, c]\n')).toEqual(['a', 'c']);
+  });
+
+  it('bare-mapping sources imports as one source on the fact route', () => {
+    const dump = parseOkfBundle(
+      'demo',
+      b5Concept('fact', 'f_b5src', 'sources: { resource: "https://example.com/one" }\n'),
+    );
+    expect(dump.entities.demo.facts[0]!.okf_sources).toEqual([{ resource: 'https://example.com/one' }]);
+  });
+
+  it('bare-mapping sources imports as one source on the task route', () => {
+    const dump = parseOkfBundle(
+      'demo',
+      b5Concept('task', 't_b5src', 'sources: { resource: "https://example.com/one" }\n'),
+    );
+    expect(dump.entities.demo.tasks[0]!.okf_sources).toEqual([{ resource: 'https://example.com/one' }]);
+  });
+
+  it('an entry without a string resource is ignored; only valid entries are kept', () => {
+    // The dropped-entry count (`sources_entry_invalid:<n>`) becomes visible
+    // via the parse report when T18 lands §B13 — the kept rows are the
+    // assertion here.
+    const fm =
+      'sources: [ { resource: "https://example.com/a" }, "junk", { title: "no resource" }, { resource: "" } ]\n';
+    const facts = parseOkfBundle('demo', b5Concept('fact', 'f_b5mixed', fm)).entities.demo.facts;
+    expect(facts[0]!.okf_sources).toEqual([{ resource: 'https://example.com/a' }]);
+    const tasks = parseOkfBundle('demo', b5Concept('task', 't_b5mixed', fm)).entities.demo.tasks;
+    expect(tasks[0]!.okf_sources).toEqual([{ resource: 'https://example.com/a' }]);
+  });
+
+  it('the # Citations fallback does not fire on a v0.3 bundle', () => {
+    const body = 'Body.\n\n# Citations\n\n- https://legacy.example.com/x\n';
+    expect(
+      parseOkfBundle('demo', b5Concept('fact', 'f_b5cit', '', body)).entities.demo.facts[0]!.okf_sources,
+    ).toEqual([]);
+    // The carried §B1 ruling: an explicit llm-wiki/3 rides the v0.3 path even
+    // when it declares okf_version: 0.2 — the gate holds there too.
+    const files = b5Concept('fact', 'f_b5cit2', '', body);
+    files[0]!.content = `---\nokf_version: 0.2\nprofile: llm-wiki/3\n---\n${ENTITIES_LINE}`;
+    expect(parseOkfBundle('demo', files).entities.demo.facts[0]!.okf_sources).toEqual([]);
+  });
+});
