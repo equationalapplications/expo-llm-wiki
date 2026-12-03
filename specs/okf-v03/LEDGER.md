@@ -1,6 +1,6 @@
 # OKF v0.2 → v0.3 adoption — ledger
 
-In flight: T9 — core v0.3 detection branches (§B1)
+In flight: T10 — core status vocabulary (§B4 storage)
 
 - [x] 1. T1 okf `parseOkfTimestamp` + `isStaleAfter` (§A1) — evidence: commit `a0f467c`; `pnpm -C packages/okf test` 15 files / 206 passed; core 276 files / 3479 passed after okf rebuild
 - [x] 2. T2 okf `deriveTrustTier` currency (§A2) — evidence: commit `91f4c40`; okf 213 passed; core 3479 passed. Owner amendment 2026-12-03: zero current events → `unverified` (commit `98008278`)
@@ -10,7 +10,7 @@ In flight: T9 — core v0.3 detection branches (§B1)
 - [x] 6. T6 okf root-index metadata (§A5; owner note 1) — evidence: commit `119db948`; okf 15 files / 274 passed; typecheck + build clean; golden fixtures untouched (deletion accounting closes byte-identity)
 - [x] 7. T7 okf fixtures golden-v3/edited-v3 + READMEs (§B10) — evidence: commit `22a13b59`; okf 275 tests passed (guard red→green); old trees byte-identical (diff file-list proof); validity windows verified pre-fixture-date
 - [x] 8. T8 core migration v20 + Rust pin 20 (§F) — evidence: commit `c2b5757a`; core 277 files / 3489 passed; core typecheck clean; cargo 136 passed (incl. schema_parity); migrated-vs-fresh parity tested both directions; includes disclosed 2-line type-only fix in parseOkfBundle.ts (T6's parseRootIndexMd widening had left core typecheck red)
-- [ ] 9. T9 core v0.3 detection branches (§B1) — evidence:
+- [x] 9. T9 core v0.3 detection branches (§B1) — evidence: commit `02712d73`; core 278 files / 3501 passed; core typecheck clean; `detectOkfBundleLayout` exported (three 0.3 branches + integer version compare + 0.4 best-effort + non-conforming = no version; four v0.3 gates introduced as the `isV3Bundle` boolean, unwired); V2 regression additions pin version-only 0.1/0.2 and unknown-profile 0.2 branches
 - [ ] 10. T10 core status vocabulary (§B4 storage) — evidence:
 - [ ] 11. T11 core stale_after pair (§B3) — evidence:
 - [ ] 12. T12 core tags/sources/citations gate (§B5) — evidence:
