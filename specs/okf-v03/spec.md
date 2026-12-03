@@ -1,6 +1,6 @@
 # OKF v0.2 → v0.3 adoption (llm-wiki/3)
 
-**Status:** Draft
+**Status:** Draft (owner-reviewed 2026-12-03, refinements 9–14 folded; flips to Reviewed when the Fable review pass clears)
 **Date:** 2026-12-03
 **Intent check:** Rule 6 (honest reporting — trust tiers stop overstating human review after an agent rewrite; unknown statuses stop masquerading as `stable`). Rule 8 (the OKF package keeps its no-runtime-dependencies property; every new parser is hand-rolled in-package). Rule 13 (portability is clean — unknown frontmatter keys and bundle metadata survive round-trip instead of being silently stripped; erasure coverage is extended to the new columns). Rule 10 governs process (this spec, Status line, one PR). Rule 12 is not touched: its four states (live / superseded / forgotten / gone) describe the engine's row lifecycle and are orthogonal to the OKF wire `lifecycle_status`; a concept imported with a foreign `status` value is still exactly one of the four rule-12 states. No benchmark claims are made (rule 11 untriggered).
 
@@ -115,7 +115,7 @@ Recorded by the owner, 2026-12-03:
   Upstream citations).
 
 Review refinements (owner review + builder check, 2026-12-03 — folded
-into §B/§C/§D above; recorded here so the revision trail stays):
+into §B/§C/§D below; recorded here so the revision trail stays):
 
 1. `superseded_by` emits `/`-rooted on llm-wiki/3 (a bare path
    mis-resolves under §6.2 rule 3) and import resolves in-bundle paths
@@ -128,6 +128,8 @@ into §B/§C/§D above; recorded here so the revision trail stays):
    (that column is a scalar actor string) (§B8).
 4. `bundleMetadata` persists per entity in the `{prefix}metadata`
    store; single-entity emission rule; erase covers it (§B7, §D).
+   *(Corrected by refinement 11: the table is `{prefix}meta`, and
+   erasure needs explicit wipe-list entries.)*
 5. `stale_after`/`stale_after_raw` mutual exclusivity enforced by every
    writer; `okf_extra` preserved on engine upserts, replaced on import
    (§B3, §C3).
@@ -140,6 +142,107 @@ into §B/§C/§D above; recorded here so the revision trail stays):
 8. Q4 authorship scoping confirmed, with the interaction pinned: an
    engine rewrite of a formerly host-authored (NULL-actor) row with a
    real content change still stamps and bumps (§C2).
+
+Second review (Opus spec review + Gemini feedback, owner rulings
+2026-12-03 — folded into §B7/§C/§D/§F, Files touched and Test plan;
+the Status stays Draft until the Fable review pass clears):
+
+9. **The `unchanged` set narrows to `title`, `body`, `tags`,
+   `confidence`** (Gemini, accepted with corrected reasoning).
+   `source_ref` / `source_hash` are provenance — export emits them as
+   `sources[].resource` and `source_hash`
+   (`formatOkfBundle.ts:79,84`), not as the text a human verified —
+   and `source_type` is a trust class, excluded for the same reason as
+   `okf_type`. All three still update in the ON CONFLICT SET. Gemini's
+   motivating scenario (re-ingest or move keeps the text, changes the
+   source) does not reach `upsert` today: `ingestDocument` mints fresh
+   `fact_` ids (`IngestionService.ts:962`, `:1165`), no API renames a
+   `sourceRef`, and the one same-id path, host `upsertGraph`, soft-deletes
+   first (refinement 10).
+10. **§C2's no-op guarantee is scoped to the two repository upserts**
+    (option 1). It holds for `EntryRepository.upsert` and
+    `TaskRepository.upsert` called directly. `upsertGraph` soft-deletes
+    every live row of its `sourceRef` before re-writing caller-chosen
+    ids (`IngestionService.ts:825` → `EntryRepository.ts:627`, which
+    sets `updated_at`), so an identical replay still advances
+    `updated_at`. That path keeps its current behavior on purpose: the
+    host outbox feed (DELETE then UPDATE) does not change.
+11. **Bundle metadata lives in `{prefix}meta`, keyed per entity, and
+    is wiped explicitly.** The key-value table is `{prefix}meta`
+    (`MetadataRepository.ts:129`), global, not entity-scoped; the record
+    key is `okf_bundle_metadata:${entityId}`, mirroring
+    `entity_summary:${entityId}`. Entity wipes delete keys by name, so
+    the new key joins both wipe lists (`MaintenanceService.ts:1353-1357`,
+    `forget({ clearAll })`; `ImportExportService.ts:286-292`, import
+    with `merge: false`). A repo-wide grep for `entity_summary:` /
+    `entitySummaryMetaKey` (2026-12-03) found no third wipe or rename
+    site — the other hits are the export read (`:208`), the import write
+    (`:290`) and `getEntitySummary` (`WikiMemory.ts:1127`).
+12. **Heal's direct confidence downgrades stamp the actor and skip
+    no-op rows.** `downgradeStaleInferred` and `downgradeByIds`
+    (`EntryRepository.ts:1078`, `:1108`) bypass `upsert`, so they never
+    filled `generated_by`; a human-verified, NULL-actor row would stay
+    `human-reviewed` after heal changed its confidence — the §C back door.
+    Both now set `generated_by = COALESCE(generated_by,
+    'process:llm-wiki')`, and both touch only rows whose confidence is
+    not already `'tentative'`, so a repeat sweep bumps nothing.
+13. Typo: the refinement header said the folds were "above"; they are
+    below.
+14. **Code survey findings (owner rulings 2026-12-03, folded into §A3,
+    §B2, §B7, §B8, §B11, §C1–§C3, Files touched, Test plan, and the
+    closing known-key note):**
+    a. *§A3 dropped.* `parseFrontmatter` already returns every parsed
+       `key: value` line, unknown keys included
+       (`frontmatter.ts:389-465`); the keys are lost later, when
+       `frontmatterToFact` / `frontmatterToTask`
+       (`parseOkfBundle.ts:206`, `:334`) map only the keys they know.
+       No `captureUnknown` option: `okf_extra` is computed in
+       `parseOkfBundle.ts`.
+    b. *Passthrough is "everything unmapped".* §B8's "minus spec-known
+       keys" contradicted R1: we have no column for some spec-known keys
+       (`description`, the §10.5 Attested Computation keys), so excluding
+       them kept the §11.6 loss. `okf_extra` holds every parsed key the
+       profile does not map to a column or family.
+    c. *Bundle metadata is per entity on the dump.* `parseOkfBundle` only
+       ever returns one entity (`parseOkfBundle.ts:469-473` rejects a
+       multi-entity bundle) and the per-entity `summary` already rides
+       on the dump's entity object, so `bundle_metadata` sits beside it;
+       an optional top-level `dump.bundleMetadata` overrides it for
+       programmatic exports.
+    d. *Plan-time checks resolved.* `EntryRepository.upsertForImport`
+       (`EntryRepository.ts:482-560`) and `TaskRepository.upsertForImport`
+       (`TaskRepository.ts:204-256`) already replace every v0.2 okf column
+       from the dump and bind the dump's `updated_at`, which
+       `frontmatterToFact` fills from `generated.at` first
+       (`parseOkfBundle.ts:214-225`); `formatOkfBundle.ts:96` already
+       emits a full ISO `generated.at`.
+    e. *Task `status` and `resolved_at` are in the task `unchanged` set.*
+       The survey: no engine API changes a task's status;
+       `TaskRepository.upsert` has two callers, both librarian task
+       inserts with fresh `task_` ids and `status: 'pending'`
+       (`librarian/legacy.ts:256-262`, `librarian/ops/apply.ts:327-332`),
+       so its ON CONFLICT branch is unreachable from engine code today;
+       repositories are not exported (`index.ts`); no package outside
+       core uses them; and no test asserts an `updated_at` bump on a
+       status change (`__tests__/repositories/TaskRepository.test.ts`
+       changes only `description`). The deciding fact: the exported task
+       file does change with state — `execution_status` and
+       `resolved_at` on llm-wiki/2 and /3, `status` and `resolved_at` on
+       /1 (`formatOkfBundle.ts:125-129`, `:174-177`) — so a state change
+       is a change to the concept a verifier read. Both join the task
+       tuple; the deletion tombstone stays out.
+    f. *§B2 strictness covers every legacy pre-match.* Today the edge
+       builder tries a direct map lookup — full bundle path, `./`-form,
+       and the entity-relative aliases `addPathAliases` registers
+       (`parseOkfBundle.ts:92-106`) — *before* file-relative resolution
+       (`:421-450`). For a v0.3 bundle all of that is off, not only the
+       bundle-root fallback.
+    g. *The ingest stamp needs a flag.* `ingestDocument` writes through
+       `upsertGraphCore` (`IngestionService.ts:656`, called at `:1058`),
+       the same function host `upsertGraph` uses
+       (`WikiMemory.ts:1389`), so it gains an internal authorship flag.
+       The two librarian task inserts are engine-authored and are
+       stamped too.
 
 ## Proposed change
 
@@ -165,14 +268,14 @@ parameter is supplied).
    When absent/null, all events are current (R2 proof above). The
    `human:` prefix rule is unchanged; v0.3 §7's `team:` scheme and
    unknown schemes are non-human automatically.
-3. **Unknown-key capture in `parseFrontmatter`.** New optional options
-   parameter `{ captureUnknown?: boolean }`; when set, the result gains
-   `unknown: Record<string, OkfFrontmatterValue>` holding every parsed
-   `key: value` line the caller drops. Default off — existing callers see
-   no change. (Lines that match no `key: value` shape at all are still
-   skipped, as today.) Flow values rejected for anchors/aliases or
-   over-deep nesting keep today's preserve-as-key-with-null behavior and
-   land in `unknown` as `null`.
+3. **No parser change for unknown keys (refinement 14a).**
+   `parseFrontmatter` already returns every parsed `key: value` line,
+   unknown keys included; the earlier `captureUnknown` option is dropped.
+   Unknown-key extraction happens in core (§B8). Lines that match no
+   `key: value` shape are still skipped, as today, and flow values
+   rejected for anchors/aliases or over-deep nesting keep today's
+   preserve-as-key-with-null behavior, so they reach `okf_extra` as
+   `null`.
 4. **Nested-family preservation.** `OkfSource`, `OkfGenerated`,
    `OkfVerifiedEntry` (and the task-side mirrors) gain TS index
    signatures (`[key: string]: unknown`) so unknown nested keys typecheck;
@@ -201,10 +304,17 @@ parameter is supplied).
    0.2-or-earlier or no version.
 2. **Path resolution (§6).** The edge builder resolves both in-bundle
    forms: a `/`-prefixed target strips the slash and resolves from the
-   bundle root (new aliases in `addPathAliases`); a bare target keeps
-   file-directory resolution first, then — only when the bundle declares
-   0.2-or-earlier or no version — falls back to the bundle root (§12.1).
-   Export keeps emitting file-relative links (v0.3 no longer recommends a
+   bundle root (an exact full-path lookup); a bare target resolves from
+   the concept file's directory. On a v0.3 bundle those are the only two
+   forms (§6.2, strict). Every legacy pre-match is gated to bundles that
+   declare 0.2-or-earlier or no version (refinement 14f): the direct
+   map lookup that today runs *before* file-relative resolution — full
+   bundle path, `./`-form, and the entity-relative aliases
+   `addPathAliases` registers (`parseOkfBundle.ts:92-106`, used at
+   `:421-450`) — and the §12.1 bundle-root fallback. On those older
+   bundles the current order and results stay byte-identical (golden-v1,
+   golden-v2 and legacy-profile-0 are the regression guard). Export
+   keeps emitting file-relative links (v0.3 no longer recommends a
    form). URI-scheme targets stay excluded, as today.
 3. **`stale_after` (§5.5).** Import: `YYYY-MM-DD` and offset-bearing RFC
    3339 datetimes parse to epoch ms into the existing `stale_after`
@@ -244,26 +354,48 @@ parameter is supplied).
    unknown `type` *values* are unaffected — §4.1 requires consumers to
    accept unknown types.)
 7. **Bundle metadata round-trip (§8.1).** `parseOkfBundle` copies the
-   root-index `metadata` record (A5) onto the result dump as
-   `bundleMetadata`, and import persists it **in SQLite** — per entity,
-   in the existing `{prefix}metadata` key-value store (key
-   `okf_bundle_metadata`), not only on the transient dump object
+   root-index `metadata` record (A5) onto the dump's **entity object**
+   as `bundleMetadata`, beside `summary` (refinement 14c) —
+   `parseOkfBundle` only ever returns one entity
+   (`parseOkfBundle.ts:469-473`), and the entity object is what import
+   and export already carry per entity, so the JSON `exportDump` /
+   `importDump` round-trip carries it too. Import persists it **in SQLite** — per entity,
+   in the existing `{prefix}meta` key-value table (key
+   `okf_bundle_metadata:${entityId}`, JSON object; refinement 11), not
+   only on the transient dump object
    (owner review fix 4): a dump that never round-trips through the DB
    would otherwise drop the root index's frontmatter and break the
    §8.1 MUST. Re-importing an entity overwrites the stored record (the
-   latest bundle wins). `formatOkfBundle` emits it on the bundle-root
+   latest bundle wins); the write follows the entity summary's rule
+   exactly (`ImportExportService.ts:289-293`): set when the dump carries
+   metadata, delete when it does not and the import is `merge: false`,
+   keep otherwise; export reads it back onto the entity object.
+   `formatOkfBundle` emits it on the bundle-root
    index for every profile (the MUST is not version-gated), excluding
-   `okf_version`/`profile`, which the builder re-derives. Because a
-   store may hold entities from different bundles (INTENT rule 3),
-   metadata is emitted only when the dump contains exactly one entity
-   that has a stored record; multi-entity dumps emit no bundle
-   metadata rather than fabricate a merge. Callers that construct
-   dumps programmatically can set `bundleMetadata` directly, which
-   overrides the stored record for that export.
+   `okf_version`/`profile`, which the builder re-derives. Emission
+   order: a top-level `dump.bundleMetadata`, when set, wins — the
+   override for callers that build dumps programmatically; otherwise,
+   because a store may hold entities from different bundles (INTENT
+   rule 3), the entity record is emitted only when the dump contains
+   exactly one entity carrying one; a multi-entity dump without the
+   override emits no bundle metadata rather than fabricate a merge.
+   Import reads only the entity-level field; a top-level
+   `bundleMetadata` on an imported dump is ignored.
 8. **`okf_extra` (§4.1).** New TEXT JSON column `okf_extra` on `entries`
-   and `tasks` (R3, migration v20, see F). Import: unknown keys (A3)
-   minus the keys this profile consumes (frontmatter-to-row mapping) and
-   minus spec-known keys, stored as one JSON object. Nested extras have
+   and `tasks` (R3, migration v20, see F). Import: every parsed
+   top-level frontmatter key that `core-llm-wiki` does not map to a
+   dedicated column or family (refinement 14b), stored as one JSON
+   object. That includes spec-known OKF v0.3 keys with no column — e.g.
+   `description` and the §10.5 Attested Computation keys (`runtime`,
+   `parameters`, `computation`, `executor`, `attester`) — so nothing a
+   bundle carries is lost on round-trip (R1, v0.3 §4.1). The mapped set
+   is exactly the keys `frontmatterToFact` / `frontmatterToTask` read for that route
+   (the profile's own keys plus `type`, `title`, `tags`, `timestamp`,
+   `resource`, `status`, `stale_after`, `generated`, `verified`,
+   `sources`, `usage_window`, `superseded_by`); the plan lists it once as
+   a constant shared by import and the §13 docs. On export, extras are
+   spread first and the builder's own keys win, so an extra can never
+   shadow a mapped key. Nested extras have
    two homes, pinned (owner review 2026-12-03, fix 3): `sources[]`,
    `verified[]`, and `usage_window` extras are stored **inline** in the
    `okf_sources` / `okf_verified` / `okf_usage_window` JSON columns,
@@ -319,10 +451,14 @@ parameter is supplied).
     `generated.at → timestamp → updated_at → now`,
     `parseOkfBundle.ts:215-225`), so a 2025 human-verified concept
     imports with `updated_at` in 2025 and its verification stays
-    current. Plan-time verification: confirm the import INSERT binds
-    the mapped `updated_at` (not a fresh `Date.now()`) on entries and
-    tasks; if it does not, that is a bug this profile fixes, with a
-    test.
+    current. Verified (refinement 14d): the import write binds the
+    mapped `updated_at`, not a fresh `Date.now()` —
+    `EntryRepository.upsertForImport` (`EntryRepository.ts:482-560`)
+    binds `fact.updated_at` and sets `updated_at = excluded.updated_at`;
+    `TaskRepository.upsertForImport` (`TaskRepository.ts:204-256`) does
+    the same with the import's `updatedAt`. The emission side is
+    `formatOkfBundle.ts:96` (full ISO via `isoOrFallback`). The
+    historical-import test below pins both.
 
 ### C. Engine write paths — `generated.at` advances on rewrites (R4)
 
@@ -331,7 +467,7 @@ Today `EntryRepository.upsert` (`EntryRepository.ts:257`, ON CONFLICT at
 columns from the SET clause, so a librarian/heal rewrite of a fact whose
 `generated_by` is NULL leaves `generated` absent on export — and under
 v0.3 §5.3 an absent `generated` makes *all* `verified` events current,
-recreating the sticky tier through the back door. Fix, in two parts:
+recreating the sticky tier through the back door. Fix:
 
 1. **Engine-authored content writes stamp the actor when their fact has
    none.** The rule is authorship, not a site list (builder check
@@ -345,7 +481,21 @@ recreating the sticky tier through the back door. Fix, in two parts:
    facts), `supersede()` with a host-supplied replacement, and
    `WriteService` (writes events, not facts) stay out — stamping them
    would falsely assert engine authorship of host text (INTENT rule 6).
-   The exact stamp sites are enumerated in the plan. The actor string is
+   Stamp sites (refinement 14g): librarian facts — `librarian/legacy.ts:225`;
+   the ops-apply `insert()` helper (`librarian/ops/apply.ts:169-181`),
+   which writes ADD facts, the supersede replacement (`:297`, before
+   `supersedeInTx` at `:299`) and the contradicts-document draft
+   (`:290`); and the in-place UPDATE at `:262`, whose existing NULL
+   actor the §C2 COALESCE fills — heal's
+   new facts (`MaintenanceService.ts:2175`) and downgrades (§C4);
+   ingest's partial path (`IngestionService.ts:1213`); and ingest's full
+   path, which writes through `upsertGraphCore` — the function host
+   `upsertGraph` also uses (`WikiMemory.ts:1389`) — so `upsertGraphCore`
+   gains an internal authorship flag: `true` from `ingestDocument`
+   (`IngestionService.ts:1058`), `false` from host `upsertGraph`. The
+   flag is not public API. The two librarian task inserts
+   (`librarian/legacy.ts:256-262`, `librarian/ops/apply.ts:327-332`) are
+   engine-authored and stamped the same way. The actor string is
    the one the v0.2 spec (§4.7 of the 2026-08-14 design) already named
    as the caller-set default. Callers that set an explicit actor are
    never overwritten, and a row that already carries a foreign actor
@@ -358,10 +508,11 @@ recreating the sticky tier through the back door. Fix, in two parts:
    excluded.col` — never `=`, so a NULL column cannot evaluate falsy
    and cause a phantom bump), with `tags` compared in its deterministic
    serialized form (the bind path already JSON-stringifies it). For
-   entries the compared set is title, body, tags, confidence,
-   source_type, source_hash, source_ref — the fields an engine rewrite
-   can change; `okf_type` is deliberately excluded (typing metadata,
-   not content). Then:
+   entries the compared set is title, body, tags, confidence — the text
+   a verifier read and its stated certainty; `okf_type`, `source_type`,
+   `source_hash` and `source_ref` are deliberately excluded (typing,
+   trust class and provenance, not content — refinement 9); all four
+   still update normally in the ON CONFLICT SET. Then:
    `updated_at = CASE WHEN unchanged THEN entries.updated_at ELSE
    excluded.updated_at END` and
    `generated_by = CASE WHEN unchanged THEN entries.generated_by ELSE
@@ -371,23 +522,60 @@ recreating the sticky tier through the back door. Fix, in two parts:
    de-current a human verification (§5.3). A rewrite with a real
    content change bumps `updated_at` and — per §C1 — still stamps a
    NULL-actor row, including a formerly host-authored one. Task mirror:
-   the same conditional CASE in `TaskRepository.upsert` over the task's
-   content columns (description/title and priority; execution status,
-   `resolved_at`, and deletion tombstones are state, not content, and
-   do not count). Plan pins the exact column lists against both
-   upserts.
+   the same conditional CASE in `TaskRepository.upsert` over
+   `description`, `priority`, `status` and `resolved_at`; the deletion
+   tombstone (`deleted_at`) does not count. Execution `status` and
+   `resolved_at` are in the tuple because the exported task file
+   carries them — `execution_status` and `resolved_at` on llm-wiki/2
+   and /3, `status` and `resolved_at` on /1 (`formatOkfBundle.ts:125-129`,
+   `:174-177`) — so a state change is a change to the concept a
+   verifier read, and a real transition keeps advancing `updated_at` as
+   it does today. What the survey found (refinement 14e): no engine API
+   changes a task's status; `TaskRepository.upsert`'s only callers are
+   the two librarian task inserts, which mint fresh `task_` ids with
+   `status: 'pending'`, so its ON CONFLICT branch is unreachable from
+   engine code today; repositories are not exported from the package;
+   and no test asserts a bump on a status change. The tuple therefore
+   changes no shipped behavior — it fixes the rule for the first caller
+   that reuses an id. The outbox payload of both upserts reports the
+   persisted `updated_at` / `generated_by` (the gated values), not the
+   caller's.
+   *Scope of the guarantee (refinement 10):* the no-op holds for
+   `EntryRepository.upsert` and `TaskRepository.upsert` themselves.
+   `upsertGraph` soft-deletes its `sourceRef`'s live rows (which sets
+   `updated_at`) before re-writing the same ids, so an identical
+   `upsertGraph` replay still advances `updated_at`. That is deliberate
+   and unchanged: the host outbox feed keeps its DELETE-then-UPDATE
+   shape. It touches trust only for a row that carries an actor; host
+   `upsertGraph` rows are not stamped (§C1).
 3. **`okf_extra` and the freshness pair in `upsert` (owner review fix
    5b).** In-place engine content writes preserve the row's `okf_extra`
    (§4.1: the producer that modifies a file keeps the keys it does not
    know) — the column stays out of the ON CONFLICT SET exactly like the
    v0.2 okf columns. Bundle-import writes set `okf_extra` and
    `stale_after_raw` from the wire instead of preserving (the wire is
-   the source of truth for a re-imported concept). Plan-time
-   verification: pin how the import path updates the v0.2 okf columns
-   on an *existing* row today (`EntryRepository.upsert` binds them
-   INSERT-only; `TaskRepository.upsert` has an importing branch at
-   `TaskRepository.ts:182-190`) and give entries and tasks the same
-   replace-on-import rule for the two new columns.
+   the source of truth for a re-imported concept). Verified (refinement
+   14d): the import path already replaces every v0.2 okf column on an
+   *existing* row — `EntryRepository.upsertForImport`
+   (`EntryRepository.ts:482-560`) and `TaskRepository.upsertForImport`
+   (`TaskRepository.ts:204-256`) SET each one `= excluded.<col>` — while
+   `EntryRepository.upsert` / `TaskRepository.upsert` bind them
+   INSERT-only. The two new columns follow the same split: `= excluded`
+   in both `upsertForImport`s, INSERT-only in both `upsert`s.
+4. **Heal's direct confidence downgrades (refinement 12).**
+   `downgradeStaleInferred` and `downgradeByIds`
+   (`EntryRepository.ts:1078`, `:1108`) change content (`confidence` is
+   in the compared set) without going through `upsert`. Both set
+   `generated_by = COALESCE(generated_by, 'process:llm-wiki')` beside
+   the `updated_at` bump, and both touch only rows whose confidence is
+   not already `'tentative'` (`downgradeStaleInferred` already selects
+   `confidence = 'inferred'`; `downgradeByIds` gains the filter and uses
+   `RETURNING` so it publishes outbox UPDATEs only for rows it changed).
+   Heal's `heal_downgraded` receipts keep their documented meaning —
+   the model's verdict was applied (`MaintenanceService.ts:1805-1807`)
+   — so a verdict against an already-tentative fact still gets an
+   `applied` receipt; only the row write and its outbox event are
+   skipped.
 
 DAO discipline (`docs/okf-profile.md`, v0.2 design §8): this is a
 *knowledge-content* write, so touching `generated_by` alongside the
@@ -412,19 +600,29 @@ covers them by construction; the spec pins it and the tests prove it:
   neither column can leak through `exportDump`'s default path.
 - `runPrune` hard-deletes the rows; `erase()` (secure_delete ON, prune
   with `softDeletedAll`, wrapped VACUUM) removes the bytes; the erase
-  report's verification already covers row-level removal. Test: import a
-  bundle carrying `okf_extra` + an unparseable `stale_after`, erase, then
-  assert zero rows with non-NULL values in either column and the report
-  verified. The stored bundle-metadata record (§B7) is entity-scoped in
-  the `{prefix}metadata` table, so entity-scoped `forget()` and
-  `erase()` cover it with the entity's other metadata rows; the erase
-  test asserts the record is gone alongside the columns.
+  report's verification already covers row-level removal.
+- The stored bundle-metadata record (§B7) is **not** covered by
+  construction (refinement 11). It is one row of the global `{prefix}meta`
+  table under `okf_bundle_metadata:${entityId}`; `erase()` acts only on
+  forgotten rows, and entity wipes delete `meta` keys by name. So the key
+  joins both wipe lists beside `entity_summary:${entityId}`:
+  `forget({ clearAll: true })` (`MaintenanceService.ts:1357`) and
+  `importDump` with `merge: false` when the dump carries no metadata
+  (`ImportExportService.ts:292`). The secure-delete `erase()` then takes
+  the deleted row's bytes with the rest. Single-fact and source-scoped
+  `forget()` leave it: the record belongs to the entity, not to a fact.
+- Test: import a bundle carrying `okf_extra`, an unparseable
+  `stale_after` and root-index metadata → `forget({ clearAll: true })`
+  → `erase()` → assert zero rows with non-NULL `okf_extra` /
+  `stale_after_raw`, no `okf_bundle_metadata:${entityId}` key, and the
+  report verified. A second case: `importDump(merge: false)` of a dump
+  without metadata removes the key.
 
 ### E. Profile documentation — `docs/okf-profile.md`
 
 - New **§13 "llm-wiki/3 — OKF v0.3 conformance"**: the consumer-rule
   changes (B2–B6), the passthrough contract (B7–B8, with the
-  known-key list made explicit so "unknown" is decidable), the
+  mapped-key list made explicit so "unmapped" is decidable), the
   `generated_by` stamping rule (C), `superseded_by` path-form emission
   (B9) and the superseded_by-is-our-entry-id deviation note for /1 and /2,
   and the extension-key policy: our profile-defined keys keep their names
@@ -454,7 +652,7 @@ ALTER TABLE {prefix}tasks  ADD COLUMN okf_extra TEXT;
 
 No indexes (JSON/verbatim columns; no filter queries are added). Both
 columns nullable; NULL = nothing to preserve. Bundle-metadata
-persistence (§B7) reuses the existing `{prefix}metadata` key-value
+persistence (§B7) reuses the existing `{prefix}meta` key-value
 table — no additional column; R3 holds with v20 as written.
 
 Release shape (R2): `feat(okf):` minor for `@equationalapplications/core-okf`
@@ -472,36 +670,42 @@ v0.1-only readers (same rationale as the v0.2 flip).
 
 - `packages/okf/src/v02-helpers.ts` — `deriveTrustTier` second parameter; `parseStaleAfter` refactor onto `parseOkfTimestamp`
 - `packages/okf/src/v03-helpers.ts` *(new)* — `parseOkfTimestamp`
-- `packages/okf/src/frontmatter.ts` — `captureUnknown` option
 - `packages/okf/src/index-md.ts` — root-index metadata parse/emit
 - `packages/okf/src/types.ts` — v0.3 surface, index signatures on nested families
 - `packages/okf/src/index.ts` — exports
 - `packages/okf/fixtures/golden-v3/**`, `fixtures/SHA256SUMS`, `fixtures/README.md`
 - `packages/okf/README.md`, `packages/okf/package.json` (description only — never a `version` field)
 - `packages/core/src/db/schema.ts`, `packages/core/src/db/migrations.ts` — migration v20, both places
-- `packages/core/src/types.ts` — `WikiFact`/`WikiTask` widening, `bundleMetadata` on dump, `okf_extra`/`stale_after_raw` fields
-- `packages/core/src/repositories/EntryRepository.ts`, `TaskRepository.ts` — hydration (`stale_after_raw`, `okf_extra`, `generatedAt` into `deriveTrustTier`), upsert COALESCE
-- `packages/core/src/repositories/MetadataRepository.ts` — bundle-metadata persistence (`okf_bundle_metadata` key, §B7)
+- `packages/core/src/types.ts` — `WikiFact`/`WikiTask` widening, `bundleMetadata` on the dump's entity object plus the optional top-level override, `okf_extra`/`stale_after_raw` fields
+- `packages/core/src/repositories/EntryRepository.ts`, `TaskRepository.ts` — hydration (`stale_after_raw`, `okf_extra`, `generatedAt` into `deriveTrustTier`), upsert COALESCE gated on `title`/`body`/`tags`/`confidence` (§C2); heal downgrades stamp and skip already-tentative rows (§C4)
+- `packages/core/src/repositories/MetadataRepository.ts` — `bundleMetadataMetaKey(entityId)` → `okf_bundle_metadata:${entityId}` in `{prefix}meta` (§B7)
+- `packages/core/src/services/MaintenanceService.ts` — `forget({ clearAll })` wipe list gains the key (§D)
+- `packages/core/src/services/ImportExportService.ts` — import sets/deletes the key on the summary's rule; export reads it (§B7, §D)
 - `packages/core/src/db/okf-trust-writes.ts` — extras-preserving trust append (C landmine)
-- `packages/core/src/utils/parseOkfBundle.ts` — detection, path resolution, stale_after/status/tags, okf_extra capture, metadata, type-less skip
+- `packages/core/src/utils/parseOkfBundle.ts` — detection, path resolution (v0.3 strict; legacy pre-matches gated to ≤0.2), stale_after/status/tags, `okf_extra` = every unmapped key (one mapped-key constant), per-entity bundle metadata, type-less skip
 - `packages/core/src/utils/formatOkfBundle.ts` — default flip, metadata emission, raw stale_after emission, superseded_by path form (v3), extras re-emission
-- `packages/core/src/services/` — generated_by stamping at the content-write sites (C1)
+- `packages/core/src/services/` — generated_by stamping at the content-write sites (C1), including the internal authorship flag on `IngestionService.upsertGraphCore` and the two librarian task inserts
 - `docs/okf-profile.md` — §13, §14, §10 update, changelog
-- Tests: `packages/okf/__tests__/v03-helpers.test.ts` *(new)*, `v02-helpers.test.ts`, `frontmatter.test.ts`, `index-md.test.ts`; `packages/core/__tests__/okfProfileConformance.test.ts`, `okfVersionInterop.test.ts`, `parseOkfBundleV2.test.ts` / new `parseOkfBundleV3.test.ts`, `formatOkfBundleV2.test.ts` / new `formatOkfBundleV3.test.ts`, `daoDiscipline.test.ts`, `okfTrustWrites.test.ts`, and an erase-coverage test
+- Tests: `packages/okf/__tests__/v03-helpers.test.ts` *(new)*, `v02-helpers.test.ts`, `index-md.test.ts`; `packages/core/__tests__/okfProfileConformance.test.ts`, `okfVersionInterop.test.ts`, `parseOkfBundleV2.test.ts` / new `parseOkfBundleV3.test.ts`, `formatOkfBundleV2.test.ts` / new `formatOkfBundleV3.test.ts`, `daoDiscipline.test.ts`, `okfTrustWrites.test.ts`, and an erase-coverage test
 
 ## Test plan
 
 **core-okf unit (new + extended):**
 - `parseOkfTimestamp`: date-only (UTC midnight, calendar-invalid rejected), `…Z`, `…+05:30`, fractional seconds, offset-less datetime rejected, garbage rejected, quoted-vs-native equivalence.
 - `deriveTrustTier(verified, generatedAt)`: current human ⇒ human-reviewed; pre-rewrite human + post-rewrite process ⇒ machine-confirmed (the §5.3 example); 1-arg calls reproduce today's sticky results exactly (R2 regression); unparseable event `at` ignored for tiering; bare mapping accepted.
-- `captureUnknown`: known keys stay typed, unknown top-level and unknown-inside-`sources[]` keys captured; anchor/alias-rejected flow values land as `null`; default-off unchanged.
 - `buildRootIndexMd`/`parseRootIndexMd` metadata round-trip, including `x-` keys.
 
 **core conformance + interop:**
 - `golden-v3` round-trip: lossless across the fidelity table — extras (top-level and nested), bundle metadata, `/`-rooted and relative links producing identical edges, unknown status, unparseable + RFC 3339 stale_after, scalar tags, deprecated concept with `superseded_by` path, `team:` verifier, type-less file skipped.
 - Detection branches: explicit llm-wiki/3, version-only 0.3, unknown-profile 0.3, and each existing branch unchanged (regression).
 - §12.1 fallback: a v0.2 bundle's bare path that misses file-dir resolution resolves from bundle root; a v0.3 bundle's miss does **not** (spec limits the fallback to earlier versions).
-- Erase coverage (D): import-with-extras → erase → verified, zero residual rows, stored bundle-metadata record gone.
+- v0.3 strictness (§B2, refinement 14f): in a v0.3 bundle, an entity-relative bare link (`facts/x.md` from `entities/e/facts/f.md`) and a bare full-path link (`entities/e/facts/x.md`) produce no edge, while the `/`-rooted and file-relative forms do; the same links in a v0.2 bundle resolve exactly as today.
+- Passthrough breadth (§B8, refinement 14b): a concept carrying `description`, the §10.5 Attested Computation keys and an `x-` key keeps all of them through import → export; no mapped key lands in `okf_extra`, and an extra cannot shadow a mapped key on export.
+- Ingest stamping (§C1, refinement 14g): `ingestDocument` rows carry `process:llm-wiki`; host `upsertGraph` rows carry no actor; librarian tasks are stamped.
+- Task tuple (§C2, refinement 14e): a direct `TaskRepository.upsert` replay with identical `description`/`priority`/`status`/`resolved_at` leaves `updated_at` alone; a `pending → done` change advances it.
+- Erase coverage (D): import-with-extras → `forget({ clearAll: true })` → `erase()` → verified, zero residual rows, no `okf_bundle_metadata:${entityId}` key; `importDump(merge: false)` without metadata removes the key.
+- Narrowed `unchanged` set (§C2, refinement 9): an `upsert` that changes only `source_ref`/`source_hash`/`source_type` writes them but leaves `updated_at` and `generated_by` untouched; a `confidence`-only change bumps and stamps.
+- Heal downgrades (§C4): both paths stamp a NULL actor and de-current a prior human verification; a second sweep / repeated verdict on an already-tentative row leaves `updated_at` unchanged and publishes no outbox UPDATE, while the `heal_downgraded` receipt is still emitted.
 - Same-day precision (§B11): human-verified at 10:00Z, librarian-rewritten at 14:00Z → re-import is `machine-confirmed`, never `human-reviewed`.
 - Historical import (§B11): a 2025 human-verified concept imports with `updated_at` in 2025 and stays `human-reviewed` on re-read.
 - Bundle metadata survives the DB round-trip (§B7): import → reopen → `exportDump` re-emits the root-index frontmatter; multi-entity dumps emit none.
@@ -512,7 +716,7 @@ v0.1-only readers (same rationale as the v0.2 flip).
 
 ## Out of scope (explicitly)
 
-- Attested Computation runtime (executor/attester/receipts) — v0.3 §10.5 stays informative; our import deferral is unchanged.
+- Attested Computation runtime (executor/attester/receipts) — v0.3 §10.5 stays informative; no runtime is built. Its contract fields now pass through `okf_extra` (§B8), so only the runtime stays deferred.
 - Edges from `superseded_by` (§6.4) and read-side "follow the successor" filtering.
 - `okf_version` negotiation (§12.2 upstream-defers the protocol space).
 - The `crates/graphrag-core` Rust parity port of `deriveTrustTier`/stale logic — unused experiment, untouched here; its parity comment goes stale, noted for a future cleanup of that crate.
@@ -545,6 +749,10 @@ v0.1-only readers (same rationale as the v0.2 flip).
   repo tree (verified 2026-12-03).
 
 Implementation reference: commit `f097ae8ef3` (the finalized text) is
-normative for plan and implementation. The §13 known-key list is
-"upstream §4/§5/§8/§10 keys + profile-defined keys"; every other parsed
-key is preserved (the conservative reading, blessed 2026-12-03).
+normative for plan and implementation. The §13 mapped-key list is the
+keys `core-llm-wiki` maps to a dedicated column or family (§B8); every
+other parsed key is preserved in `okf_extra`, spec-known or not — e.g.
+`description` and the §10.5 Attested Computation keys (refinement 14b,
+owner ruling 2026-12-03; it supersedes the earlier "upstream keys +
+profile-defined keys" wording, which would have dropped spec-known keys
+that have no column).
