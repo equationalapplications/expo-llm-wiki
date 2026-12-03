@@ -3,6 +3,7 @@ import {
   deriveTrustTier,
   isStaleAfter,
   parseVerifiedFlexible,
+  parseSourcesFlexible,
   formatSourcesJson,
   formatVerifiedJson,
   latestVerified,
@@ -134,6 +135,53 @@ describe('parseVerifiedFlexible', () => {
   });
   it('returns empty list for unrecognized shape', () => {
     expect(parseVerifiedFlexible('not-a-shape' as any)).toEqual([]);
+  });
+});
+
+// --- OKF v0.3 §A4: parseSourcesFlexible (spec okf-v03 §A4, refinement 26) ---
+describe('parseSourcesFlexible', () => {
+  it('wraps a bare mapping into a one-source list (§11.2 rule 2)', () => {
+    const mapping = { resource: 'https://example.com/a', title: 'Example' };
+    expect(parseSourcesFlexible(mapping)).toEqual({ sources: [mapping], ignored: 0 });
+  });
+  it('keeps list entries that are mappings with a non-empty string resource, in order', () => {
+    const a = { resource: 'https://example.com/a' };
+    const b = { resource: './facts/b.md', usage_count: 3 };
+    expect(parseSourcesFlexible([a, b])).toEqual({ sources: [a, b], ignored: 0 });
+  });
+  it('ignores and counts a string entry (§11.2 rule 3)', () => {
+    expect(parseSourcesFlexible(['https://example.com/a'])).toEqual({ sources: [], ignored: 1 });
+  });
+  it('ignores and counts an entry without resource (§5.1 REQUIRED)', () => {
+    expect(parseSourcesFlexible([{ title: 'no resource' }])).toEqual({ sources: [], ignored: 1 });
+  });
+  it('ignores and counts an entry whose resource is empty or not a string', () => {
+    expect(parseSourcesFlexible([{ resource: '' }])).toEqual({ sources: [], ignored: 1 });
+    expect(parseSourcesFlexible([{ resource: 42 }])).toEqual({ sources: [], ignored: 1 });
+  });
+  it('counts every ignored entry in a mixed list', () => {
+    const good = { resource: 'https://example.com/a' };
+    expect(parseSourcesFlexible(['x', good, { title: 'n' }, null, good])).toEqual({
+      sources: [good, good],
+      ignored: 3,
+    });
+  });
+  it('a bare mapping without a valid resource is the one item — ignored and counted', () => {
+    expect(parseSourcesFlexible({ title: 'no resource' })).toEqual({ sources: [], ignored: 1 });
+  });
+  it('keeps the full entry object — extras are not stripped (refinement 47)', () => {
+    const entry = { resource: 'https://example.com/a', x_custom: 'kept' };
+    const { sources } = parseSourcesFlexible([entry]);
+    expect(sources[0]).toBe(entry);
+  });
+  it('[] stays empty', () => {
+    expect(parseSourcesFlexible([])).toEqual({ sources: [], ignored: 0 });
+  });
+  it('null / undefined / non-object shapes are absent — nothing ignored', () => {
+    expect(parseSourcesFlexible(null)).toEqual({ sources: [], ignored: 0 });
+    expect(parseSourcesFlexible(undefined)).toEqual({ sources: [], ignored: 0 });
+    expect(parseSourcesFlexible('junk' as any)).toEqual({ sources: [], ignored: 0 });
+    expect(parseSourcesFlexible(42 as any)).toEqual({ sources: [], ignored: 0 });
   });
 });
 

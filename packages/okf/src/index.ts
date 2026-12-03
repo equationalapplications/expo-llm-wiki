@@ -31,6 +31,7 @@ export {
   deriveTrustTier,
   isStaleAfter,
   parseVerifiedFlexible,
+  parseSourcesFlexible,
   formatSourcesJson,
   formatVerifiedJson,
   latestVerified,

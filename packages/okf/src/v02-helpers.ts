@@ -87,6 +87,42 @@ export function parseVerifiedFlexible(value: unknown): OkfVerified {
   return [];
 }
 
+/**
+ * OKF v0.3 §A4 (spec okf-v03, refinement 26): mirror of
+ * `parseVerifiedFlexible`. §11.2 rule 2: `sources` may be a bare mapping —
+ * one item ⇒ a list with one item. An entry is kept only when it is a
+ * mapping whose REQUIRED `resource` is a non-empty string (§5.1, §11.2
+ * rule 3); every other entry is ignored and counted in `ignored` so a
+ * consumer can report the count (§B13 `sources_entry_invalid`). `null`,
+ * `undefined` and unrecognizable shapes are absent — nothing to keep,
+ * nothing to count. The kept entries are the caller's own objects,
+ * unmodified (extras ride along; refinement 47).
+ */
+export function parseSourcesFlexible(value: unknown): { sources: OkfSource[]; ignored: number } {
+  const isValidSource = (v: unknown): v is OkfSource =>
+    !!v &&
+    typeof v === 'object' &&
+    !Array.isArray(v) &&
+    typeof (v as any).resource === 'string' &&
+    (v as any).resource !== '';
+  if (value == null) return { sources: [], ignored: 0 };
+  if (Array.isArray(value)) {
+    const sources: OkfSource[] = [];
+    let ignored = 0;
+    for (const entry of value) {
+      if (isValidSource(entry)) sources.push(entry);
+      else ignored += 1;
+    }
+    return { sources, ignored };
+  }
+  // A bare mapping is the one item of §11.2 rule 2: the same per-entry
+  // rule decides keep vs ignore-and-count. Anything else (a scalar) is
+  // not an entry — absent, like parseVerifiedFlexible.
+  if (isValidSource(value)) return { sources: [value], ignored: 0 };
+  if (typeof value === 'object') return { sources: [], ignored: 1 };
+  return { sources: [], ignored: 0 };
+}
+
 export function formatVerifiedJson(entries: OkfVerified): string {
   // Sort by Date.parse() instant so different ISO 8601 offsets don't re-order
   // (lexical sort put `2026-01-01T00:00:00-08:00` before `2026-01-01T05:00:00Z`,
