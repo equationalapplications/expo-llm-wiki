@@ -1,12 +1,12 @@
 # OKF v0.2 → v0.3 adoption — ledger
 
-In flight: T5 — okf `parseSourcesFlexible` + surface (§A4, §A6)
+In flight: T6 — okf root-index metadata (§A5; owner note 1)
 
 - [x] 1. T1 okf `parseOkfTimestamp` + `isStaleAfter` (§A1) — evidence: commit `a0f467c`; `pnpm -C packages/okf test` 15 files / 206 passed; core 276 files / 3479 passed after okf rebuild
 - [x] 2. T2 okf `deriveTrustTier` currency (§A2) — evidence: commit `91f4c40`; okf 213 passed; core 3479 passed. Owner amendment 2026-12-03: zero current events → `unverified` (commit `98008278`)
 - [x] 3. T3 okf parser comments/indentation/raw/issues/anchors (§A3a–f) — evidence: commit `96cf3de2`; okf 15 files / 231 passed; core 3478/3479 — one ruled interim failure (`sourcePointers.test.ts` pins old hoisting; T4's block grammar restores it)
 - [x] 4. T4 okf parser block level + rawBlocks (§A3c, §A7) — evidence: commit `11ce0515`; okf 15 files / 255 passed; core 3479/3479 (sourcePointers healed at original expectations, no test edit); core typecheck clean
-- [ ] 5. T5 okf `parseSourcesFlexible` + surface (§A4, §A6) — evidence:
+- [x] 5. T5 okf `parseSourcesFlexible` + surface (§A4, §A6) — evidence: commit `3bc58c17`; okf 15 files / 265 passed; typecheck clean; purely additive (86 insertions, 0 deletions)
 - [ ] 6. T6 okf root-index metadata (§A5; owner note 1) — evidence:
 - [ ] 7. T7 okf fixtures golden-v3/edited-v3 + READMEs (§B10) — evidence:
 - [ ] 8. T8 core migration v20 + Rust pin 20 (§F) — evidence:
