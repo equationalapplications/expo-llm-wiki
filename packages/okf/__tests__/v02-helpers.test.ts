@@ -56,14 +56,14 @@ describe('deriveTrustTier', () => {
       ),
     ).toBe('machine-confirmed');
   });
-  it('an event whose at does not parse is ignored for tiering (kept as history)', () => {
+  it('an event whose at does not parse is ignored for tiering — unverified when nothing is current', () => {
     const gen = new Date('2026-06-01T00:00:00Z').getTime();
-    expect(deriveTrustTier([{ by: 'human:x', at: 'not-a-date' }], gen)).toBe('machine-confirmed');
+    expect(deriveTrustTier([{ by: 'human:x', at: 'not-a-date' }], gen)).toBe('unverified');
     expect(deriveTrustTier([{ by: 'human:x', at: '2026-01-01T00:00:00' }, { by: 'process:y', at: '2026-06-02T00:00:00Z' }], gen)).toBe('machine-confirmed'); // offset-less
   });
-  it('an unreadable generatedAt string means no event is current — the tier can only go down', () => {
-    expect(deriveTrustTier([{ by: 'human:x', at: '2026-06-02T00:00:00Z' }], 'garbage')).toBe('machine-confirmed');
-    expect(deriveTrustTier([{ by: 'human:x', at: '2026-06-02T00:00:00Z' }], '2026-06-02T00:00:00')).toBe('machine-confirmed'); // offset-less
+  it('an unreadable generatedAt string means no event is current — the tier goes down to unverified', () => {
+    expect(deriveTrustTier([{ by: 'human:x', at: '2026-06-02T00:00:00Z' }], 'garbage')).toBe('unverified');
+    expect(deriveTrustTier([{ by: 'human:x', at: '2026-06-02T00:00:00Z' }], '2026-06-02T00:00:00')).toBe('unverified'); // offset-less
   });
   it('accepts a bare mapping for verified (§11.2 rule 2)', () => {
     expect(deriveTrustTier({ by: 'human:x', at: '2026-01-01T00:00:00Z' })).toBe('human-reviewed');
@@ -71,7 +71,7 @@ describe('deriveTrustTier', () => {
   });
   it('accepts a parseable generatedAt string', () => {
     expect(deriveTrustTier([{ by: 'human:x', at: '2026-06-02T00:00:00Z' }], '2026-06-01T00:00:00Z')).toBe('human-reviewed');
-    expect(deriveTrustTier([{ by: 'human:x', at: '2026-05-02T00:00:00Z' }], '2026-06-01T00:00:00Z')).toBe('machine-confirmed');
+    expect(deriveTrustTier([{ by: 'human:x', at: '2026-05-02T00:00:00Z' }], '2026-06-01T00:00:00Z')).toBe('unverified');
   });
 });
 
