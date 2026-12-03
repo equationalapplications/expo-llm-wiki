@@ -118,7 +118,13 @@ export class OkfTrustWritesRepository {
     );
   }
 
-  /** Set the absolute cutoff (epoch ms) for staleness, or NULL to clear. */
+  /**
+   * Set the absolute cutoff (epoch ms) for staleness, or NULL to clear.
+   * §B3 mutual exclusivity (owner review fix 5): a valid cutoff clears
+   * `stale_after_raw` — an old unparseable value must never survive a later
+   * valid write and pin `isStale` true forever — and clearing NULLs both.
+   * Does NOT touch `updated_at`.
+   */
   async setStaleAfter(
     entryId: string,
     entityId: string,
@@ -128,7 +134,8 @@ export class OkfTrustWritesRepository {
     const executor = this.getExecutor(tx);
     await executor.runAsync(
       `UPDATE ${this.prefix}entries
-         SET stale_after = ?
+         SET stale_after = ?,
+             stale_after_raw = NULL
        WHERE id = ? AND entity_id = ?`,
       [date, entryId, entityId],
     );
@@ -218,6 +225,7 @@ export class OkfTrustWritesRepository {
     );
   }
 
+  /** Task variant of {@link setStaleAfter} — §B3 pair exclusivity included. */
   async setStaleAfterTask(
     taskId: string,
     entityId: string,
@@ -227,7 +235,8 @@ export class OkfTrustWritesRepository {
     const executor = this.getExecutor(tx);
     await executor.runAsync(
       `UPDATE ${this.prefix}tasks
-         SET stale_after = ?
+         SET stale_after = ?,
+             stale_after_raw = NULL
        WHERE id = ? AND entity_id = ?`,
       [date, taskId, entityId],
     );

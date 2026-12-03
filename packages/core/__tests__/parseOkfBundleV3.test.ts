@@ -215,3 +215,91 @@ describe('parseOkfBundle §B4 — task route on v0.2/v0.3 bundles', () => {
     ).toEqual({ lifecycle_status: 'wip', status: 'in_progress' });
   });
 });
+
+// §B3 import (owner fix 5): the stale_after PAIR. A string the §5 parser
+// accepts — date-only at UTC midnight, or an offset-bearing RFC 3339
+// date-time — becomes the epoch column with `stale_after_raw` NULL; a
+// present-but-unparseable value is stored verbatim in `stale_after_raw`
+// (epoch NULL); absent ⇒ both NULL. The parse is version-independent: the
+// same rules run on every bundle.
+describe('parseOkfBundle §B3 — stale_after epoch/raw pair', () => {
+  function conceptWithStaleAfter(kind: 'fact' | 'task', staleFm: string): OkfFile[] {
+    const isFact = kind === 'fact';
+    const content = isFact
+      ? `---\ntype: fact\ntitle: F\nid: f_sa\nentity_id: demo\ncreated_at: 1700000000000\n${staleFm}---\n\nBody.\n`
+      : `---\ntype: task\ntitle: T\nid: t_sa\npriority: 1\ncreated_at: 1700000000000\n${staleFm}---\n\n`;
+    const dir = isFact ? 'facts' : 'tasks';
+    return [
+      { path: 'index.md', content: `---\nokf_version: 0.3\n---\n${ENTITIES_LINE}` },
+      { path: `entities/demo/${dir}/x.md`, content },
+    ];
+  }
+  function parseStale(kind: 'fact' | 'task', staleFm: string): { stale_after: unknown; stale_after_raw: unknown } {
+    const dump = parseOkfBundle('demo', conceptWithStaleAfter(kind, staleFm));
+    const row = kind === 'fact' ? dump.entities.demo.facts[0]! : dump.entities.demo.tasks[0]!;
+    return { stale_after: row.stale_after, stale_after_raw: row.stale_after_raw };
+  }
+
+  it('an RFC 3339 date-time with a Z offset imports to that instant (raw NULL)', () => {
+    expect(parseStale('fact', 'stale_after: 2026-09-23T18:00:00Z\n')).toEqual({
+      stale_after: Date.parse('2026-09-23T18:00:00Z'),
+      stale_after_raw: null,
+    });
+  });
+
+  it('a non-UTC offset imports to its instant (raw NULL)', () => {
+    expect(parseStale('fact', 'stale_after: "2026-09-23T18:00:00+05:30"\n')).toEqual({
+      stale_after: Date.parse('2026-09-23T18:00:00+05:30'),
+      stale_after_raw: null,
+    });
+  });
+
+  it('date-only keeps its current meaning: UTC midnight, raw NULL', () => {
+    expect(parseStale('fact', 'stale_after: 2026-06-01\n')).toEqual({
+      stale_after: Date.UTC(2026, 5, 1),
+      stale_after_raw: null,
+    });
+  });
+
+  it('an offset-less datetime is unparseable: raw verbatim, epoch NULL', () => {
+    expect(parseStale('fact', 'stale_after: "2026-09-23T18:00:00"\n')).toEqual({
+      stale_after: null,
+      stale_after_raw: '2026-09-23T18:00:00',
+    });
+  });
+
+  it('garbage stores raw verbatim (epoch NULL)', () => {
+    expect(parseStale('fact', 'stale_after: garbage\n')).toEqual({
+      stale_after: null,
+      stale_after_raw: 'garbage',
+    });
+  });
+
+  it('absent key ⇒ both NULL', () => {
+    expect(parseStale('fact', '')).toEqual({ stale_after: null, stale_after_raw: null });
+  });
+
+  it('null, empty string and empty list are absent (both NULL)', () => {
+    for (const fm of ['stale_after: null\n', 'stale_after: ""\n', 'stale_after: []\n']) {
+      expect(parseStale('fact', fm), fm).toEqual({ stale_after: null, stale_after_raw: null });
+    }
+  });
+
+  it('a non-string scalar is stored as its string form; list/mapping as compact JSON', () => {
+    expect(parseStale('fact', 'stale_after: 42\n').stale_after_raw).toBe('42');
+    expect(parseStale('fact', 'stale_after: true\n').stale_after_raw).toBe('true');
+    expect(parseStale('fact', 'stale_after: [1,2]\n').stale_after_raw).toBe('[1,2]');
+    expect(parseStale('fact', 'stale_after: {a: 1}\n').stale_after_raw).toBe('{"a":1}');
+  });
+
+  it('tasks parse the pair symmetrically with facts', () => {
+    expect(parseStale('task', 'stale_after: garbage\n')).toEqual({
+      stale_after: null,
+      stale_after_raw: 'garbage',
+    });
+    expect(parseStale('task', 'stale_after: 2026-09-23T18:00:00Z\n')).toEqual({
+      stale_after: Date.parse('2026-09-23T18:00:00Z'),
+      stale_after_raw: null,
+    });
+  });
+});

@@ -14,6 +14,7 @@ import {
   extractMarkdownLinks,
   parseVerifiedFlexible,
   parseCitationsList,
+  parseOkfTimestamp,
   latestVerified,
   formatVerifiedJson,
   formatSourcesJson,
@@ -138,31 +139,40 @@ function parseFrontmatterTimestamp(value: OkfFrontmatterValue | undefined, fallb
 }
 
 /**
- * Parse an OKF v0.2 `stale_after` YYYY-MM-DD wire string into an epoch ms
- * value. Returns null on non-string, regex mismatch, or a calendar-invalid
- * date — the previous inline regex accepted any three numeric components, so
- * `2026-13-45` would yield NaN and crash the SQLite bind downstream.
+ * §B3 import: the `stale_after` PAIR. A string the §5 parser accepts —
+ * `YYYY-MM-DD` (UTC midnight) or an offset-bearing RFC 3339 date-time —
+ * becomes the epoch `stale_after` with `stale_after_raw` NULL; a
+ * present-but-unparseable value is stored verbatim in `stale_after_raw`
+ * (epoch NULL) — never fresh on the read side. Absent ⇒ both NULL:
+ * `null`, `''` and an empty list are absent (§11.2 rule 1, refinement 37).
+ * A non-string scalar keeps its string form; a list or mapping its compact
+ * JSON text. A `stale_after` the frontmatter parser could not read at all
+ * stores the fixed text `unreadable` — the rule is defined here, wired with
+ * T15's issues handling. Import replaces the pair wholesale from the wire.
+ * (Supersedes the date-only-only import parse, which returned null — read as
+ * fresh — for calendar-invalid dates and RFC 3339 date-times alike; the
+ * accepted forms still parse to a finite epoch, so the old NaN-bind crash
+ * stays impossible.)
  */
-function parseStaleAfterRaw(raw: unknown): number | null {
-  if (typeof raw !== 'string') return null;
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
-  if (!m) return null;
-  const year = Number(m[1]);
-  const month = Number(m[2]);
-  const day = Number(m[3]);
-  const ms = Date.UTC(year, month - 1, day);
-  if (!Number.isFinite(ms)) return null;
-  // Reject calendar-invalid dates that Date.UTC silently normalizes (e.g.
-  // 2025-02-29 → 2025-03-01). Compare the round-tripped components.
-  const d = new Date(ms);
-  if (
-    d.getUTCFullYear() !== year ||
-    d.getUTCMonth() + 1 !== month ||
-    d.getUTCDate() !== day
-  ) {
-    return null;
+function parseStaleAfterPair(raw: unknown): {
+  stale_after: number | null;
+  stale_after_raw: string | null;
+} {
+  if (raw === undefined || raw === null || raw === '' || (Array.isArray(raw) && raw.length === 0)) {
+    return { stale_after: null, stale_after_raw: null };
   }
-  return ms;
+  if (typeof raw === 'string') {
+    const epoch = parseOkfTimestamp(raw);
+    return epoch != null
+      ? { stale_after: epoch, stale_after_raw: null }
+      : { stale_after: null, stale_after_raw: raw };
+  }
+  if (typeof raw === 'object') {
+    // A list or mapping — compact JSON text (an empty list was handled above).
+    return { stale_after: null, stale_after_raw: JSON.stringify(raw) };
+  }
+  // Another scalar (number, boolean) — its string form.
+  return { stale_after: null, stale_after_raw: String(raw) };
 }
 
 /** Lone UTF-16 surrogates → U+FFFD, matching how deriveEventId's UTF-8 encoding hashes them. */
@@ -253,8 +263,7 @@ function frontmatterToFact(
     : null;
   const lastV = latestVerified(verified, now);
   const lifecycle_status = parseLifecycleStatus((frontmatter as any).status);
-  const staleAfterRaw = (frontmatter as any).stale_after;
-  const stale_after = parseStaleAfterRaw(staleAfterRaw);
+  const { stale_after, stale_after_raw } = parseStaleAfterPair((frontmatter as any).stale_after);
   const generated_by = (frontmatter as any).generated?.by ?? null;
 
   // Spec §13.1 fallback (applies to v0.1, profile-0, AND v0.2 paths): body
@@ -299,6 +308,9 @@ function frontmatterToFact(
     // OKF v0.2
     lifecycle_status,
     stale_after,
+    // OKF v0.3 §B3: the sibling raw slot of the pair above — verbatim wire
+    // text when the value would not parse, NULL when it did (or was absent).
+    stale_after_raw,
     generated_by,
     okf_sources: sources,
     okf_verified: verified,
@@ -387,10 +399,9 @@ function frontmatterToTask(
     !TASK_STATUSES.has(String(executionRaw)) && TASK_STATUSES.has(String(lifecycleRaw));
   const lifecycle_status: WikiTask['lifecycle_status'] =
     usesV1StatusRule || executionFromWire ? 'stable' : parseLifecycleStatus(lifecycleRaw);
-  // stale_after is symmetric with facts (spec §2.5) — parsed the same way,
+  // stale_after is symmetric with facts (spec §2.5) — the §B3 pair parse,
   // not hardcoded to null.
-  const staleAfterRaw = (frontmatter as any).stale_after;
-  const stale_after = parseStaleAfterRaw(staleAfterRaw);
+  const { stale_after, stale_after_raw } = parseStaleAfterPair((frontmatter as any).stale_after);
 
   // Execution rename rule (spec §2.3, lifecycle per §B4 above):
   // - v0.1 / profile 0: wire `status` = execution -> `task.status`.
@@ -430,6 +441,9 @@ function frontmatterToTask(
     // OKF v0.2
     lifecycle_status,
     stale_after,
+    // OKF v0.3 §B3: symmetric with facts — verbatim wire text when the value
+    // would not parse, NULL when it did (or was absent).
+    stale_after_raw,
     generated_by: (frontmatter as any).generated?.by ?? null,
     okf_sources: sources,
     okf_verified: verified,
