@@ -3,7 +3,7 @@
 In flight: T3 — okf frontmatter parser widening (comments/indentation/raw/issues/anchors, §A3a–f); brief cut, RED not started
 
 - [x] 1. T1 okf `parseOkfTimestamp` + `isStaleAfter` (§A1) — evidence: commit `a0f467c`; `pnpm -C packages/okf test` 15 files / 206 passed; core 276 files / 3479 passed after okf rebuild
-- [x] 2. T2 okf `deriveTrustTier` currency (§A2) — evidence: commit `91f4c40`; okf 213 passed; core 3479 passed
+- [x] 2. T2 okf `deriveTrustTier` currency (§A2) — evidence: commit `91f4c40`; okf 213 passed; core 3479 passed. Owner amendment 2026-12-03: zero current events → `unverified` (commit `98008278`)
 - [ ] 3. T3 okf parser comments/indentation/raw/issues/anchors (§A3a–f) — evidence:
 - [ ] 4. T4 okf parser block level + rawBlocks (§A3c, §A7) — evidence:
 - [ ] 5. T5 okf `parseSourcesFlexible` + surface (§A4, §A6) — evidence:
