@@ -1060,6 +1060,8 @@ export type WikiDiagnosticCode =
   | 'source_pointer_invalid'
   | 'source_event_gone'
   | 'derived_events_invalid'
+  | 'okf_extra_invalid'
+  | 'okf_bundle_metadata_invalid'
   | 'source_store_source_too_large'
   | 'source_store_budget_exceeded'
   | 'source_store_hash_mismatch'
@@ -1082,6 +1084,8 @@ export interface WikiDiagnosticDetail {
   /** The FTS5 surface the diagnostic names. */
   table?: string;
   factId?: string;
+  /** The task a diagnostic concerns (`okf_extra_invalid` on a task row). */
+  taskId?: string;
   sourceRef?: string;
   chunkIndex?: number;
   edgeType?: string;

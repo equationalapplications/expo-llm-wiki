@@ -9,9 +9,10 @@ import type { JobManager } from './JobManager';
 import type { EmbeddingService } from './EmbeddingService';
 import type { VectorRemovalService } from './VectorRemovalService';
 import { clip, normalizeSourceRef, normalizeSourceHash } from '../utils/pure';
+import { FACT_MAPPED_KEYS, TASK_MAPPED_KEYS } from '../utils/parseOkfBundle';
 import { upsertStoredSource } from './sourceStoreUpsert';
 import { DEFAULT_MAX_CHARS_PER_SOURCE, DEFAULT_MAX_TOTAL_CHARS } from './SourceStoreService';
-import { latestVerified } from '@equationalapplications/core-okf';
+import { latestVerified, parseFrontmatter } from '@equationalapplications/core-okf';
 import { emitDiagnostic } from '../utils/diagnostics';
 import { validateSourcePointerValue } from '../utils/sourcePointer';
 import { validateDerivedEventsValue } from '../utils/derivedEvents';
@@ -21,6 +22,284 @@ import { parseSourceWatermark, planEventStamps } from './importEventStamps';
 const MAX_EMBEDDING_BLOB_BYTES = 32 * 1024; // 8192-dim float32 ceiling
 const IMPORT_TITLE_MAX = 500;
 const IMPORT_BODY_MAX = 8000;
+
+// --- okf-v03 §B12 import checks -------------------------------------------------
+// A JSON dump is a file anyone can write. `okf_extra`, `stale_after_raw` and
+// `bundleMetadata` are validated before anything is written; a refusal stores
+// NULL (or drops the offending raw-slot entry alone) and buffers a
+// content-free `warn` diagnostic — ids and a reason slug, never the value.
+
+/** Serialized-size cap for `okf_extra` and `bundleMetadata` (§B12): twice IMPORT_BODY_MAX. */
+const OKF_EXTRA_MAX_CHARS = 2 * IMPORT_BODY_MAX;
+
+/** Reserved slot that carries verbatim raw lines (§A3d/§B8). */
+const OKF_RAW_SLOT = 'x-llm-wiki-raw';
+/** Reserved slot that carries unknown nested `generated` keys (§B8). */
+const OKF_GENERATED_SLOT = 'generated';
+/** Root-index keys the builder owns (§A5/§B7); a bundleMetadata raw slot may never carry them. */
+const BUNDLE_METADATA_OWNED_KEYS: readonly string[] = ['okf_version', 'profile'];
+
+/** A JSON leaf the serializer writes unchanged (§A3c): string, boolean, finite number, null. */
+function isStorableScalar(value: unknown): boolean {
+  return (
+    typeof value === 'string'
+    || typeof value === 'boolean'
+    || (typeof value === 'number' && Number.isFinite(value))
+    || value === null
+  );
+}
+
+/**
+ * §A3c bound (refinement 36): true when `value` is one serializeFrontmatter
+ * can write AND a parse can read back — one nested collection level inside a
+ * mapping, an array-of-mappings item riding at its own depth — exactly the
+ * depth budget of serializeFlowMappingValue / parseFlowMappingE. A reference
+ * cycle necessarily exceeds the bound, so the walk terminates. `undefined`
+ * mapping members are skipped (JSON storage and the serializer both drop
+ * them); an `undefined` array item refuses (JSON would store it as null, the
+ * serializer throws).
+ */
+function isSerializableWithinBound(value: unknown, depth: number): boolean {
+  if (isStorableScalar(value)) return true;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (isStorableScalar(item)) continue;
+      if (Array.isArray(item)) {
+        if (depth >= 1) return false; // a nested array consumes the budget
+        if (!isSerializableWithinBound(item, depth + 1)) return false;
+      } else if (typeof item === 'object') {
+        // A mapping item rides at the same depth (base array-of-objects shape).
+        if (!isSerializableWithinBound(item, depth)) return false;
+      } else {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (value !== null && typeof value === 'object') {
+    for (const member of Object.values(value)) {
+      if (member === undefined) continue;
+      if (isStorableScalar(member)) continue;
+      if (Array.isArray(member) || typeof member === 'object') {
+        if (depth >= 1) return false;
+        if (!isSerializableWithinBound(member, depth + 1)) return false;
+      } else {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+/**
+ * §B12 (refinement 39): a raw-slot entry must be what a parse would have
+ * stored — its key outside `mappedKeys` (and never the slot itself), its
+ * first line `key:` with the parse's key separator (colon + space/tab or end
+ * of line), every later line blank or indented, and §A3(e)'s test passed.
+ * The anchor test runs the actual §A3 parser on the entry alone and asks
+ * whether it rejects the key for an anchor or alias, so the check cannot
+ * drift from what a parse accepts; block-scalar content stays exempt
+ * (§A3e's own carve-out — the parser applies it).
+ */
+function isValidRawBlockEntry(key: string, lines: string, mappedKeys: ReadonlySet<string>): boolean {
+  if (mappedKeys.has(key) || key === OKF_RAW_SLOT) return false;
+  const allLines = lines.split(/\r?\n/);
+  const first = allLines[0] ?? '';
+  if (!first.startsWith(`${key}:`)) return false;
+  const afterColon = first.slice(key.length + 1);
+  if (afterColon.length > 0 && afterColon[0] !== ' ' && afterColon[0] !== '\t') return false;
+  for (const line of allLines.slice(1)) {
+    if (line.trim() === '' || /^[ \t]/.test(line)) continue;
+    return false;
+  }
+  try {
+    const { issues } = parseFrontmatter(`---\n${lines}\n---`);
+    return !issues.some((issue) => issue.reason === 'anchor_or_alias');
+  } catch {
+    return false; // the parser never throws today; fail closed
+  }
+}
+
+function plainObjectOrNull(value: unknown): Record<string, unknown> | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  return value as Record<string, unknown>;
+}
+
+/**
+ * Shared raw-slot sanitizing (§B12): drops entries no parse could have
+ * produced, collecting one `raw_block_invalid` reason per dropped entry.
+ * `ok: false` when the slot's shape itself is invalid — not a plain object,
+ * or a value that is not a string — which refuses the whole field
+ * (`not_object`).
+ */
+function sanitizeRawSlot(
+  value: unknown,
+  mappedKeys: ReadonlySet<string>,
+  reasons: string[],
+): { ok: boolean; slot?: Record<string, string> } {
+  const slot = plainObjectOrNull(value);
+  if (slot === null) {
+    reasons.push('not_object');
+    return { ok: false };
+  }
+  const clean: Record<string, string> = {};
+  for (const [entryKey, entryLines] of Object.entries(slot)) {
+    if (typeof entryLines !== 'string') {
+      reasons.push('not_object');
+      return { ok: false };
+    }
+    if (isValidRawBlockEntry(entryKey, entryLines, mappedKeys)) clean[entryKey] = entryLines;
+    else reasons.push('raw_block_invalid');
+  }
+  return { ok: true, slot: clean };
+}
+
+interface OkfExtraCheck {
+  /** The value to store; null when absent, refused, or empty after sanitizing. */
+  value: Record<string, unknown> | null;
+  /** One content-free reason slug per failed check (entry-level drops: one per entry). */
+  reasons: string[];
+}
+
+/**
+ * §B12: `okf_extra` must be a plain JSON object whose reserved slots are
+ * plain objects too (the raw slot's values strings) — anything else is NULL
+ * (`not_object`); every value must sit within the §A3c bound
+ * (`not_serializable`); the serialized form is capped at OKF_EXTRA_MAX_CHARS
+ * (`too_large`). Absent (`undefined`) stores NULL with no diagnostic, as
+ * does an object left empty by the sanitizing — nothing to preserve (§B8's
+ * convention).
+ */
+function validateOkfExtra(raw: unknown, mappedKeys: readonly string[]): OkfExtraCheck {
+  if (raw === undefined) return { value: null, reasons: [] };
+  const input = plainObjectOrNull(raw);
+  if (input === null) return { value: null, reasons: ['not_object'] };
+  const mapped = new Set(mappedKeys);
+  const out: Record<string, unknown> = {};
+  const reasons: string[] = [];
+  for (const [key, value] of Object.entries(input)) {
+    if (key === OKF_RAW_SLOT) {
+      const slot = sanitizeRawSlot(value, mapped, reasons);
+      if (!slot.ok) return { value: null, reasons };
+      if (slot.slot && Object.keys(slot.slot).length > 0) out[OKF_RAW_SLOT] = slot.slot;
+      continue;
+    }
+    if (key === OKF_GENERATED_SLOT && plainObjectOrNull(value) === null) {
+      reasons.push('not_object');
+      return { value: null, reasons };
+    }
+    out[key] = value;
+  }
+  if (Object.keys(out).length === 0) return { value: null, reasons };
+  // Each extra value rides the wire as a top-level frontmatter value of its
+  // own (§B8), so each is bound-checked at the serializer's depth 0 — not
+  // the object as one mapping, which would charge its members a level.
+  if (!Object.values(out).every((value) => isSerializableWithinBound(value, 0))) {
+    return { value: null, reasons: [...reasons, 'not_serializable'] };
+  }
+  let serialized: string;
+  try {
+    serialized = JSON.stringify(out) ?? '';
+  } catch {
+    return { value: null, reasons: [...reasons, 'not_serializable'] };
+  }
+  if (serialized.length > OKF_EXTRA_MAX_CHARS) return { value: null, reasons: [...reasons, 'too_large'] };
+  return { value: out, reasons };
+}
+
+interface BundleMetadataCheck {
+  /** The sanitized record, or undefined when absent or treated as absent. */
+  value: Record<string, unknown> | undefined;
+  /** One content-free reason slug per failed check (entry-level drops: one per entry). */
+  reasons: string[];
+}
+
+/**
+ * §B12 (+ owner note 2): `bundleMetadata` takes the same plain-object, §A3c
+ * and size checks as `okf_extra`, reporting `okf_bundle_metadata_invalid`;
+ * an invalid record is treated as absent (so a `merge: false` import deletes
+ * the stored key, §D). Its `x-llm-wiki-raw` slot gets the same per-entry
+ * check as `okf_extra`'s, with the builder-owned root-index keys
+ * (`okf_version`/`profile`) excluded from the slot: the builder re-derives
+ * them and never takes them from the record, so an entry keyed with either
+ * is dropped (`raw_block_invalid`) and an untrusted dump cannot inject them
+ * into the emitted root `index.md`.
+ */
+function validateBundleMetadata(raw: unknown): BundleMetadataCheck {
+  if (raw === undefined) return { value: undefined, reasons: [] };
+  const input = plainObjectOrNull(raw);
+  if (input === null) return { value: undefined, reasons: ['not_object'] };
+  const owned = new Set(BUNDLE_METADATA_OWNED_KEYS);
+  const out: Record<string, unknown> = {};
+  const reasons: string[] = [];
+  for (const [key, value] of Object.entries(input)) {
+    if (key === OKF_RAW_SLOT) {
+      const slot = sanitizeRawSlot(value, owned, reasons);
+      if (!slot.ok) return { value: undefined, reasons };
+      if (slot.slot && Object.keys(slot.slot).length > 0) out[OKF_RAW_SLOT] = slot.slot;
+      continue;
+    }
+    out[key] = value;
+  }
+  if (!Object.values(out).every((value) => isSerializableWithinBound(value, 0))) {
+    return { value: undefined, reasons: [...reasons, 'not_serializable'] };
+  }
+  let serialized: string;
+  try {
+    serialized = JSON.stringify(out) ?? '';
+  } catch {
+    return { value: undefined, reasons: [...reasons, 'not_serializable'] };
+  }
+  if (serialized.length > OKF_EXTRA_MAX_CHARS) return { value: undefined, reasons: [...reasons, 'too_large'] };
+  return { value: out, reasons };
+}
+
+/**
+ * §B3/§B12 (refinement 49): the wire `stale_after_raw` is kept even when it
+ * is not a string — a scalar stores its string form, a list or mapping its
+ * compact JSON text — because dropping it would read as fresh. A finite
+ * `stale_after` wins the pair's mutual exclusion and stores no raw value.
+ * Everything clips to IMPORT_TITLE_MAX with a plain slice: the column holds
+ * the verbatim wire value, so no trimming.
+ */
+function sanitizeStaleAfterRaw(raw: unknown, staleAfter: unknown): string | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof staleAfter === 'number' && Number.isFinite(staleAfter)) return null;
+  let text: string;
+  if (typeof raw === 'string') {
+    text = raw;
+  } else if (typeof raw === 'number' || typeof raw === 'boolean' || typeof raw === 'bigint') {
+    text = String(raw);
+  } else {
+    try {
+      const json = JSON.stringify(raw);
+      text = json === undefined ? String(raw) : json;
+    } catch {
+      text = String(raw);
+    }
+  }
+  return text.length > IMPORT_TITLE_MAX ? text.slice(0, IMPORT_TITLE_MAX) : text;
+}
+
+/**
+ * §B4: an empty string or null status is absent, which is `stable`; a
+ * non-string scalar stores its string form; a list or mapping is not a
+ * status and stores its compact JSON text — outside the vocabulary either
+ * way, so never accidentally `stable`.
+ */
+function sanitizeLifecycleStatus(raw: unknown): string {
+  if (raw === undefined || raw === null || raw === '') return 'stable';
+  if (typeof raw === 'string') return raw;
+  if (typeof raw === 'number' || typeof raw === 'boolean' || typeof raw === 'bigint') return String(raw);
+  try {
+    const json = JSON.stringify(raw);
+    if (json !== undefined) return json;
+  } catch {
+    // fall through to String()
+  }
+  return String(raw);
+}
 
 export class ImportExportService {
   constructor(
@@ -253,6 +532,34 @@ export class ImportExportService {
   ): Promise<ImportDumpResult['skippedSources']> {
     const skippedSources: ImportDumpResult['skippedSources'] = [];
     const refusalDiagnostics: Parameters<typeof emitDiagnostic>[1][] = [];
+
+    // bundleMetadata (§B7/§B12, owner note 2): validated before anything is
+    // written. An invalid record is treated as absent — the property is
+    // cleared from the bundle so the §B7 persistence (set when the dump
+    // carries metadata, delete when it does not and merge is false) sees a
+    // clean record or absence, never a hostile one. Each refused check and
+    // each dropped raw-slot entry buffers a content-free diagnostic.
+    const rawBundleMetadata = (bundle as { bundleMetadata?: unknown }).bundleMetadata;
+    if (rawBundleMetadata !== undefined) {
+      const meta = validateBundleMetadata(rawBundleMetadata);
+      for (const reason of meta.reasons) {
+        refusalDiagnostics.push({
+          code: 'okf_bundle_metadata_invalid',
+          operation: 'importDump',
+          trigger: 'call',
+          entityId,
+          detail: { reason },
+        });
+      }
+      try {
+        if (meta.value === undefined) delete (bundle as { bundleMetadata?: unknown }).bundleMetadata;
+        else (bundle as { bundleMetadata?: unknown }).bundleMetadata = meta.value;
+      } catch {
+        // A frozen/sealed host object keeps its original record; the checks
+        // and diagnostics above already ran.
+      }
+    }
+
     const upsertedFactIds = new Set<string>();
     // Ids whose FINAL accepted row is live — the embed loop's eligibility set.
     // `upsertedFactIds` alone is not enough: a dump can carry [tombstone, live]
@@ -485,6 +792,26 @@ export class ImportExportService {
         }
         const derivedEvents = derivedValidated ?? null;
 
+        // okf_extra (§B12): checked against the fact route's mapped-key
+        // constant before the write. A refusal stores NULL — or drops the
+        // offending x-llm-wiki-raw entry alone — and buffers a content-free
+        // diagnostic (fact id + reason slug, never the value).
+        const factExtra = validateOkfExtra(fact.okf_extra, FACT_MAPPED_KEYS);
+        for (const reason of factExtra.reasons) {
+          refusalDiagnostics.push({
+            code: 'okf_extra_invalid',
+            operation: 'importDump',
+            trigger: 'call',
+            entityId,
+            detail: { factId: fact.id, reason },
+          });
+        }
+        // stale_after_raw (§B3/§B12): clipped to IMPORT_TITLE_MAX, kept in
+        // string/compact-JSON form even when the wire value is not a string
+        // (dropping it would read as fresh), and dropped entirely when a
+        // finite stale_after rides the same row (§B3 mutual exclusion).
+        const staleAfterRaw = sanitizeStaleAfterRaw(fact.stale_after_raw, fact.stale_after);
+
         const factObj: WikiFact = {
           id: fact.id,
           entity_id: entityId,
@@ -504,14 +831,20 @@ export class ImportExportService {
           okf_type: fact.okf_type ?? null,
           source_pointer: sourcePointer,
           ...(derivedEvents ? { derived_events: derivedEvents } : {}),
-          // OKF v0.2 — forwarded as-is; parseOkfBundle / the caller is responsible for
-          // populating these per spec, importDump does not derive or validate them.
-          lifecycle_status: fact.lifecycle_status ?? 'stable',
+          // OKF v0.2 — lifecycle follows §B4 (empty or null is `stable`; a
+          // non-string scalar stores its string form, a list or mapping its
+          // compact JSON text). The other v0.2 fields are forwarded as-is;
+          // parseOkfBundle / the caller is responsible for populating those
+          // per spec.
+          lifecycle_status: sanitizeLifecycleStatus(fact.lifecycle_status),
           stale_after: fact.stale_after ?? null,
           generated_by: fact.generated_by ?? null,
           okf_sources: fact.okf_sources ?? [],
           okf_verified: fact.okf_verified ?? [],
           okf_usage_window: fact.okf_usage_window ?? null,
+          // OKF v0.3 (§B12) — forwarded through the checks above.
+          okf_extra: factExtra.value,
+          stale_after_raw: staleAfterRaw,
           // last_verified_at/_by are DERIVED mirrors of `okf_verified` per spec
           // §5.3. Recomputing here (instead of trusting the payload field) closes
           // the invariant that a raw importDump cannot carry a
@@ -607,6 +940,20 @@ export class ImportExportService {
           if (merge && safeUpdatedAt <= existing.updated_at && task.deleted_at == null) continue;
         }
 
+        // okf_extra / stale_after_raw (§B12) — the fact branch's checks
+        // against the task route's constant; see there for the rules.
+        const taskExtra = validateOkfExtra(task.okf_extra, TASK_MAPPED_KEYS);
+        for (const reason of taskExtra.reasons) {
+          refusalDiagnostics.push({
+            code: 'okf_extra_invalid',
+            operation: 'importDump',
+            trigger: 'call',
+            entityId,
+            detail: { taskId: task.id, reason },
+          });
+        }
+        const taskStaleAfterRaw = sanitizeStaleAfterRaw(task.stale_after_raw, task.stale_after);
+
         await this.taskRepo.upsertForImport(
           {
             id: task.id,
@@ -619,13 +966,16 @@ export class ImportExportService {
             resolved_at: task.resolved_at,
             deleted_at: task.deleted_at,
             okf_type: task.okf_type ?? null,
-            // OKF v0.2
-            lifecycle_status: task.lifecycle_status ?? 'stable',
+            // OKF v0.2 — lifecycle follows §B4, as on the fact branch.
+            lifecycle_status: sanitizeLifecycleStatus(task.lifecycle_status),
             stale_after: task.stale_after ?? null,
             generated_by: task.generated_by ?? null,
             okf_sources: task.okf_sources ?? [],
             okf_verified: task.okf_verified ?? [],
             okf_usage_window: task.okf_usage_window ?? null,
+            // OKF v0.3 (§B12) — forwarded through the checks above.
+            okf_extra: taskExtra.value,
+            stale_after_raw: taskStaleAfterRaw,
             // Derived mirrors — see fact branch above; same invariant.
             ...(() => {
               const latest = latestVerified(task.okf_verified ?? [], Date.now());
