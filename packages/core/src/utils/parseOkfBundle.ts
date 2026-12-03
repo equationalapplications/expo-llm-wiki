@@ -259,16 +259,23 @@ function frontmatterToFact(
 ): WikiFact {
   const created_at = parseFrontmatterTimestamp(frontmatter.created_at, now);
   // Precedence (spec §2.4): v0.2 `generated.at` -> v0.1 `timestamp` -> legacy
-  // `updated_at` -> `now`. The previous order swapped `updated_at` ahead of
-  // the other two, so a present-but-finite `updated_at` clobbered
-  // `generated.at`. We nest the fallbacks so the first finite wins.
-  const updated_at = parseFrontmatterTimestamp(
-    (frontmatter as any).generated?.at,
+  // `updated_at` -> `now` — the first usable value wins (the previous order
+  // swapped `updated_at` ahead of the other two, so a present-but-finite
+  // `updated_at` clobbered `generated.at`). §B11 (refinement 24):
+  // `generated.at` parses through §5's `parseOkfTimestamp`, so an offset-less
+  // date-time (§13.2-invalid) and other unparseable values are NOT used and
+  // the fallback applies with the same result on every host (`Date.parse`
+  // would read an offset-less value in the importing machine's time zone).
+  // The legacy keys keep `parseFrontmatterTimestamp`; with `by` and no usable
+  // `at` the actor is kept while the chain runs `timestamp` -> legacy
+  // `updated_at` -> import time (refinement 18).
+  const generatedAt = parseOkfTimestamp((frontmatter as any).generated?.at);
+  const updated_at =
+    generatedAt ??
     parseFrontmatterTimestamp(
       frontmatter.timestamp,
       parseFrontmatterTimestamp(frontmatter.updated_at, now),
-    ),
-  );
+    );
 
   const verified: OkfVerified = parseVerifiedFlexible((frontmatter as any).verified);
   const rawSources = (frontmatter as any).sources;
@@ -395,14 +402,16 @@ function frontmatterToTask(
   usesV1StatusRule: boolean,
 ): WikiTask {
   const created_at = parseFrontmatterTimestamp(frontmatter.created_at, now);
-  // Precedence (spec §2.4) — same nested-fallback chain as frontmatterToFact.
-  const updated_at = parseFrontmatterTimestamp(
-    (frontmatter as any).generated?.at,
+  // Precedence (spec §2.4, §B11 refinements 18/24) — same chain as
+  // frontmatterToFact: `generated.at` through §5's `parseOkfTimestamp`, then
+  // `timestamp` -> legacy `updated_at` -> `now` on the legacy parse.
+  const generatedAt = parseOkfTimestamp((frontmatter as any).generated?.at);
+  const updated_at =
+    generatedAt ??
     parseFrontmatterTimestamp(
       frontmatter.timestamp,
       parseFrontmatterTimestamp(frontmatter.updated_at, now),
-    ),
-  );
+    );
 
   const verified: OkfVerified = parseVerifiedFlexible((frontmatter as any).verified);
   // §B5, symmetric with the fact route: the §A4 flexible parse on the task
@@ -556,9 +565,10 @@ export interface OkfBundleLayout {
   /** Unknown profile + version 0.3-or-above — best-effort v0.3 read (§B1, §12). */
   isUnknownProfileV3: boolean;
   /** Any of the three 0.3 branches; a declared version above 0.3 is included,
-   *  best-effort (§12). The four v0.3-only gates — strict path resolution
-   *  (§B2), no `# Citations` fallback (§B5), the type-less skip (§B6) and the
-   *  `x-llm-wiki-lifecycle` restore (§B9) — hang off this. */
+   *  best-effort (§12). The v0.3-only gates — strict path resolution (§B2),
+   *  the type-less skip (§B6) and the `x-llm-wiki-lifecycle` restore (§B9) —
+   *  hang off this; §B5's Citations gate fires on its inverse (0.2-or-earlier
+   *  or no version only) and its tags/sources fixes apply to every version. */
   isV3Bundle: boolean;
   /** Entity summary is a profile >= 1 feature (profile §4.8). */
   summaryEligible: boolean;
@@ -650,8 +660,11 @@ export function parseOkfBundle(
   // §B1 detection: the ≤0.2 branches keep their exact current conditions; the
   // 0.3 branches mirror the v0.2 set (explicit `llm-wiki/3`, version-only,
   // unknown-profile best-effort), and a declared version above 0.3 reads as
-  // v0.3 best-effort (§12). The four v0.3-only gates (§B2/§B5/§B6/§B9) hang
-  // off `isV3Bundle` and are wired by their tasks.
+  // v0.3 best-effort (§12). The v0.3-only gates — strict path resolution
+  // (§B2), the type-less skip (§B6) and the `x-llm-wiki-lifecycle` restore
+  // (§B9) — hang off `isV3Bundle`; §B5's Citations gate fires on its inverse
+  // (0.2-or-earlier or no version only) and its tags/sources fixes apply to
+  // every version.
   const { isProfile1, isProfile2, isLegacyV1, isV3Bundle, summaryEligible } = detectOkfBundleLayout(profileMeta);
   let entitySummary: string | undefined;
   const entityIndex = allowedFiles.find(f => f.path === `${entityPrefix}index.md`);

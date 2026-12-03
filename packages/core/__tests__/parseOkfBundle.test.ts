@@ -816,3 +816,26 @@ describe('parseOkfBundle — derived event ids', () => {
     expect(log('## 2023-11-14\n\n- (observation) see [docs] here\n')[0].summary).toBe('see [docs] here');
   });
 });
+
+// §B11 (refinement 24): `generated.at` parses through §5's
+// `parseOkfTimestamp` on EVERY bundle — the rule is not gated to a detected
+// version (unlike the §B5 Citations gate). An offset-less date-time is not
+// used, so `Date.parse`'s local-TZ reading must not leak through.
+describe('generated.at on a version-less bundle (§B11)', () => {
+  const TIMESTAMP = 1_600_000_000_000;
+
+  it('an offset-less generated.at falls through to the legacy chain', () => {
+    const files: OkfFile[] = [
+      {
+        path: 'entities/alice/facts/f_g.md',
+        content:
+          '---\ntype: fact\ntitle: G\nid: fact_g\ncreated_at: 1500000000000\n'
+          + `timestamp: ${TIMESTAMP}\n`
+          + 'generated: { by: "engine/x", at: "2025-06-01T12:00:00" }\n---\n\nBody.\n',
+      },
+    ];
+    const fact = parseOkfBundle('alice', files).entities.alice.facts[0]!;
+    expect(fact.updated_at).toBe(TIMESTAMP);
+    expect(fact.generated_by).toBe('engine/x');
+  });
+});

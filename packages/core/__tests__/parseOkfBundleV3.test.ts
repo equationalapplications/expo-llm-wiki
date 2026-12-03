@@ -371,3 +371,121 @@ describe('parseOkfBundle §B5 — scalar tags, single-item sources, Citations ga
     expect(parseOkfBundle('demo', files).entities.demo.facts[0]!.okf_sources).toEqual([]);
   });
 });
+
+// §B11 import (refinements 18 and 24): `generated.at` parses through §5's
+// `parseOkfTimestamp`, not `parseFrontmatterTimestamp`'s `Date.parse` — an
+// offset-less date-time (§13.2-invalid) is NOT used, so the fallback applies
+// and the result is identical on every host. The legacy keys (`timestamp`,
+// `updated_at`, `created_at`, …) keep `parseFrontmatterTimestamp`. The
+// `updated_at` precedence stays `generated.at → timestamp → legacy
+// updated_at → now`; with `by` and no usable `at` the actor is kept while
+// `updated_at` runs that fallback chain (timestamp, then legacy updated_at,
+// then import time). A `generated` with no `by` stores no actor.
+describe('parseOkfBundle §B11 — generated.at parse + fallback chain', () => {
+  const TIMESTAMP = 1_600_000_000_000; // 2020-09-13 — distinct from every other reading below
+  const AT_2025 = '2025-03-15T10:00:00Z';
+  const AT_2025_MS = Date.parse(AT_2025);
+
+  function b11Concept(kind: 'fact' | 'task', generatedFm: string, extraFm = ''): OkfFile[] {
+    const isFact = kind === 'fact';
+    const id = isFact ? 'f_b11' : 't_b11';
+    const head = isFact
+      ? `---\ntype: fact\ntitle: F\nid: ${id}\nentity_id: demo\ncreated_at: 1700000000000\n`
+      : `---\ntype: task\ntitle: T\nid: ${id}\npriority: 1\ncreated_at: 1700000000000\n`;
+    const content = `${head}${generatedFm}${extraFm}---\n\n${isFact ? 'Body.\n' : ''}`;
+    return [
+      { path: 'index.md', content: `---\nokf_version: 0.3\n---\n${ENTITIES_LINE}` },
+      { path: `entities/demo/${isFact ? 'facts' : 'tasks'}/${id}.md`, content },
+    ];
+  }
+  function b11Updated(
+    kind: 'fact' | 'task',
+    generatedFm: string,
+    extraFm = '',
+  ): { updated_at: unknown; generated_by: unknown } {
+    const dump = parseOkfBundle('demo', b11Concept(kind, generatedFm, extraFm));
+    const row = kind === 'fact' ? dump.entities.demo.facts[0]! : dump.entities.demo.tasks[0]!;
+    return { updated_at: row.updated_at, generated_by: row.generated_by };
+  }
+
+  // Node honors a runtime TZ change on POSIX; the proof assertion inside the
+  // test keeps it honest if a runner ever stops doing so.
+  const ORIGINAL_TZ = process.env.TZ;
+  function withTz<T>(tz: string, fn: () => T): T {
+    process.env.TZ = tz;
+    try {
+      return fn();
+    } finally {
+      if (ORIGINAL_TZ === undefined) delete process.env.TZ;
+      else process.env.TZ = ORIGINAL_TZ;
+    }
+  }
+
+  it('an offset-less generated.at is not used; identical result under two TZ settings', () => {
+    const offsetless = '2025-06-01T12:00:00';
+    const run = () =>
+      b11Updated('fact', `generated: { by: "engine/x", at: "${offsetless}" }\n`, `timestamp: ${TIMESTAMP}\n`);
+    // Proof that Date.parse — the old parse's surface — really differs under
+    // the two settings; otherwise this test could pass vacuously.
+    const nyParse = withTz('America/New_York', () => Date.parse(offsetless));
+    const tkParse = withTz('Asia/Tokyo', () => Date.parse(offsetless));
+    expect(nyParse).not.toBe(tkParse);
+    const ny = withTz('America/New_York', run);
+    const tk = withTz('Asia/Tokyo', run);
+    expect(ny).toEqual(tk);
+    expect(ny.updated_at).toBe(TIMESTAMP);
+    expect(ny.generated_by).toBe('engine/x');
+    expect(ny.updated_at).not.toBe(nyParse);
+    expect(ny.updated_at).not.toBe(tkParse);
+  });
+
+  it('{ by, at: 2025 } imports with updated_at in 2025 (historical import)', () => {
+    expect(b11Updated('fact', `generated: { by: "engine/x", at: "${AT_2025}" }\n`)).toEqual({
+      updated_at: AT_2025_MS,
+      generated_by: 'engine/x',
+    });
+    expect(new Date(AT_2025_MS).getUTCFullYear()).toBe(2025);
+  });
+
+  it('{ by } alone with no usable at takes timestamp', () => {
+    expect(b11Updated('fact', 'generated: { by: "engine/x" }\n', `timestamp: ${TIMESTAMP}\n`)).toEqual({
+      updated_at: TIMESTAMP,
+      generated_by: 'engine/x',
+    });
+  });
+
+  it('{ by } alone with no usable at and no timestamp takes the legacy updated_at', () => {
+    const legacy = 1_550_000_000_000;
+    expect(b11Updated('fact', 'generated: { by: "engine/x" }\n', `updated_at: ${legacy}\n`)).toEqual({
+      updated_at: legacy,
+      generated_by: 'engine/x',
+    });
+  });
+
+  it('{ by } with neither at nor timestamp takes import time and keeps the actor', () => {
+    expect(b11Updated('fact', 'generated: { by: "engine/x" }\n')).toEqual({
+      updated_at: 1_700_000_000_000, // the mocked import time
+      generated_by: 'engine/x',
+    });
+  });
+
+  it('{ at } alone uses the at value and stores no actor', () => {
+    expect(b11Updated('fact', `generated: { at: "${AT_2025}" }\n`)).toEqual({
+      updated_at: AT_2025_MS,
+      generated_by: null,
+    });
+  });
+
+  it('tasks parse generated.at symmetrically with facts', () => {
+    // An offset-bearing at imports to its instant on the task route too.
+    expect(b11Updated('task', `generated: { by: "engine/x", at: "${AT_2025}" }\n`)).toEqual({
+      updated_at: AT_2025_MS,
+      generated_by: 'engine/x',
+    });
+    // An offset-less at is not used: the fallback chain applies.
+    expect(
+      b11Updated('task', 'generated: { by: "engine/x", at: "2025-06-01T12:00:00" }\n', `timestamp: ${TIMESTAMP}\n`)
+        .updated_at,
+    ).toBe(TIMESTAMP);
+  });
+});
