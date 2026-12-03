@@ -1,6 +1,6 @@
 # OKF v0.2 → v0.3 adoption — ledger
 
-In flight: T8 — core migration v20 + Rust pin 20 (§F)
+In flight: T9 — core v0.3 detection branches (§B1)
 
 - [x] 1. T1 okf `parseOkfTimestamp` + `isStaleAfter` (§A1) — evidence: commit `a0f467c`; `pnpm -C packages/okf test` 15 files / 206 passed; core 276 files / 3479 passed after okf rebuild
 - [x] 2. T2 okf `deriveTrustTier` currency (§A2) — evidence: commit `91f4c40`; okf 213 passed; core 3479 passed. Owner amendment 2026-12-03: zero current events → `unverified` (commit `98008278`)
@@ -9,7 +9,7 @@ In flight: T8 — core migration v20 + Rust pin 20 (§F)
 - [x] 5. T5 okf `parseSourcesFlexible` + surface (§A4, §A6) — evidence: commit `3bc58c17`; okf 15 files / 265 passed; typecheck clean; purely additive (86 insertions, 0 deletions)
 - [x] 6. T6 okf root-index metadata (§A5; owner note 1) — evidence: commit `119db948`; okf 15 files / 274 passed; typecheck + build clean; golden fixtures untouched (deletion accounting closes byte-identity)
 - [x] 7. T7 okf fixtures golden-v3/edited-v3 + READMEs (§B10) — evidence: commit `22a13b59`; okf 275 tests passed (guard red→green); old trees byte-identical (diff file-list proof); validity windows verified pre-fixture-date
-- [ ] 8. T8 core migration v20 + Rust pin 20 (§F) — evidence:
+- [x] 8. T8 core migration v20 + Rust pin 20 (§F) — evidence: commit `c2b5757a`; core 277 files / 3489 passed; core typecheck clean; cargo 136 passed (incl. schema_parity); migrated-vs-fresh parity tested both directions; includes disclosed 2-line type-only fix in parseOkfBundle.ts (T6's parseRootIndexMd widening had left core typecheck red)
 - [ ] 9. T9 core v0.3 detection branches (§B1) — evidence:
 - [ ] 10. T10 core status vocabulary (§B4 storage) — evidence:
 - [ ] 11. T11 core stale_after pair (§B3) — evidence:
