@@ -143,3 +143,75 @@ describe('parseOkfBundle §B1 v0.3 detection branches', () => {
     expect(layout.summaryEligible).toBe(false);
   });
 });
+
+// §B4 task route, v0.2/v0.3 (refinement 34): when today's fallback reads the
+// wire `status` as the execution state (`execution_status` absent or not an
+// execution value + an execution-valued `status`), the lifecycle is `stable`;
+// any other out-of-vocabulary value is stored raw.
+describe('parseOkfBundle §B4 — task route on v0.2/v0.3 bundles', () => {
+  function v2TaskWithStatus(
+    rootIndex: string,
+    status: unknown,
+    extraFm: Record<string, unknown> = {},
+  ): { lifecycle_status: unknown; status: unknown } {
+    const files: OkfFile[] = [
+      { path: 'index.md', content: rootIndex },
+      {
+        path: 'entities/demo/tasks/t.md',
+        content: `---\ntype: task\ntitle: T\nid: task_t\npriority: 1\ncreated_at: 1700000000000\n${fmLines(status, extraFm)}---\n`,
+      },
+    ];
+    const t = parseOkfBundle('demo', files).entities.demo.tasks[0]!;
+    return { lifecycle_status: t.lifecycle_status, status: t.status };
+  }
+
+  function fmLines(status: unknown, extraFm: Record<string, unknown>): string {
+    const lines = [`status: ${JSON.stringify(status)}`];
+    for (const [k, v] of Object.entries(extraFm)) lines.push(`${k}: ${JSON.stringify(v)}`);
+    return lines.map((l) => `${l}\n`).join('');
+  }
+
+  it('v0.2 task with status: pending and no execution_status ⇒ lifecycle stable, execution pending', () => {
+    // Today's fallback: the execution-valued wire `status` becomes the
+    // execution state and the lifecycle is `stable`.
+    expect(v2TaskWithStatus('---\nokf_version: 0.2\n---\n', 'pending')).toEqual({
+      lifecycle_status: 'stable',
+      status: 'pending',
+    });
+  });
+
+  it('v0.2 task with out-of-vocabulary status: wip and no execution_status stores it raw', () => {
+    expect(v2TaskWithStatus('---\nokf_version: 0.2\n---\n', 'wip')).toEqual({
+      lifecycle_status: 'wip',
+      status: 'pending', // `wip` is not an execution value
+    });
+  });
+
+  it('v0.2 task with execution_status present stores an execution-valued wire status raw', () => {
+    // The fallback only consumes the wire `status` when `execution_status`
+    // does not already provide one; otherwise `done` is just an
+    // out-of-vocabulary lifecycle value.
+    expect(
+      v2TaskWithStatus('---\nokf_version: 0.2\n---\n', 'done', { execution_status: 'pending' }),
+    ).toEqual({ lifecycle_status: 'done', status: 'pending' });
+  });
+
+  it('an unreadable execution_status + execution-valued wire status ⇒ today\'s fallback (stable + done)', () => {
+    expect(
+      v2TaskWithStatus('---\nokf_version: 0.2\n---\n', 'done', { execution_status: 'wip' }),
+    ).toEqual({ lifecycle_status: 'stable', status: 'done' });
+  });
+
+  it('v0.2 task with empty-string status is absent ⇒ stable, execution pending', () => {
+    expect(v2TaskWithStatus('---\nokf_version: 0.2\n---\n', '')).toEqual({
+      lifecycle_status: 'stable',
+      status: 'pending',
+    });
+  });
+
+  it('v0.3 task with out-of-vocabulary status stores it raw beside a valid execution_status', () => {
+    expect(
+      v2TaskWithStatus('---\nokf_version: 0.3\n---\n', 'wip', { execution_status: 'in_progress' }),
+    ).toEqual({ lifecycle_status: 'wip', status: 'in_progress' });
+  });
+});

@@ -38,6 +38,7 @@ const SOURCE_TYPES = new Set([
   'immutable_document',
 ]);
 const TASK_STATUSES = new Set(['pending', 'in_progress', 'done', 'abandoned']);
+const LIFECYCLE_VALUES = new Set(['draft', 'stable', 'deprecated']);
 const EVENT_TYPES = new Set(['observation', 'decision', 'action', 'outcome']);
 
 function basenameMd(filePath: string): string {
@@ -204,6 +205,24 @@ function parseLogEntryText(text: string): {
   return { event_type, summary: unescapeLogSummary((plainSummary ?? '').trim()) };
 }
 
+/**
+ * specs/okf-v03 §B4 storage side: stop coercing the wire `status`. A value
+ * outside `draft|stable|deprecated` is stored verbatim — empty string,
+ * `null` and an absent key are "absent" ⇒ `stable` (§11.2 rule 1, §5.4); a
+ * non-string scalar stores its string form; a list or mapping is not a
+ * status and stores as its compact JSON text (reported by the parse report,
+ * wired by T18).
+ */
+function parseLifecycleStatus(raw: unknown): WikiFact['lifecycle_status'] {
+  if (typeof raw === 'string') {
+    if (LIFECYCLE_VALUES.has(raw)) return raw;
+    return raw === '' ? 'stable' : raw;
+  }
+  if (raw === null || raw === undefined) return 'stable';
+  if (typeof raw === 'object') return JSON.stringify(raw);
+  return String(raw);
+}
+
 function frontmatterToFact(
   entityId: string,
   id: string,
@@ -233,10 +252,7 @@ function frontmatterToFact(
     ? (frontmatter as any).usage_window as { from: string; to: string }
     : null;
   const lastV = latestVerified(verified, now);
-  const lifecycleRaw = (frontmatter as any).status;
-  const lifecycle_status: 'draft' | 'stable' | 'deprecated' =
-    lifecycleRaw === 'draft' || lifecycleRaw === 'stable' || lifecycleRaw === 'deprecated'
-      ? lifecycleRaw : 'stable';
+  const lifecycle_status = parseLifecycleStatus((frontmatter as any).status);
   const staleAfterRaw = (frontmatter as any).stale_after;
   const stale_after = parseStaleAfterRaw(staleAfterRaw);
   const generated_by = (frontmatter as any).generated?.by ?? null;
@@ -359,32 +375,40 @@ function frontmatterToTask(
     : null;
   const lastV = latestVerified(verified, now);
   const lifecycleRaw = (frontmatter as any).status;
-  const lifecycle_status: 'draft' | 'stable' | 'deprecated' =
-    lifecycleRaw === 'draft' || lifecycleRaw === 'stable' || lifecycleRaw === 'deprecated'
-      ? lifecycleRaw : 'stable';
+  const executionRaw = (frontmatter as any).execution_status;
+  // Task lifecycle (specs/okf-v03 §B4, refinement 34):
+  // - v0.1 rule: the wire `status` is the execution state — nothing from that
+  //   key is stored as a lifecycle, so the lifecycle is `stable`.
+  // - v0.2/v0.3 route: when today's fallback reads the wire `status` as the
+  //   execution state (`execution_status` absent or not an execution value +
+  //   an execution-valued `status`), the lifecycle is `stable` too; any other
+  //   out-of-vocabulary value is stored raw (parseLifecycleStatus).
+  const executionFromWire =
+    !TASK_STATUSES.has(String(executionRaw)) && TASK_STATUSES.has(String(lifecycleRaw));
+  const lifecycle_status: WikiTask['lifecycle_status'] =
+    usesV1StatusRule || executionFromWire ? 'stable' : parseLifecycleStatus(lifecycleRaw);
   // stale_after is symmetric with facts (spec §2.5) — parsed the same way,
   // not hardcoded to null.
   const staleAfterRaw = (frontmatter as any).stale_after;
   const stale_after = parseStaleAfterRaw(staleAfterRaw);
 
-  // Status rename rule (spec §2.3):
-  // - v0.2: wire `status` = lifecycle (already in lifecycle_status above);
-  //         wire `execution_status` = execution -> `task.status`.
-  // - v0.1 / profile 0: wire `status` = execution -> `task.status`; lifecycle
-  //   is implicit 'stable'. Profile-1 bundles are explicit about being v0.1
-  //   (`profile: llm-wiki/1`); profile-0 (no profile key, `okf_version: 0.1`)
-  //   is the version-only fallback; both MUST use the v0.1 rule.
-  const executionRaw = (frontmatter as any).execution_status;
+  // Execution rename rule (spec §2.3, lifecycle per §B4 above):
+  // - v0.1 / profile 0: wire `status` = execution -> `task.status`.
+  //   Profile-1 bundles are explicit about being v0.1 (`profile: llm-wiki/1`);
+  //   profile-0 (no profile key, `okf_version: 0.1`) is the version-only
+  //   fallback; both MUST use the v0.1 rule.
+  // - v0.2: wire `execution_status` = execution -> `task.status`; an absent
+  //   or non-execution value falls back to an execution-valued wire `status`.
   let executionState: WikiTask['status'];
   if (usesV1StatusRule) {
-    executionState = TASK_STATUSES.has(String(frontmatter.status))
-      ? (frontmatter.status as WikiTask['status']) : 'pending';
+    executionState = TASK_STATUSES.has(String(lifecycleRaw))
+      ? (lifecycleRaw as WikiTask['status']) : 'pending';
   } else {
     // v0.2 (or unknown profile — best-effort per spec §6 "profile key unknown").
     executionState = TASK_STATUSES.has(String(executionRaw))
       ? (executionRaw as WikiTask['status'])
-      : TASK_STATUSES.has(String(frontmatter.status))
-        ? (frontmatter.status as WikiTask['status'])
+      : TASK_STATUSES.has(String(lifecycleRaw))
+        ? (lifecycleRaw as WikiTask['status'])
         : 'pending';
   }
 
