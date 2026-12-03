@@ -30,7 +30,7 @@ Two owner hygiene notes carried from the approval (2026-12-03), folded into the 
 
 ## Phase 1 — packages/okf primitives
 
-### T1 — `parseOkfTimestamp` + §5.5-conformant `isStaleAfter` (spec §A1)
+### Task 1: T1 — `parseOkfTimestamp` + §5.5-conformant `isStaleAfter` (spec §A1)
 
 **Files:** Create `packages/okf/src/v03-helpers.ts`; modify `packages/okf/src/v02-helpers.ts`, `packages/okf/src/index.ts`; test `packages/okf/__tests__/v03-helpers.test.ts` (new), `packages/okf/__tests__/v02-helpers.test.ts`.
 
@@ -43,7 +43,7 @@ Two owner hygiene notes carried from the approval (2026-12-03), folded into the 
 **Verify:** `pnpm -C packages/okf test`.
 **Commit:** `feat(okf): parseOkfTimestamp helper and §5.5-conformant isStaleAfter (spec §A1)`
 
-### T2 — `deriveTrustTier(verified, generatedAt?)` (spec §A2, ruling R2)
+### Task 2: T2 — `deriveTrustTier(verified, generatedAt?)` (spec §A2, ruling R2)
 
 **Files:** `packages/okf/src/v02-helpers.ts`; test `v02-helpers.test.ts`.
 
@@ -53,7 +53,7 @@ Two owner hygiene notes carried from the approval (2026-12-03), folded into the 
 **Verify:** `pnpm -C packages/okf test`.
 **Commit:** `feat(okf): deriveTrustTier currency window (spec §A2, ruling R2)`
 
-### T3 — Frontmatter parser: comments, indentation, raw/issues, anchors, inexact scalars (spec §A3a/b/d/e/f)
+### Task 3: T3 — Frontmatter parser: comments, indentation, raw/issues, anchors, inexact scalars (spec §A3a/b/d/e/f)
 
 **Files:** `packages/okf/src/frontmatter.ts`; tests `frontmatter.test.ts`, `v02-frontmatter.test.ts`.
 
@@ -63,7 +63,7 @@ Two owner hygiene notes carried from the approval (2026-12-03), folded into the 
 **Verify:** `pnpm -C packages/okf test`.
 **Commit:** `feat(okf): hand-rolled frontmatter comment/indentation rules with raw+issues hand-back (spec §A3)`
 
-### T4 — Frontmatter parser: one bounded block level + `rawBlocks` emission (spec §A3c, §A7)
+### Task 4: T4 — Frontmatter parser: one bounded block level + `rawBlocks` emission (spec §A3c, §A7)
 
 **Files:** `packages/okf/src/frontmatter.ts`, `packages/okf/src/concept.ts`; tests `frontmatter.test.ts`, `concept.test.ts`.
 
@@ -76,7 +76,7 @@ Two owner hygiene notes carried from the approval (2026-12-03), folded into the 
 **Verify:** `pnpm -C packages/okf test`.
 **Commit:** `feat(okf): one-level block structure in frontmatter parser; rawBlocks emission (spec §A3c, §A7)`
 
-### T5 — `parseSourcesFlexible` + type surface (spec §A4, §A6)
+### Task 5: T5 — `parseSourcesFlexible` + type surface (spec §A4, §A6)
 
 **Files:** `packages/okf/src/v02-helpers.ts`, `packages/okf/src/types.ts`, `packages/okf/src/index.ts`; test `v02-helpers.test.ts`.
 
@@ -86,7 +86,7 @@ Two owner hygiene notes carried from the approval (2026-12-03), folded into the 
 **Verify:** `pnpm -C packages/okf test && pnpm -C packages/okf typecheck`.
 **Commit:** `feat(okf): parseSourcesFlexible and v0.3 surface exports (spec §A4, §A6)`
 
-### T6 — Root-index metadata parse/emit (spec §A5, §B7; owner hygiene note 1)
+### Task 6: T6 — Root-index metadata parse/emit (spec §A5, §B7; owner hygiene note 1)
 
 **Files:** `packages/okf/src/index-md.ts`; test `index-md.test.ts`.
 
@@ -98,7 +98,7 @@ Two owner hygiene notes carried from the approval (2026-12-03), folded into the 
 **Verify:** `pnpm -C packages/okf test`.
 **Commit:** `feat(okf): root-index frontmatter metadata round-trip (spec §A5, §B7; owner note 1)`
 
-### T7 — Fixtures + README (spec §B10)
+### Task 7: T7 — Fixtures + README (spec §B10)
 
 **Files:** Create `packages/okf/fixtures/golden-v3/**`, `packages/okf/fixtures/edited-v3/**`; modify `packages/okf/fixtures/SHA256SUMS`, `packages/okf/fixtures/README.md`, `packages/okf/README.md` (conformance section → v0.3, links → `open-knowledge-format/open-knowledge-format`), `packages/okf/package.json` (**description only**).
 
@@ -110,7 +110,7 @@ Two owner hygiene notes carried from the approval (2026-12-03), folded into the 
 
 ## Phase 2 — packages/core storage and import
 
-### T8 — Migration v20 + Rust pin + row shape (spec §F, §B11 hydration)
+### Task 8: T8 — Migration v20 + Rust pin + row shape (spec §F, §B11 hydration)
 
 **Files:** `packages/core/src/db/schema.ts` (fresh-install `CREATE TABLE` columns **and** `MIGRATIONS` entry — the v10 pattern), `packages/core/src/db/migrations.ts`, `crates/graphrag-core/src/schema_check.rs` (`REQUIRED_SCHEMA_VERSION = 20` + comment), `packages/core/src/types.ts`, `packages/core/src/repositories/EntryRepository.ts` + `TaskRepository.ts` (hydration + INSERT bindings for the two new columns), tests: new `packages/core/__tests__/migrationV20.test.ts`, `repositories/EntryRepository.test.ts`.
 
@@ -127,7 +127,7 @@ No indexes. `WikiFact`/`WikiTask` gain `stale_after_raw?: string | null` and `ok
 **Verify:** `pnpm -C packages/core test -- migrationV20` then `cd crates/graphrag-core && cargo test`.
 **Commit:** `feat(core): migration v20 — stale_after_raw + okf_extra; Rust schema pin 20 (spec §F)`
 
-### T9 — Detection branches (spec §B1)
+### Task 9: T9 — Detection branches (spec §B1)
 
 **Files:** `packages/core/src/utils/parseOkfBundle.ts`; tests `parseOkfBundleV3.test.ts` (new), `parseOkfBundleV2.test.ts` (regression).
 
@@ -137,7 +137,7 @@ No indexes. `WikiFact`/`WikiTask` gain `stale_after_raw?: string | null` and `ok
 **Verify:** `pnpm -C packages/core test -- parseOkfBundle`.
 **Commit:** `feat(core): OKF v0.3 bundle detection branches (spec §B1)`
 
-### T10 — `status` vocabulary: stop coercing (spec §B4 storage, refinement 34)
+### Task 10: T10 — `status` vocabulary: stop coercing (spec §B4 storage, refinement 34)
 
 **Files:** `packages/core/src/utils/parseOkfBundle.ts`; tests `parseOkfBundleV3.test.ts`, `parseOkfBundle.test.ts`.
 
@@ -147,7 +147,7 @@ No indexes. `WikiFact`/`WikiTask` gain `stale_after_raw?: string | null` and `ok
 **Verify:** `pnpm -C packages/core test -- parseOkfBundle`.
 **Commit:** `feat(core): store unknown OKF status values verbatim (spec §B4, refinement 34)`
 
-### T11 — `stale_after` pair on import (spec §B3, owner fix 5)
+### Task 11: T11 — `stale_after` pair on import (spec §B3, owner fix 5)
 
 **Files:** `packages/core/src/utils/parseOkfBundle.ts`, `packages/core/src/db/okf-trust-writes.ts` (`setStaleAfter`, `setStaleAfterTask`); tests `parseOkfBundleV3.test.ts`, `okfTrustWrites.test.ts`.
 
@@ -157,7 +157,7 @@ No indexes. `WikiFact`/`WikiTask` gain `stale_after_raw?: string | null` and `ok
 **Verify:** `pnpm -C packages/core test -- parseOkfBundle okfTrustWrites`.
 **Commit:** `feat(core): stale_after epoch/raw pair with writer exclusivity (spec §B3)`
 
-### T12 — Scalar `tags`, single-item `sources`, `# Citations` gate (spec §B5)
+### Task 12: T12 — Scalar `tags`, single-item `sources`, `# Citations` gate (spec §B5)
 
 **Files:** `packages/core/src/utils/parseOkfBundle.ts` (both routes `:230`, `:355`); tests `parseOkfBundleV3.test.ts`, `parseOkfBundleV2.test.ts`.
 
@@ -167,7 +167,7 @@ No indexes. `WikiFact`/`WikiTask` gain `stale_after_raw?: string | null` and `ok
 **Verify:** `pnpm -C packages/core test -- parseOkfBundle`.
 **Commit:** `feat(core): scalar tags and single-item sources; citations fallback gated to ≤0.2 (spec §B5)`
 
-### T13 — `generated.at` through `parseOkfTimestamp` + fallback chain (spec §B11, refinements 18/24)
+### Task 13: T13 — `generated.at` through `parseOkfTimestamp` + fallback chain (spec §B11, refinements 18/24)
 
 **Files:** `packages/core/src/utils/parseOkfBundle.ts`; tests `parseOkfBundleV3.test.ts`, `parseOkfBundle.test.ts`.
 
@@ -177,7 +177,7 @@ No indexes. `WikiFact`/`WikiTask` gain `stale_after_raw?: string | null` and `ok
 **Verify:** `pnpm -C packages/core test -- parseOkfBundle`.
 **Commit:** `feat(core): generated.at parsed per OKF v0.3 §5; fallback chain pinned (spec §B11)`
 
-### T14 — One path resolver, v0.3 strict vs legacy (spec §B2, refinements 14f/25/41)
+### Task 14: T14 — One path resolver, v0.3 strict vs legacy (spec §B2, refinements 14f/25/41)
 
 **Files:** `packages/core/src/utils/parseOkfBundle.ts`; tests `parseOkfBundleV3.test.ts`, `okfVersionInterop.test.ts` (new), `parseOkfBundleV2.test.ts` (regression).
 
@@ -187,7 +187,7 @@ No indexes. `WikiFact`/`WikiTask` gain `stale_after_raw?: string | null` and `ok
 **Verify:** `pnpm -C packages/core test -- parseOkfBundle okfVersionInterop`.
 **Commit:** `feat(core): §6 path resolution — /-rooted and file-relative; strict on v0.3 bundles (spec §B2)`
 
-### T15 — `okf_extra` extraction and storage (spec §B8)
+### Task 15: T15 — `okf_extra` extraction and storage (spec §B8)
 
 **Files:** `packages/core/src/utils/parseOkfBundle.ts`, `packages/core/src/repositories/EntryRepository.ts` + `TaskRepository.ts` (`upsertForImport` SET columns; `upsert` INSERT-only), tests `parseOkfBundleV3.test.ts`, `okfProfileConformance.test.ts`, `repositories/EntryRepository.test.ts`.
 
@@ -197,7 +197,7 @@ No indexes. `WikiFact`/`WikiTask` gain `stale_after_raw?: string | null` and `ok
 **Verify:** `pnpm -C packages/core test -- parseOkfBundle okfProfileConformance`.
 **Commit:** `feat(core): okf_extra passthrough with reserved raw/generated slots (spec §B8)`
 
-### T16 — `importDump` forwarding + checks + diagnostics (spec §B12, refinements 23/39/49; owner hygiene note 2)
+### Task 16: T16 — `importDump` forwarding + checks + diagnostics (spec §B12, refinements 23/39/49; owner hygiene note 2)
 
 **Files:** `packages/core/src/services/ImportExportService.ts`, `packages/core/src/utils/diagnostics.ts`, `packages/core/src/types.ts` (the two codes in the `WikiDiagnosticCode` union at `:1035`); tests `services/ImportExportService.test.ts`, new `okfImportChecks.test.ts`.
 
@@ -213,7 +213,7 @@ No indexes. `WikiFact`/`WikiTask` gain `stale_after_raw?: string | null` and `ok
 **Verify:** `pnpm -C packages/core test -- ImportExport okfImportChecks`.
 **Commit:** `feat(core): importDump forwards and validates okf_extra, stale_after_raw, bundleMetadata (spec §B12)`
 
-### T17 — Bundle metadata round-trip + wipe lists (spec §B7, §D partial, refinement 11)
+### Task 17: T17 — Bundle metadata round-trip + wipe lists (spec §B7, §D partial, refinement 11)
 
 **Files:** `packages/core/src/utils/parseOkfBundle.ts`, `packages/core/src/utils/formatOkfBundle.ts`, `packages/core/src/repositories/MetadataRepository.ts` (`bundleMetadataMetaKey(entityId)` → `okf_bundle_metadata:${entityId}`), `packages/core/src/services/MaintenanceService.ts` (`forget({ clearAll })` wipe list `:1353-1357`), `packages/core/src/services/ImportExportService.ts` (summary-rule write/delete `:286-293`); tests `okfProfileConformance.test.ts`, `services/MaintenanceService.test.ts`.
 
@@ -223,7 +223,7 @@ No indexes. `WikiFact`/`WikiTask` gain `stale_after_raw?: string | null` and `ok
 **Verify:** `pnpm -C packages/core test -- okfProfileConformance MaintenanceService`.
 **Commit:** `feat(core): bundle-metadata round-trip in {prefix}meta with wipe coverage (spec §B7, §D)`
 
-### T18 — Parse report + type-less skip (spec §B13, §B6 import side, refinement 40)
+### Task 18: T18 — Parse report + type-less skip (spec §B13, §B6 import side, refinement 40)
 
 **Files:** `packages/core/src/types.ts` (`MemoryDump.okf_parse_report`), `packages/core/src/utils/parseOkfBundle.ts`; tests `parseOkfBundleV3.test.ts`, `parseOkfBundleV2.test.ts`.
 
@@ -235,7 +235,7 @@ No indexes. `WikiFact`/`WikiTask` gain `stale_after_raw?: string | null` and `ok
 
 ## Phase 3 — packages/core export
 
-### T19 — Export: extras/raw re-emission, `stale_after` precision, `okf_type` fallback, default flip (spec §B3/§B6/§B8 export sides, §F)
+### Task 19: T19 — Export: extras/raw re-emission, `stale_after` precision, `okf_type` fallback, default flip (spec §B3/§B6/§B8 export sides, §F)
 
 **Files:** `packages/core/src/utils/formatOkfBundle.ts`; tests `formatOkfBundleV3.test.ts` (new), `formatOkfBundleV2.test.ts` (regression), `okfProfileConformance.test.ts`.
 
@@ -245,7 +245,7 @@ No indexes. `WikiFact`/`WikiTask` gain `stale_after_raw?: string | null` and `ok
 **Verify:** `pnpm -C packages/core test -- formatOkfBundle okfProfileConformance`.
 **Commit:** `feat(core): llm-wiki/3 export — extras, raw lines, stale_after precision, default flip (spec §B3/§B6/§B8/§F)`
 
-### T20 — `superseded_by` path form + wire status projection (spec §B9, refinements 17/42)
+### Task 20: T20 — `superseded_by` path form + wire status projection (spec §B9, refinements 17/42)
 
 **Files:** `packages/core/src/utils/formatOkfBundle.ts`, `packages/core/src/utils/parseOkfBundle.ts`; tests `formatOkfBundleV3.test.ts`, `okfProfileConformance.test.ts`.
 
@@ -257,7 +257,7 @@ No indexes. `WikiFact`/`WikiTask` gain `stale_after_raw?: string | null` and `ok
 
 ## Phase 4 — engine write paths
 
-### T21 — Gated upserts + shared write instant (spec §C2, §C5, refinements 9/10/27/32)
+### Task 21: T21 — Gated upserts + shared write instant (spec §C2, §C5, refinements 9/10/27/32)
 
 **Files:** `packages/core/src/repositories/EntryRepository.ts` (`upsert` `:257`, ON CONFLICT `:302-321`; `hasChanged` note at `:1474-1477`), `TaskRepository.ts` (`upsert` `:113`); tests `repositories/EntryRepository.test.ts`, `repositories/TaskRepository.test.ts`, `daoDiscipline.test.ts`, new `upsertNoop.test.ts`.
 
@@ -270,7 +270,7 @@ No indexes. `WikiFact`/`WikiTask` gain `stale_after_raw?: string | null` and `ok
 **Verify:** `pnpm -C packages/core test -- upsertNoop daoDiscipline EntryRepository TaskRepository`.
 **Commit:** `feat(core): content-gated upsert no-op and shared write instant (spec §C2, §C5)`
 
-### T22 — Engine authorship stamping + heal downgrade discipline (spec §C1, §C4, refinements 12/14g/18)
+### Task 22: T22 — Engine authorship stamping + heal downgrade discipline (spec §C1, §C4, refinements 12/14g/18)
 
 **Files:** `packages/core/src/services/librarian/legacy.ts` (`:225` fact insert, `:256-262` task insert), `librarian/ops/apply.ts` (`insert()` helper `:169-181`, contradicts draft `:290`, supersede replacement `:297`, in-place UPDATE `:262`, task insert `:327-332`), `MaintenanceService.ts` (heal new facts `:2175`; `doRunHeal` writes), `IngestionService.ts` (partial path `:1213`; `upsertGraphCore` `:656` gains internal `authoredByEngine` flag — `true` from `ingestDocument` `:1058`, `false` from host `upsertGraph`, `WikiMemory.ts:1389`), `EntryRepository.ts` (`downgradeStaleInferred`, `downgradeByIds`); tests new `authorshipStamping.test.ts`, `services/MaintenanceService.test.ts`, `healBudget.test.ts`.
 
@@ -280,7 +280,7 @@ No indexes. `WikiFact`/`WikiTask` gain `stale_after_raw?: string | null` and `ok
 **Verify:** `pnpm -C packages/core test -- authorshipStamping MaintenanceService healBudget`.
 **Commit:** `feat(core): engine authorship stamping and heal downgrade discipline (spec §C1, §C4, §C5)`
 
-### T23 — Trust-append extras preservation (spec §C landmine, refinement 29)
+### Task 23: T23 — Trust-append extras preservation (spec §C landmine, refinement 29)
 
 **Files:** `packages/core/src/db/okf-trust-writes.ts` (`writeOkfTrust` `:66-80`, `writeOkfTrustTask`); tests `okfTrustWrites.test.ts`, `daoDiscipline.test.ts`.
 
@@ -290,7 +290,7 @@ No indexes. `WikiFact`/`WikiTask` gain `stale_after_raw?: string | null` and `ok
 **Verify:** `pnpm -C packages/core test -- okfTrustWrites daoDiscipline`.
 **Commit:** `feat(core): extras-preserving OKF trust append via json_patch (spec §C landmine)`
 
-### T24 — Reads: `excludeDrafts` excludes unknown statuses (spec §B4 reads, refinement 16)
+### Task 24: T24 — Reads: `excludeDrafts` excludes unknown statuses (spec §B4 reads, refinement 16)
 
 **Files:** `packages/core/src/repositories/EntryRepository.ts` (`findRecentByEntityIds` `:1790`; `findDraftIdsByEntityIds` `:1801-1811` — **renamed `findNotCurrentIdsByEntityIds`** to say what it returns; caller `RetrievalService.ts:213` updated), `EdgeRepository.ts` (`getNeighborhood` `:185`), `PromptService.ts` (`:344` heal corpus; anchor read without the column `:839` treated as today), `LintRepository.ts` + `services/LintService.ts` (`unknownStatus` count; typed-fact scan `:69` untouched), `packages/core/src/types.ts` (`WikiLintReport.unknownStatus`; `excludeDrafts` doc comments `:487-490`, `:578-582`, `:797-799`); tests `draftRepository.test.ts`, `repositories/EdgeRepository.test.ts`, `lint.test.ts`, `groundingPrompt.test.ts`.
 
@@ -300,7 +300,7 @@ No indexes. `WikiFact`/`WikiTask` gain `stale_after_raw?: string | null` and `ok
 **Verify:** `pnpm -C packages/core test -- draftRepository lint groundingPrompt EdgeRepository`.
 **Commit:** `feat(core): excludeDrafts covers unknown statuses; lint unknownStatus count (spec §B4)`
 
-### T25 — Erasure coverage composite (spec §D)
+### Task 25: T25 — Erasure coverage composite (spec §D)
 
 **Files:** tests new `packages/core/__tests__/okfEraseCoverage.test.ts` (no production code expected — wipe lists landed in T16/T17).
 
@@ -310,7 +310,7 @@ No indexes. `WikiFact`/`WikiTask` gain `stale_after_raw?: string | null` and `ok
 
 ## Phase 5 — documentation and release
 
-### T26 — Profile doc + docs site + READMEs (spec §E, refinement 28)
+### Task 26: T26 — Profile doc + docs site + READMEs (spec §E, refinement 28)
 
 **Files:** `docs/okf-profile.md` (new §13, §14; §8 + §11.4 rewritten to the §A3 grammar; §11.6 updated-not-deleted; §9 fidelity rows + fixtures paragraph; changelog entry `llm-wiki/3 (2026-12-03): …` verbatim from spec §E); `apps/docs/src/content/docs/guides/okf.md`, `guides/diagnostics.md` (two new codes), `guides/drafts-and-grounding.md` (`excludeDrafts`), `concepts/trust-and-provenance.md`, `reference/types.md` (`lifecycle_status`, `okf_extra`, `stale_after_raw`, `unknownStatus`, `okf_parse_report`), `reference/wiki-memory.md`, `packages/core-okf.md`; `README.md` (`:22`, `:74`), `packages/core/README.md` (`:24`, `:60`), `packages/schema-software-org/README.md` (`:181`), `packages/core/package.json` (**description only**).
 
@@ -320,7 +320,7 @@ No indexes. `WikiFact`/`WikiTask` gain `stale_after_raw?: string | null` and `ok
 **Verify:** `pnpm -C apps/docs build`.
 **Commit:** `docs: OKF v0.3 conformance — profile §13/§14, parser grammar, docs site, READMEs (spec §E)`
 
-### T27 — Full verification + release-shape notes (spec §F)
+### Task 27: T27 — Full verification + release-shape notes (spec §F)
 
 **Files:** none (verification + PR body content).
 
