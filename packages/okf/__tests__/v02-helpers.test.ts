@@ -29,6 +29,50 @@ describe('deriveTrustTier', () => {
       ]),
     ).toBe('human-reviewed');
   });
+  // --- OKF v0.3 §5.3 currency window (spec okf-v03 §A2, ruling R2) ---
+  it('1-arg calls keep the sticky rule exactly (R2 regression)', () => {
+    expect(
+      deriveTrustTier([
+        { by: 'human:ahormati', at: '2026-01-01T00:00:00Z' },
+        { by: 'process:librarian', at: '2026-06-01T00:00:00Z' },
+      ]),
+    ).toBe('human-reviewed');
+    expect(deriveTrustTier([{ by: 'human:x' } as never])).toBe('human-reviewed'); // no at — sticky rule never read it
+  });
+  it('a human event current at/after generatedAt confers human-reviewed (>= comparison)', () => {
+    const gen = new Date('2026-06-01T00:00:00Z').getTime();
+    expect(deriveTrustTier([{ by: 'human:x', at: '2026-06-01T00:00:00Z' }], gen)).toBe('human-reviewed');
+    expect(deriveTrustTier([{ by: 'human:x', at: '2026-06-02T00:00:00Z' }], gen)).toBe('human-reviewed');
+  });
+  it('a human event before generatedAt stops counting after an agent rewrite (the §5.3 example)', () => {
+    const gen = new Date('2026-06-01T12:00:00Z').getTime(); // librarian rewrote at 12:00
+    expect(
+      deriveTrustTier(
+        [
+          { by: 'human:ahormati', at: '2026-06-01T10:00:00Z' }, // verified the old text
+          { by: 'process:llm-wiki', at: '2026-06-01T14:00:00Z' },
+        ],
+        gen,
+      ),
+    ).toBe('machine-confirmed');
+  });
+  it('an event whose at does not parse is ignored for tiering (kept as history)', () => {
+    const gen = new Date('2026-06-01T00:00:00Z').getTime();
+    expect(deriveTrustTier([{ by: 'human:x', at: 'not-a-date' }], gen)).toBe('machine-confirmed');
+    expect(deriveTrustTier([{ by: 'human:x', at: '2026-01-01T00:00:00' }, { by: 'process:y', at: '2026-06-02T00:00:00Z' }], gen)).toBe('machine-confirmed'); // offset-less
+  });
+  it('an unreadable generatedAt string means no event is current — the tier can only go down', () => {
+    expect(deriveTrustTier([{ by: 'human:x', at: '2026-06-02T00:00:00Z' }], 'garbage')).toBe('machine-confirmed');
+    expect(deriveTrustTier([{ by: 'human:x', at: '2026-06-02T00:00:00Z' }], '2026-06-02T00:00:00')).toBe('machine-confirmed'); // offset-less
+  });
+  it('accepts a bare mapping for verified (§11.2 rule 2)', () => {
+    expect(deriveTrustTier({ by: 'human:x', at: '2026-01-01T00:00:00Z' })).toBe('human-reviewed');
+    expect(deriveTrustTier({ by: 'agent/a', at: '2026-01-01T00:00:00Z' })).toBe('machine-confirmed');
+  });
+  it('accepts a parseable generatedAt string', () => {
+    expect(deriveTrustTier([{ by: 'human:x', at: '2026-06-02T00:00:00Z' }], '2026-06-01T00:00:00Z')).toBe('human-reviewed');
+    expect(deriveTrustTier([{ by: 'human:x', at: '2026-05-02T00:00:00Z' }], '2026-06-01T00:00:00Z')).toBe('machine-confirmed');
+  });
 });
 
 describe('isStaleAfter', () => {

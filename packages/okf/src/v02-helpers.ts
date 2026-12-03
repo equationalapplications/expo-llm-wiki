@@ -8,10 +8,41 @@ import { parseOkfTimestamp } from './v03-helpers';
 
 export type TrustTier = 'unverified' | 'machine-confirmed' | 'human-reviewed';
 
-export function deriveTrustTier(verified: OkfVerified | undefined): TrustTier {
-  if (!verified || verified.length === 0) return 'unverified';
-  for (const v of verified) {
-    if (typeof v?.by === 'string' && v.by.startsWith('human:')) return 'human-reviewed';
+/**
+ * OKF v0.3 §5.3 trust currency (spec okf-v03 §A2, ruling R2). Optional second
+ * parameter `generatedAt`: epoch ms or a parseable timestamp string. When
+ * provided, only events whose parsed `at >= generatedAt` are current (an
+ * event whose `at` does not parse is ignored for tiering, kept as history);
+ * a `generatedAt` that is present but unreadable means NO event is current —
+ * the tier can only go down. When absent, all events are current, which
+ * reproduces the v0.2 sticky rule exactly (R2). §11.2 rule 2: `verified` may
+ * be a bare mapping.
+ */
+export function deriveTrustTier(
+  verified: OkfVerified | OkfVerifiedEntry | undefined,
+  generatedAt?: number | string | null,
+): TrustTier {
+  const events: OkfVerifiedEntry[] = !verified
+    ? []
+    : Array.isArray(verified)
+      ? verified
+      : [verified as OkfVerifiedEntry];
+  if (events.length === 0) return 'unverified';
+
+  const restricted = generatedAt !== undefined && generatedAt !== null;
+  const cutoff = restricted ? parseOkfTimestamp(generatedAt) : null;
+
+  const isCurrent = (v: OkfVerifiedEntry): boolean => {
+    if (!restricted) return true;
+    const at = parseOkfTimestamp(v.at);
+    if (at == null) return false;
+    return cutoff != null && at >= cutoff;
+  };
+
+  for (const v of events) {
+    if (typeof v?.by === 'string' && v.by.startsWith('human:') && isCurrent(v)) {
+      return 'human-reviewed';
+    }
   }
   return 'machine-confirmed';
 }
