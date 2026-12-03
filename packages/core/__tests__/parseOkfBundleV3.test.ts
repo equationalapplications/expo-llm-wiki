@@ -1,0 +1,145 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { parseOkfBundle, detectOkfBundleLayout } from '../src/utils/parseOkfBundle';
+import { parseRootIndexMd } from '@equationalapplications/core-okf';
+import type { OkfFile } from '@equationalapplications/core-okf';
+
+beforeEach(() => vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000));
+afterEach(() => vi.restoreAllMocks());
+
+// v0.3 wire is v0.2-shaped for the fields that exist today (§B1 gates are
+// wired by their own tasks); detection is what differs here.
+const V3_FACT = `---
+type: fact
+title: V3 fact
+status: stable
+id: f_v3
+entity_id: demo
+created_at: 1700000000000
+---
+
+Body.
+`;
+const V3_TASK = `---
+type: task
+title: V3 task
+status: stable
+execution_status: in_progress
+id: t_v3
+entity_id: demo
+created_at: 1700000000000
+---
+
+`;
+const ENTITY_INDEX =
+  'Demo v0.3 summary.\n\n## Facts\n\n* [V3 fact](facts/f_v3.md)\n\n## Tasks\n\n* [V3 task](tasks/t_v3.md)\n';
+
+function v3Bundle(rootIndex: string): OkfFile[] {
+  return [
+    { path: 'index.md', content: rootIndex },
+    { path: 'entities/demo/index.md', content: ENTITY_INDEX },
+    { path: 'entities/demo/facts/f_v3.md', content: V3_FACT },
+    { path: 'entities/demo/tasks/t_v3.md', content: V3_TASK },
+  ];
+}
+
+const ENTITIES_LINE = '\n## Entities\n\n* [demo](entities/demo/index.md)\n';
+
+describe('parseOkfBundle §B1 v0.3 detection branches', () => {
+  it('explicit profile llm-wiki/3 produces a v0.3-eligible dump', () => {
+    const files = v3Bundle(`---\nokf_version: 0.3\nprofile: llm-wiki/3\n---\n${ENTITIES_LINE}`);
+    const dump = parseOkfBundle('demo', files);
+    expect(dump.entities.demo.summary).toBe('Demo v0.3 summary.');
+    expect(dump.entities.demo.facts.map((f) => f.id)).toEqual(['f_v3']);
+    // The v0.3 branch rides the modern (non-v0.1) rules today.
+    const t = dump.entities.demo.tasks[0]!;
+    expect(t.status).toBe('in_progress');
+    expect(t.lifecycle_status).toBe('stable');
+    const layout = detectOkfBundleLayout(parseRootIndexMd(files[0]!.content));
+    expect(layout.isProfile3).toBe(true);
+    expect(layout.isV3Bundle).toBe(true);
+    expect(layout.isVersionOnlyV3).toBe(false);
+    expect(layout.isUnknownProfileV3).toBe(false);
+    expect(layout.summaryEligible).toBe(true);
+  });
+
+  it('version-only 0.3 (no profile key) produces a v0.3-eligible dump', () => {
+    const files = v3Bundle(`---\nokf_version: 0.3\n---\n${ENTITIES_LINE}`);
+    const dump = parseOkfBundle('demo', files);
+    expect(dump.entities.demo.summary).toBe('Demo v0.3 summary.');
+    const layout = detectOkfBundleLayout(parseRootIndexMd(files[0]!.content));
+    expect(layout.isVersionOnlyV3).toBe(true);
+    expect(layout.isProfile3).toBe(false);
+    expect(layout.isV3Bundle).toBe(true);
+    expect(layout.summaryEligible).toBe(true);
+  });
+
+  it('unknown profile with 0.3 is best-effort v0.3 (summary + eligible)', () => {
+    const files = v3Bundle(`---\nokf_version: 0.3\nprofile: acme/custom\n---\n${ENTITIES_LINE}`);
+    const dump = parseOkfBundle('demo', files);
+    expect(dump.entities.demo.summary).toBe('Demo v0.3 summary.');
+    const layout = detectOkfBundleLayout(parseRootIndexMd(files[0]!.content));
+    expect(layout.isUnknownProfileV3).toBe(true);
+    expect(layout.isProfile3).toBe(false);
+    expect(layout.isVersionOnlyV3).toBe(false);
+    expect(layout.isV3Bundle).toBe(true);
+    expect(layout.summaryEligible).toBe(true);
+  });
+
+  it('a declared 0.4 reads as v0.3 best-effort (version-only and unknown profile)', () => {
+    const versionOnly = detectOkfBundleLayout(parseRootIndexMd(`---\nokf_version: 0.4\n---\n`));
+    expect(versionOnly.isVersionOnlyV3).toBe(true);
+    expect(versionOnly.isV3Bundle).toBe(true);
+    const unknownProfile = detectOkfBundleLayout(
+      parseRootIndexMd(`---\nokf_version: 0.4\nprofile: acme/custom\n---\n`),
+    );
+    expect(unknownProfile.isUnknownProfileV3).toBe(true);
+    expect(unknownProfile.isV3Bundle).toBe(true);
+    const dump = parseOkfBundle('demo', v3Bundle(`---\nokf_version: 0.4\n---\n${ENTITIES_LINE}`));
+    expect(dump.entities.demo.summary).toBe('Demo v0.3 summary.');
+  });
+
+  it('versions compare as <major>.<minor> integers, not strings', () => {
+    // Quoted: the quoted spelling is what keeps `0.10` as text on the wire
+    // (a plain 0.10 normalizes to '0.1', i.e. the v0.1 branch).
+    const v10 = detectOkfBundleLayout(parseRootIndexMd(`---\nokf_version: "0.10"\n---\n`));
+    expect(v10.isVersionOnlyV3).toBe(true); // minor 10 >= 3; a string compare ('0.10' < '0.3') would miss
+    expect(v10.isV3Bundle).toBe(true);
+    const v2 = detectOkfBundleLayout(parseRootIndexMd(`---\nokf_version: 0.2\n---\n`));
+    expect(v2.isVersionOnlyV2).toBe(true);
+    expect(v2.isV3Bundle).toBe(false);
+  });
+
+  it('a non-conforming okf_version counts as no version', () => {
+    for (const version of ['0.3.1', 'garbage', 'v0.3']) {
+      const layout = detectOkfBundleLayout(parseRootIndexMd(`---\nokf_version: ${version}\n---\n`));
+      expect(layout.isV3Bundle, version).toBe(false);
+      expect(layout.isVersionOnlyV3, version).toBe(false);
+      expect(layout.isUnknownProfileV3, version).toBe(false);
+      expect(layout.isProfile3, version).toBe(false);
+      expect(layout.summaryEligible, version).toBe(false);
+    }
+    const dump = parseOkfBundle('demo', v3Bundle(`---\nokf_version: 0.3.1\n---\n${ENTITIES_LINE}`));
+    expect(dump.entities.demo.summary).toBeUndefined();
+  });
+
+  it('known profiles keep their exact current paths (precedence over okf_version)', () => {
+    // A known profile declaring a newer version stays on its own path.
+    expect(
+      detectOkfBundleLayout({ okf_version: '0.3', profile: 'llm-wiki/2' }),
+    ).toMatchObject({ isProfile2: true, isV3Bundle: false, summaryEligible: true });
+    expect(
+      detectOkfBundleLayout({ okf_version: '0.3', profile: 'llm-wiki/1' }),
+    ).toMatchObject({ isProfile1: true, isV3Bundle: false, summaryEligible: true });
+    // An explicit llm-wiki/3 wins over a conflicting older okf_version.
+    expect(
+      detectOkfBundleLayout({ okf_version: '0.2', profile: 'llm-wiki/3' }),
+    ).toMatchObject({ isProfile3: true, isV3Bundle: true, isUnknownProfileV3: false });
+  });
+
+  it('no root index (empty metadata) is non-eligible', () => {
+    const layout = detectOkfBundleLayout({});
+    expect(layout.isV3Bundle).toBe(false);
+    expect(layout.isProfile3).toBe(false);
+    expect(layout.summaryEligible).toBe(false);
+  });
+});

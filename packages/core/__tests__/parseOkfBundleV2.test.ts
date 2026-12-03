@@ -150,6 +150,53 @@ Body.
     expect(f.okf_sources?.[0]?.id).toBeUndefined();
   });
 
+  it('version-only 0.2 (no profile key) picks up the summary and reads v0.2 rules', () => {
+    const files: OkfFile[] = [
+      { path: 'index.md', content: `---\nokf_version: 0.2\n---\n\n## Entities\n\n* [demo](entities/demo/index.md)\n` },
+      ...V2_FILES.slice(1),
+    ];
+    const dump = parseOkfBundle('demo', files);
+    expect(dump.entities.demo.summary).toBe('Demo summary v2.');
+    const t = dump.entities.demo.tasks.find((x) => x.id === 't_v2')!;
+    expect(t.status).toBe('in_progress');
+    expect(t.lifecycle_status).toBe('stable');
+  });
+
+  it('version-only 0.1 uses the v0.1 status rule and picks up the summary', () => {
+    const files: OkfFile[] = [
+      { path: 'index.md', content: `---\nokf_version: 0.1\n---\n\n## Entities\n\n* [demo](entities/demo/index.md)\n` },
+      ...V2_FILES.slice(1),
+    ];
+    const dump = parseOkfBundle('demo', files);
+    expect(dump.entities.demo.summary).toBe('Demo summary v2.');
+    // v0.1 rule: wire `status` is the execution state; `execution_status` is not read.
+    // `stable` is a lifecycle value, not an execution one, so the fallback is `pending`.
+    const t = dump.entities.demo.tasks.find((x) => x.id === 't_v2')!;
+    expect(t.status).toBe('pending');
+    expect(t.lifecycle_status).toBe('stable');
+  });
+
+  it('unknown profile with okf_version 0.2 is best-effort v0.2 (summary + rename rule)', () => {
+    const files: OkfFile[] = [
+      { path: 'index.md', content: `---\nokf_version: 0.2\nprofile: acme/custom\n---\n\n## Entities\n\n* [demo](entities/demo/index.md)\n` },
+      ...V2_FILES.slice(1),
+    ];
+    const dump = parseOkfBundle('demo', files);
+    expect(dump.entities.demo.summary).toBe('Demo summary v2.');
+    const t = dump.entities.demo.tasks.find((x) => x.id === 't_v2')!;
+    expect(t.status).toBe('in_progress');
+    expect(t.lifecycle_status).toBe('stable');
+  });
+
+  it('unknown profile with no okf_version stays summary-ineligible', () => {
+    const files: OkfFile[] = [
+      { path: 'index.md', content: `---\nprofile: acme/custom\n---\n\n## Entities\n\n* [demo](entities/demo/index.md)\n` },
+      ...V2_FILES.slice(1),
+    ];
+    const dump = parseOkfBundle('demo', files);
+    expect(dump.entities.demo.summary).toBeUndefined();
+  });
+
   it('v0.1 task with status: done imports as execution status (no rename)', () => {
     const files: OkfFile[] = [
       { path: 'index.md', content: `---\nokf_version: 0.1\nprofile: llm-wiki/1\n---\n\n## Entities\n\n* [demo](entities/demo/index.md)\n` },

@@ -450,6 +450,103 @@ function extractEdgesFromLinks(
   }
 }
 
+/** §B1: versions compare as `<major>.<minor>` integers; a value that is not
+ *  of that form counts as no version, which is how it is read today. */
+function parseOkfVersionInts(raw: unknown): { major: number; minor: number } | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const m = /^(\d+)\.(\d+)$/.exec(raw);
+  if (!m) return undefined;
+  return { major: Number(m[1]), minor: Number(m[2]) };
+}
+
+function isVersion(
+  v: { major: number; minor: number } | undefined,
+  major: number,
+  minor: number,
+): boolean {
+  return v !== undefined && v.major === major && v.minor === minor;
+}
+
+function versionAtLeast(
+  v: { major: number; minor: number } | undefined,
+  major: number,
+  minor: number,
+): boolean {
+  return v !== undefined && (v.major > major || (v.major === major && v.minor >= minor));
+}
+
+/** How `parseOkfBundle` classifies a bundle (spec §B1). */
+export interface OkfBundleLayout {
+  /** Explicit `profile: llm-wiki/N` — a known profile keeps its exact current path. */
+  isProfile1: boolean;
+  isProfile2: boolean;
+  isProfile3: boolean;
+  /** Version-only v0.1 (`profile` undefined, version 0.1). */
+  isLegacyV1: boolean;
+  isVersionOnlyV2: boolean;
+  /** Unknown profile + version 0.2 — best-effort v0.2 read (profile §6 "profile key unknown"). */
+  isUnknownProfileV2: boolean;
+  isVersionOnlyV3: boolean;
+  /** Unknown profile + version 0.3-or-above — best-effort v0.3 read (§B1, §12). */
+  isUnknownProfileV3: boolean;
+  /** Any of the three 0.3 branches; a declared version above 0.3 is included,
+   *  best-effort (§12). The four v0.3-only gates — strict path resolution
+   *  (§B2), no `# Citations` fallback (§B5), the type-less skip (§B6) and the
+   *  `x-llm-wiki-lifecycle` restore (§B9) — hang off this. */
+  isV3Bundle: boolean;
+  /** Entity summary is a profile >= 1 feature (profile §4.8). */
+  summaryEligible: boolean;
+}
+
+/** §B1 detection. Branch conditions mirror the v0.2 set for 0.3: an explicit
+ *  `profile: 'llm-wiki/3'`, version-only 0.3, and unknown profile with version
+ *  0.3 (best-effort). A declared version above 0.3 that this consumer does not
+ *  know (e.g. `0.4`) is read as a v0.3 bundle, best-effort; a non-conforming
+ *  value counts as no version. Every ≤0.2 branch keeps its exact current
+ *  condition (integer comparison is equality-preserving for the canonical
+ *  `0.1`/`0.2` spellings). */
+export function detectOkfBundleLayout(meta: {
+  okf_version?: string;
+  profile?: string;
+}): OkfBundleLayout {
+  const profile = meta.profile;
+  const version = parseOkfVersionInts(meta.okf_version);
+  const isProfile1 = profile === 'llm-wiki/1';
+  const isProfile2 = profile === 'llm-wiki/2';
+  const isProfile3 = profile === 'llm-wiki/3';
+  const isLegacyV1 = profile === undefined && isVersion(version, 0, 1);
+  const isVersionOnlyV2 = profile === undefined && isVersion(version, 0, 2);
+  const isUnknownProfileV2 =
+    profile !== undefined && !isProfile1 && !isProfile2 && !isProfile3 && isVersion(version, 0, 2);
+  const isVersionOnlyV3 = profile === undefined && versionAtLeast(version, 0, 3);
+  const isUnknownProfileV3 =
+    profile !== undefined &&
+    !isProfile1 &&
+    !isProfile2 &&
+    !isProfile3 &&
+    versionAtLeast(version, 0, 3);
+  const isV3Bundle = isProfile3 || isVersionOnlyV3 || isUnknownProfileV3;
+  const summaryEligible =
+    isProfile1 ||
+    isProfile2 ||
+    isLegacyV1 ||
+    isVersionOnlyV2 ||
+    isUnknownProfileV2 ||
+    isV3Bundle;
+  return {
+    isProfile1,
+    isProfile2,
+    isProfile3,
+    isLegacyV1,
+    isVersionOnlyV2,
+    isUnknownProfileV2,
+    isVersionOnlyV3,
+    isUnknownProfileV3,
+    isV3Bundle,
+    summaryEligible,
+  };
+}
+
 export function parseOkfBundle(
   entityId: string,
   files: OkfFile[],
@@ -484,17 +581,12 @@ export function parseOkfBundle(
   const profileMeta: Partial<ParsedRootIndexMd> = rootIndex ? parseRootIndexMd(rootIndex.content) : {};
   const okfVersion = profileMeta.okf_version;
   const profile = profileMeta.profile;
-  const isProfile1 = profile === 'llm-wiki/1';
-  const isProfile2 = profile === 'llm-wiki/2';
-  const isLegacyV1 = profile === undefined && okfVersion === '0.1';
-
-  // Entity summary is a profile >= 1 feature (§4 of the profile doc). The
-  // documented detection order (§4.8 detection plan) names four v0.1 and v0.2
-  // entry points: explicit profile, version-only v0.1, version-only v0.2, and
-  // unknown-profile v0.2 (best-effort). All four should pick up the summary.
-  const isVersionOnlyV2 = profile === undefined && okfVersion === '0.2';
-  const isUnknownProfileV2 = profile !== undefined && profile !== 'llm-wiki/1' && profile !== 'llm-wiki/2' && okfVersion === '0.2';
-  const summaryEligible = isProfile1 || isProfile2 || isLegacyV1 || isVersionOnlyV2 || isUnknownProfileV2;
+  // §B1 detection: the ≤0.2 branches keep their exact current conditions; the
+  // 0.3 branches mirror the v0.2 set (explicit `llm-wiki/3`, version-only,
+  // unknown-profile best-effort), and a declared version above 0.3 reads as
+  // v0.3 best-effort (§12). The four v0.3-only gates (§B2/§B5/§B6/§B9) hang
+  // off `isV3Bundle` and are wired by their tasks.
+  const { isProfile1, isProfile2, isLegacyV1, summaryEligible } = detectOkfBundleLayout(profileMeta);
   let entitySummary: string | undefined;
   const entityIndex = allowedFiles.find(f => f.path === `${entityPrefix}index.md`);
   if (summaryEligible && entityIndex) {
