@@ -1,10 +1,10 @@
 # OKF v0.2 → v0.3 adoption — ledger
 
-In flight: T3 — okf frontmatter parser widening (comments/indentation/raw/issues/anchors, §A3a–f); brief cut, RED not started
+In flight: T4 — okf parser block level + rawBlocks (§A3c, §A7)
 
 - [x] 1. T1 okf `parseOkfTimestamp` + `isStaleAfter` (§A1) — evidence: commit `a0f467c`; `pnpm -C packages/okf test` 15 files / 206 passed; core 276 files / 3479 passed after okf rebuild
 - [x] 2. T2 okf `deriveTrustTier` currency (§A2) — evidence: commit `91f4c40`; okf 213 passed; core 3479 passed. Owner amendment 2026-12-03: zero current events → `unverified` (commit `98008278`)
-- [ ] 3. T3 okf parser comments/indentation/raw/issues/anchors (§A3a–f) — evidence:
+- [x] 3. T3 okf parser comments/indentation/raw/issues/anchors (§A3a–f) — evidence: commit `96cf3de2`; okf 15 files / 231 passed; core 3478/3479 — one ruled interim failure (`sourcePointers.test.ts` pins old hoisting; T4's block grammar restores it)
 - [ ] 4. T4 okf parser block level + rawBlocks (§A3c, §A7) — evidence:
 - [ ] 5. T5 okf `parseSourcesFlexible` + surface (§A4, §A6) — evidence:
 - [ ] 6. T6 okf root-index metadata (§A5; owner note 1) — evidence:
