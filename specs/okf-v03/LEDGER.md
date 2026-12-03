@@ -1,0 +1,35 @@
+# OKF v0.2 → v0.3 adoption — ledger
+
+In flight: T1 — `parseOkfTimestamp` + conformant `isStaleAfter` (spec §A1)
+
+- [ ] 1. T1 okf `parseOkfTimestamp` + `isStaleAfter` (§A1) — evidence:
+- [ ] 2. T2 okf `deriveTrustTier` currency (§A2) — evidence:
+- [ ] 3. T3 okf parser comments/indentation/raw/issues/anchors (§A3a–f) — evidence:
+- [ ] 4. T4 okf parser block level + rawBlocks (§A3c, §A7) — evidence:
+- [ ] 5. T5 okf `parseSourcesFlexible` + surface (§A4, §A6) — evidence:
+- [ ] 6. T6 okf root-index metadata (§A5; owner note 1) — evidence:
+- [ ] 7. T7 okf fixtures golden-v3/edited-v3 + READMEs (§B10) — evidence:
+- [ ] 8. T8 core migration v20 + Rust pin 20 (§F) — evidence:
+- [ ] 9. T9 core v0.3 detection branches (§B1) — evidence:
+- [ ] 10. T10 core status vocabulary (§B4 storage) — evidence:
+- [ ] 11. T11 core stale_after pair (§B3) — evidence:
+- [ ] 12. T12 core tags/sources/citations gate (§B5) — evidence:
+- [ ] 13. T13 core generated.at timestamps (§B11) — evidence:
+- [ ] 14. T14 core path resolution (§B2) — evidence:
+- [ ] 15. T15 core okf_extra extraction/storage (§B8) — evidence:
+- [ ] 16. T16 core importDump checks + diagnostics (§B12; owner note 2) — evidence:
+- [ ] 17. T17 core bundle metadata round-trip (§B7, §D) — evidence:
+- [ ] 18. T18 core parse report + type-less skip (§B13, §B6) — evidence:
+- [ ] 19. T19 core export v3 (§B3/§B6/§B8/§F) — evidence:
+- [ ] 20. T20 core superseded_by + projection (§B9) — evidence:
+- [ ] 21. T21 core gated upserts + shared instant (§C2, §C5) — evidence:
+- [ ] 22. T22 core stamping + heal downgrades (§C1, §C4) — evidence:
+- [ ] 23. T23 core trust-append json_patch (§C landmine) — evidence:
+- [ ] 24. T24 core excludeDrafts reads + unknownStatus (§B4 reads) — evidence:
+- [ ] 25. T25 core erase coverage composite (§D) — evidence:
+- [ ] 26. T26 docs — profile §13/§14, docs site, READMEs (§E) — evidence:
+- [ ] 27. T27 full verification + release notes (§F) — evidence:
+
+## Discrepancies
+
+- (none)
