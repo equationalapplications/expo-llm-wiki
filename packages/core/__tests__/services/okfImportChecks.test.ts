@@ -301,6 +301,19 @@ describe('importDump okf field checks (§B12)', () => {
       expect(okfDiagnostics()[0].detail).toEqual({ factId: 'f1', reason: 'raw_block_invalid' });
     });
 
+    it('drops a raw entry whose key smuggles a mapped key past the colon (first-colon rule)', async () => {
+      // The parser derives a line's key from its FIRST colon, so the slot key
+      // "title: x" is not what a re-parse derives — the line would emit as a
+      // top-level `title:` line. The entry must read as raw_block_invalid.
+      await importExportService.importDump(
+        dumpWith([fact('f1', { okf_extra: { 'x-llm-wiki-raw': { 'title: x': 'title: x: y' } } })]),
+      );
+
+      expect(mockEntryRepo.upsertForImport.mock.calls[0][0].okf_extra).toBeNull();
+      expect(okfDiagnostics()).toHaveLength(1);
+      expect(okfDiagnostics()[0].detail).toEqual({ factId: 'f1', reason: 'raw_block_invalid' });
+    });
+
     it('applies the route constant per route: a fact-only key is a valid task raw entry', async () => {
       const rawSlot = { tags: 'tags: task-with-tags', priority: 'priority: 1' };
       await importExportService.importDump(
@@ -468,6 +481,28 @@ describe('importDump okf field checks (§B12)', () => {
       expect(meta).toEqual({ 'x-llm-wiki-raw': { clean: 'clean: 1' } });
       const drops = okfDiagnostics().filter((d) => d.detail?.reason === 'raw_block_invalid');
       expect(drops).toHaveLength(2);
+    });
+
+    it('drops an okf_version-smuggling key that hides behind a colon in the key', async () => {
+      // First-colon bypass: the slot key "okf_version: x" is outside the owned
+      // set, but the line re-derives as top-level `okf_version: x: 9.9` — a
+      // builder-owned key injected into the root index. Must read
+      // raw_block_invalid; the clean entry rides along.
+      const dump = dumpWith([fact('f1')], [], {
+        bundleMetadata: {
+          'x-llm-wiki-raw': {
+            'okf_version: x': 'okf_version: x: 9.9',
+            clean: 'clean: 1',
+          },
+        },
+      });
+      await importExportService.importDump(dump);
+
+      const meta = (dump.entities.user_1 as { bundleMetadata?: Record<string, unknown> }).bundleMetadata;
+      expect(meta).toEqual({ 'x-llm-wiki-raw': { clean: 'clean: 1' } });
+      const drops = okfDiagnostics().filter((d) => d.detail?.reason === 'raw_block_invalid');
+      expect(drops).toHaveLength(1);
+      expect(JSON.stringify(drops[0])).not.toContain('okf_version: x: 9.9');
     });
 
     it('emits nothing when the record is absent', async () => {

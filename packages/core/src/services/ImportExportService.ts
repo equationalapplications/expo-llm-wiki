@@ -106,8 +106,14 @@ function isValidRawBlockEntry(key: string, lines: string, mappedKeys: ReadonlySe
   if (mappedKeys.has(key) || key === OKF_RAW_SLOT) return false;
   const allLines = lines.split(/\r?\n/);
   const first = allLines[0] ?? '';
-  if (!first.startsWith(`${key}:`)) return false;
-  const afterColon = first.slice(key.length + 1);
+  // The key must be exactly what a parse derives from the line: the parser
+  // splits at a line's FIRST colon (matchFrontmatterKeyValue), so a slot key
+  // holding a colon ("okf_version: x" on line "okf_version: x: 9.9") would
+  // pass a prefix check while the emitted line re-derives as a top-level
+  // `okf_version:` — the route-constant/owner-key exclusion would be bypassed.
+  const firstColon = first.indexOf(':');
+  if (firstColon <= 0 || first.slice(0, firstColon) !== key) return false;
+  const afterColon = first.slice(firstColon + 1);
   if (afterColon.length > 0 && afterColon[0] !== ' ' && afterColon[0] !== '\t') return false;
   for (const line of allLines.slice(1)) {
     if (line.trim() === '' || /^[ \t]/.test(line)) continue;
