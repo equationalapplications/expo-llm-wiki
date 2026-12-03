@@ -27,6 +27,13 @@ minimumReleaseAge: 20160          # minutes; 14 days
 minimumReleaseAgeExclude:
   - '@equationalapplications/*'
   - image-size
+  # Cross-spawn is admitted sub-gate under the same standing exemption as
+  # the override below (CRITICAL GHSA-ghv9-86vm-4v8m, tier-2 security
+  # exemption, 2026-12-03): the gate would otherwise refuse to resolve
+  # the override's 7.1.2 target (published 2026-11-29). Scoped waiver:
+  # remove this exclusion when cross-spawn >=7.1.2 clears 14 days and the
+  # override retires.
+  - cross-spawn
   # Kurt waived the 14-day gate for undici on 2026-10-28 — patches
   # (8.12.2 / 7.30.1 / 6.29.1) were published 2026-10-15, one day short.
   # Waiver rode PR #298's CI block; the overrides below pin the patched
@@ -134,8 +141,27 @@ overrides:
   # @typescript-eslint/typescript-estree, @expo/fingerprint,
   # @eslint/config-array (still `^10.2.4` at 0.23.5 — line NOT yet
   # retirable). Re-check in every cooldown sweep.
-  'glob@>=9.0.0 <14.0.2': 14.0.2
-  'minimatch@>=7.0.0 <11.0.1': 11.0.1
+  # glob / minimatch wave 2 (2026-12-03): the 2026-11-16 forced majors are
+  # themselves now vulnerable — glob 14.0.2 sits in GHSA-qxr8-q827-836c
+  # (MEDIUM, `ignore` braceExpandMax bypass; range >=13.0.5 <=14.0.5) and
+  # minimatch 11.0.1 sits in GHSA-cf2h-pxjq-68xw (HIGH, quadratic
+  # compile; range >=11.0.0 <=11.0.6) plus GHSA-c859-jr93-m5j4 (MEDIUM,
+  # range extends through 11.0.7). Floors raised to 14.0.6 (published
+  # 2026-11-12, cleared the gate 2026-11-26) and 11.0.8 (published
+  # 2026-11-11, cleared 2026-11-25). Same dev-only reach as the original
+  # pins (never shipped; see the reach audit in the original comment
+  # below). Drop conditions unchanged, re-checked every cooldown sweep.
+  'glob@>=9.0.0 <14.0.6': 14.0.6
+  'minimatch@>=7.0.0 <11.0.8': 11.0.8
+  # See the "ws wave 2" entry at the bottom of the overrides block for the
+  # active ws pins (8.23.0 / 7.5.14); the original 2026-10 pins sat here.
+  # GHSA-ghv9-86vm-4v8m (CRITICAL, cross-spawn): patched 7.1.0, with
+  # 7.1.1 (2026-11-28) and 7.1.2 (2026-11-29) following the same day.
+  # ADOPTED SUB-GATE under the priority-ladder critical-security
+  # exemption (tier 2 overrides the 14-day cooldown; standing EA policy).
+  # Cross-spawn 7.0.6 (2024-11-18) resolved in-range across expo/metro
+  # tooling chains. Scope ends at the 7.x line — parents declare ^7.
+  'cross-spawn@>=7.0.7 <8.0.0': 7.1.2
   # node-forge 2026-11-01 advisory burst (GHSA-7wch-p9px-956x,
   # GHSA-jc66-7q78-782g, GHSA-8hrf-8g6f-7xwp, GHSA-hqq3-7jhf-c5jx,
   # GHSA-5x38-2vff-x55p HIGH, plus moderate/low siblings): all patched in
@@ -230,5 +256,9 @@ overrides:
   # 2026-10-06 04:10 UTC, clears 2026-10-20 04:10 UTC. Dev-only: vite never
   # ships to production bundles here.
   vite@>=8.0.0 <8.1.6: 8.1.6
-  ws@>=7.0.0 <7.5.11: 7.5.11
-  ws@>=8.0.0 <8.21.0: 8.21.0
+  # ws wave 2 (2026-12-03, GHSA-37g9-w4hg-h9qr HIGH DoS): the 2026-10 pins
+  # (8.21.0 / 7.5.11) are themselves in the new vulnerable ranges.
+  # Patched 8.23.0 / 7.5.14, both published 2026-11-12 (cleared the
+  # 14-day gate 2026-11-26). Resolves in-range — no major forcing.
+  ws@>=7.0.0 <7.5.14: 7.5.14
+  ws@>=8.0.0 <8.23.0: 8.23.0
