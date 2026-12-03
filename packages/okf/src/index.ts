@@ -19,7 +19,7 @@ export type {
 } from './types';
 export { serializeFrontmatter, parseFrontmatter, serializeActorString, parseFlowMapping, parseFlowSequence, type SerializeFrontmatterOptions, type FrontmatterIssue } from './frontmatter';
 export { buildConceptDocument, parseConcept } from './concept';
-export { buildIndexMd, buildRootIndexMd, parseRootIndexMd } from './index-md';
+export { buildIndexMd, buildRootIndexMd, parseRootIndexMd, type BuildRootIndexMdOptions, type ParsedRootIndexMd } from './index-md';
 export { buildEntityIndexMd, parseEntityIndexMd } from './entity-index-md';
 export { buildLogMd, parseLogMd, appendEventIdComment, parseEventIdComment } from './log-md';
 export { deriveEventId, createEventIdDeriver, type DeriveEventIdInput } from './event-id';
