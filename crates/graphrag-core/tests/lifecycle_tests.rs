@@ -247,3 +247,96 @@ fn failed_validation_does_not_mutate_file_db() {
     .unwrap();
     validate_schema_conn(&conn, PREFIX).expect("wrapper must pass on valid schema");
 }
+
+// Spec test 14: `stale_after_raw` is required; the failure leaves the store unchanged.
+#[test]
+fn missing_stale_after_raw_fails_without_mutation() {
+    // Same stable-within-run checksum as the file-DB test above.
+    fn checksum(bytes: &[u8]) -> u64 {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        bytes.hash(&mut h);
+        h.finish()
+    }
+
+    let broken = ENTRIES_DDL.replace("stale_after_raw TEXT,", "");
+    assert!(
+        !broken.contains("stale_after_raw"),
+        "DDL edit must remove stale_after_raw"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("graphrag.db");
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch("PRAGMA journal_mode = DELETE").unwrap();
+    conn.execute_batch(&format!("{broken}\n{EDGES_DDL}\n{META_DDL}"))
+        .unwrap();
+    // Last setup write; the snapshot below is taken after it.
+    conn.execute(
+        &format!("INSERT INTO {PREFIX}meta (key, value) VALUES ('schema_version', '20')"),
+        [],
+    )
+    .unwrap();
+    drop(conn);
+
+    let conn = Connection::open(&path).unwrap();
+    let before = checksum(&std::fs::read(&path).unwrap());
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = validate_schema(&tx, PREFIX).expect_err("missing stale_after_raw must fail");
+    assert!(
+        matches!(err, graphrag_core::error::GraphragError::SchemaMismatch(_)),
+        "expected SchemaMismatch, got {err:?}"
+    );
+    assert!(
+        err.to_string().contains("stale_after_raw"),
+        "message must name stale_after_raw, got {err}"
+    );
+    drop(tx);
+    let meta_count: i64 = conn
+        .query_row(&format!("SELECT COUNT(*) FROM {PREFIX}meta"), [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let after_open = checksum(&std::fs::read(&path).unwrap());
+    drop(conn);
+
+    let after_closed = checksum(&std::fs::read(&path).unwrap());
+    assert_eq!(
+        before, after_open,
+        "failed validation must not mutate the DB file"
+    );
+    assert_eq!(
+        before, after_closed,
+        "closing the connection after a failed validation must not mutate the DB file"
+    );
+    assert_eq!(meta_count, 1, "row counts must be unchanged");
+}
+
+// Spec test 15: `okf_extra` is intentionally unrequired (spec §3).
+#[test]
+fn missing_okf_extra_passes() {
+    let without_extra = ENTRIES_DDL.replace(
+        "stale_after_raw TEXT,\n      okf_extra TEXT",
+        "stale_after_raw TEXT",
+    );
+    // Guard against a silently no-op `str::replace`.
+    assert!(
+        !without_extra.contains("okf_extra"),
+        "DDL edit must remove okf_extra"
+    );
+    assert!(
+        without_extra.contains("stale_after_raw TEXT"),
+        "DDL edit must keep stale_after_raw"
+    );
+
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(&format!("{without_extra}\n{EDGES_DDL}\n{META_DDL}"))
+        .unwrap();
+    conn.execute(
+        &format!("INSERT INTO {PREFIX}meta (key, value) VALUES ('schema_version', '20')"),
+        [],
+    )
+    .unwrap();
+    validate_schema_conn(&conn, PREFIX).expect("store without okf_extra must pass");
+}
