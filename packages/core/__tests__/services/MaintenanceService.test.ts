@@ -566,6 +566,34 @@ describe('MaintenanceService — §C4 outbox mirror completeness + export metada
     await h.cleanup?.();
   });
 
+  it('T3-tail4 M1: heal prompts carry no okf_extra/stale_after_raw from rows or tasks', async () => {
+    const prompts: string[] = [];
+    const generateText = async (p: { systemPrompt: string; userPrompt: string }) => {
+      prompts.push(p.userPrompt);
+      if (isHeal(p)) return JSON.stringify({ downgraded: [], deleted: [], newFacts: [] });
+      return JSON.stringify({ facts: [] });
+    };
+    const h = await makeDiagnosticWiki({ config: { enableOutbox: true, orphanAfterDays: null, staleInferredAfterDays: null }, generateText });
+    const now = Date.now();
+    await h.db.runAsync(
+      `INSERT INTO llm_wiki_entries (id, entity_id, title, body, tags, confidence, source_type, created_at, updated_at, okf_extra, stale_after_raw, last_accessed_at)
+       VALUES ('cand', 'e1', 'Engine design notes', ?, '[]', 'inferred', 'librarian_inferred', ?, ?, ?, ?, NULL)`,
+      ['x'.repeat(4000), now, now, JSON.stringify({ 'x-marker': 'HEALMARKER123' }), 'HEALSTALEMARKER'],
+    );
+    await h.db.runAsync(
+      `INSERT INTO llm_wiki_tasks (id, entity_id, description, status, priority, created_at, updated_at, okf_extra)
+       VALUES ('task_m', 'e1', 'Marker task', 'pending', 1, ?, ?, ?)`,
+      [now, now, JSON.stringify({ 'x-marker': 'TASKMARKER456' })],
+    );
+    await h.wiki.runHeal('e1');
+    const joined = prompts.join('\n');
+    expect(joined).not.toContain('HEALMARKER123');
+    expect(joined).not.toContain('TASKMARKER456');
+    expect(joined).not.toContain('HEALSTALEMARKER');
+    expect(joined).not.toContain('okf_extra');
+    await h.cleanup?.();
+  });
+
   it('a corrupt stored bundle-metadata record degrades to absent on export, never throws, and reports okf_bundle_metadata_invalid', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'bundle-meta-corrupt-'));
     const db = openTestDatabase(join(dir, 'w.db'));

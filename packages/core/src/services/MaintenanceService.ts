@@ -1906,13 +1906,31 @@ export class MaintenanceService {
     // unbounded input to the heal prompt (#101's L0 fix). AllTasks is
     // entity-global; we don't re-fetch per level. L1+ levels omit the
     // array via buildHealPrompt's level logic.
-    const allTasks = await this.taskRepo.findAllPending([entityId], HEAL_MAX_TASKS);
+    // T3-tail4 M1: explicit allowlist (the ontology-backfill pattern) — the
+    // task list is JSON.stringify'd into the heal prompt verbatim, and the
+    // §B12 storage metadata (okf_extra, stale_after_raw) a foreign bundle
+    // parked on a task must not become model input. L3 trims bodies only.
+    const allTasks = (await this.taskRepo.findAllPending([entityId], HEAL_MAX_TASKS)).map((t) => ({
+      id: t.id,
+      description: t.description,
+      status: t.status,
+      priority: t.priority,
+      lifecycle_status: t.lifecycle_status,
+      created_at: t.created_at,
+      updated_at: t.updated_at,
+    }));
     const recentEvents = await this.eventRepo.getRecent(entityId, 20);
 
     const healGrounding = this.promptService.groundingFor('heal');
 
     const toPromptShape = (f: WikiFact) => {
-      const { embedding: _embedding, embedding_blob: _blob, ...rest } = f as WikiFact & { embedding?: unknown; embedding_blob?: unknown };
+      const { embedding: _embedding, embedding_blob: _blob, okf_extra: _extra, stale_after_raw: _sraw, ...rest } = f as WikiFact & { embedding?: unknown; embedding_blob?: unknown; okf_extra?: unknown; stale_after_raw?: unknown };
+      // okf_extra/stale_after_raw (review T3-tail4 M1): storage metadata the
+      // heal prompt must not carry — a foreign bundle can park 16k chars of
+      // third-party frontmatter per row (§B12 bound), which would ride every
+      // heal call as model input (cost + injection surface) and sit outside
+      // L3's body-only trimming. The row keeps them; §B8's rewrite
+      // preservation acts at the storage layer, not through the prompt.
       // grounding: spec §6.2 hides trust fields from a grounding writer only;
       // with heal outside grounding.writers the candidate shape is unchanged.
       const shown = healGrounding
