@@ -617,6 +617,24 @@ fn blob_stale_after_reads_stale_without_value() {
     assert_eq!(f.stale_after, None);
 }
 
+// Review fold R2 (MINOR-3): a finite REAL stale_after compares against the
+// clock and reaches the DTO truncated. INTEGER affinity stores 1.5e12 as an
+// integer, so the fractional literal is what stays REAL.
+#[test]
+fn finite_real_stale_after_compares_against_clock() {
+    for literal in ["1.5e12", "1500000000000.5"] {
+        let conn = Connection::open_in_memory().unwrap();
+        create_db(&conn);
+        seed_stale_after_literal(&conn, literal);
+        let before = hydrate_one(&conn, "a", 1_499_999_999_999);
+        assert!(!before.is_stale, "{literal}");
+        assert_eq!(before.stale_after, Some(1_500_000_000_000), "{literal}");
+        let after = hydrate_one(&conn, "a", 1_500_000_000_001);
+        assert!(after.is_stale, "{literal}");
+        assert_eq!(after.stale_after, Some(1_500_000_000_000), "{literal}");
+    }
+}
+
 /// 2026-01-01T00:00:00Z in epoch ms.
 const REWRITTEN_AT: i64 = 1_767_225_600_000;
 
@@ -716,7 +734,10 @@ fn invalid_utf8_generated_by_applies_currency_cutoff() {
         [],
     )
     .unwrap();
-    assert_eq!(hydrate_one(&conn, "a", 0).trust_tier, "unverified");
+    let f = hydrate_one(&conn, "a", 0);
+    assert_eq!(f.trust_tier, "unverified");
+    // Review fold R2 (MINOR-1): the DTO carries the lossily decoded actor.
+    assert_eq!(f.generated_by.as_deref(), Some("\u{FFFD}"));
 }
 
 // Review fold R1 (MAJOR-1): invalid UTF-8 TEXT in stale_after_raw is a present

@@ -66,11 +66,42 @@ Documented in module doc comments and pinned by fixtures in `tests/fixtures/`:
   DTO does not carry it.
 - **Deterministic induced-edge ordering** — edges are ordered deterministically
   rather than relying on SQLite row visitation order.
-- **A `null` element in `okf_verified` on a row with an actor.** Core's filter evaluates `v.at` with no null guard (`v02-helpers.ts:38`). `parseJsonArray` keeps `null` elements (`packages/core/src/repositories/rowMappers.ts:11-22`). Core's `mapRowToFact` therefore throws a `TypeError`. The crate must treat that element as a non-current event and continue. The JSON dump import cannot write such an element. It calls `latestVerified`, which also reads `e.at` and throws first (`packages/core/src/services/ImportExportService.ts:1030`, `v02-helpers.ts:160-161`). A host's own SQL can write one.
-- **TEXT or BLOB in the `stale_after` column.** Core reads the column through `Number(value)` (`EntryRepository.ts:74`). The crate must read every TEXT and every BLOB value as stale, with a `stale_after` value of `None` (Proposed change §2). No engine writer puts either storage class in this column.
-  - *TEXT.* A date string or prose gives `NaN` in core. `NaN` reads stale and serializes as `null`, so both crate results match for those values. A text that JavaScript reads as a finite number differs in two ways. Core returns that number as `stale_after`, where the crate returns `None`. If the number is in the future, core also reads the fact fresh, where the crate reads it stale. Hexadecimal such as `0xFFFFFFFFFFFF` is one example, because SQLite's INTEGER affinity keeps it as text.
-  - *BLOB.* Core's `Number(blob)` converts the blob through its string form. A one-byte blob that holds the byte `5` therefore becomes the number `5`. Core returns `5` as `stale_after` and compares `now >= 5`. The crate returns `None` and reads the fact stale. Where the string form is not a number, core gets `NaN` and both results match.
-- **A non-INTEGER `updated_at` on a row with an actor.** The column is `INTEGER NOT NULL` (`packages/core/src/db/schema.ts:16`). Core passes `Number(updated_at)` as the cutoff. The crate passes the hydrated DTO value, which is `0` for any REAL, TEXT or BLOB value (in `map_row_to_fact`). With a cutoff of `0`, every event with a parseable `at` ≥ epoch 0 is current. An event dated before 1970 stays non-current. Core gets a fractional cutoff from a REAL value, and a `NaN` cutoff from most text, which makes no event current. The crate must not add a second `updated_at` coercion for this rule.
+- **A `null` element in `okf_verified` on a row with an actor.** Core's
+  filter evaluates `v.at` with no null guard (`v02-helpers.ts:38`).
+  `parseJsonArray` keeps `null` elements
+  (`packages/core/src/repositories/rowMappers.ts:11-22`). Core's
+  `mapRowToFact` therefore throws a `TypeError`. The crate treats that
+  element as a non-current event and continues. The JSON dump import cannot
+  write such an element. It calls `latestVerified`, which also reads `e.at`
+  and throws first
+  (`packages/core/src/services/ImportExportService.ts:1030`,
+  `v02-helpers.ts:160-161`). A host's own SQL can write one.
+- **TEXT or BLOB in the `stale_after` column.** Core reads the column
+  through `Number(value)` (`EntryRepository.ts:74`). The crate reads every
+  TEXT and every BLOB value as stale, with a `stale_after` value of `None`
+  (Proposed change §2). No engine writer puts either storage class in this
+  column.
+  - *TEXT.* A date string or prose gives `NaN` in core. `NaN` reads stale
+    and serializes as `null`, so both crate results match for those values.
+    A text that JavaScript reads as a finite number differs in two ways.
+    Core returns that number as `stale_after`, where the crate returns
+    `None`. If the number is in the future, core also reads the fact fresh,
+    where the crate reads it stale. Hexadecimal such as `0xFFFFFFFFFFFF` is
+    one example, because SQLite's INTEGER affinity keeps it as text.
+  - *BLOB.* Core's `Number(blob)` converts the blob through its string form.
+    A one-byte blob that holds the byte `5` therefore becomes the number
+    `5`. Core returns `5` as `stale_after` and compares `now >= 5`. The
+    crate returns `None` and reads the fact stale. Where the string form is
+    not a number, core gets `NaN` and both results match.
+- **A non-INTEGER `updated_at` on a row with an actor.** The column is
+  `INTEGER NOT NULL` (`packages/core/src/db/schema.ts:16`). Core passes
+  `Number(updated_at)` as the cutoff. The crate passes the hydrated DTO
+  value, which is `0` for any REAL, TEXT or BLOB value (in
+  `map_row_to_fact`). With a cutoff of `0`, every event with a parseable
+  `at` ≥ epoch 0 is current. An event dated before 1970 stays non-current.
+  Core gets a fractional cutoff from a REAL value, and a `NaN` cutoff from
+  most text, which makes no event current. The crate does not add a second
+  `updated_at` coercion for this rule.
 
 ## Compatibility fixtures
 

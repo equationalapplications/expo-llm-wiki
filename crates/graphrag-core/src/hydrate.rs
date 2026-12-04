@@ -188,7 +188,12 @@ fn map_row_to_fact(row: &rusqlite::Row<'_>, now_ms: i64) -> WikiFact {
             .flatten()
             .unwrap_or_else(|| "stable".to_string()),
         stale_after,
-        generated_by: row.get(17).ok(),
+        // Decoded lossily, as core does, so an actor that restricts the tier
+        // is also present on the DTO.
+        generated_by: match row.get_ref(17) {
+            Ok(ValueRef::Text(b)) => Some(String::from_utf8_lossy(b).into_owned()),
+            _ => None,
+        },
         okf_sources,
         okf_verified,
         okf_usage_window,

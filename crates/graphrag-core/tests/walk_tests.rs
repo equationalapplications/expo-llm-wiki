@@ -5,6 +5,7 @@
 //! hand-written mirrors of the TS generator's seed bodies in
 //! packages/core/__tests__/traversalFixtures.generator.test.ts.
 
+use graphrag_core::edges::induced_edges;
 use graphrag_core::error::GraphragError;
 use graphrag_core::types::{Confidence, EngineConfig, TraversalOptions, TraversalRequest};
 use graphrag_core::validation::validate_request;
@@ -462,6 +463,20 @@ fn expected_ids(fx: &Value) -> Vec<String> {
 fn replay_okf_v03_read_rules() {
     let (fx, out) = run_fixture("parity", "okf_v03_read_rules");
     assert_eq!(out.node_ids, expected_ids(&fx));
+
+    // The walk returns no edges, so induce them over its node set.
+    let conn = Connection::open_in_memory().unwrap();
+    create_valid_db(&conn);
+    seed_fixture_graph(&conn, "parity", "okf_v03_read_rules");
+    let edges = induced_edges(&conn, PREFIX, &out.node_ids, "entity1", 500).unwrap();
+    let edge_ids: Vec<&str> = edges.iter().map(|e| e.id.as_str()).collect();
+    let expected_edge_ids: Vec<&str> = fx["expectedEdges"]
+        .as_array()
+        .expect("fixture must pin expectedEdges")
+        .iter()
+        .map(|e| e["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(edge_ids, expected_edge_ids);
 }
 
 #[test]
