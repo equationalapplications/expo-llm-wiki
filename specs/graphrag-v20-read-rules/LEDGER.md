@@ -1,8 +1,8 @@
 # graphrag-core reads schema v20 by the OKF v0.3 rules — ledger
 
-In flight: nothing
+In flight: task 2 (okf.rs helper port)
 
-- [ ] 1. Test DDLs gain `stale_after_raw` and `okf_extra` (§5) — evidence: <commit SHA; cargo test, proof and bench results>
+- [x] 1. Test DDLs gain `stale_after_raw` and `okf_extra` (§5) — evidence: c09fb739; controller gate 2026-12-04: `cargo test --locked` RC=0 (136 passed, 0 failed across 9 suites), `cargo run --locked --example proof` RC=0, `cargo run --locked --bin bench-traversal` RC=0
 - [ ] 2. Helper port in `okf.rs` (§1, tests 0-5) — evidence: <commit SHA; `cargo test --locked --lib okf` and full `cargo test --locked` results>
 - [ ] 3. Mapper port in `hydrate.rs` (§2, tests 6-11, 13) — evidence: <commit SHA; `cargo test --locked --test hydrate_tests` and full suite results>
 - [ ] 4. Schema check, warnings removed, crate README (§3, §4, tests 14-15) — evidence: <commit SHA; lifecycle_tests, full suite, proof, bench, grep results>
