@@ -159,9 +159,11 @@ export function serializeFrontmatter(fm: OkfFrontmatter, options?: SerializeFron
       if (value.length === 0) {
         lines.push(`${serializeKey(key)}: []`);
       } else if ((value as unknown[]).some((item) => item !== null && typeof item === 'object')) {
-        // Array of objects (sources, verified-list, parameters, ...): always a
-        // single-line flow sequence, never a block-list of flow-mapping items
-        // (see the Step 5 design note — the latter cannot round-trip).
+        // Array of objects (sources, verified-list, parameters, ...): a
+        // single-line flow sequence, never a block-list of flow-mapping
+        // items — the §A3 parser reads that form now, but the serializer
+        // still emits the one-line flow form (T26 note; the old
+        // "cannot round-trip" sentence is obsolete).
         lines.push(`${serializeKey(key)}: ${serializeFlowSequenceValue(value as unknown[])}`);
       } else {
         // Plain scalar array: existing v0.1 block-sequence form, unchanged.

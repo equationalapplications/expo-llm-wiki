@@ -12,7 +12,7 @@ import { clip, normalizeSourceRef, normalizeSourceHash } from '../utils/pure';
 import { FACT_MAPPED_KEYS, TASK_MAPPED_KEYS } from '../utils/parseOkfBundle';
 import { upsertStoredSource } from './sourceStoreUpsert';
 import { DEFAULT_MAX_CHARS_PER_SOURCE, DEFAULT_MAX_TOTAL_CHARS } from './SourceStoreService';
-import { latestVerified, parseFrontmatter, type OkfFrontmatterValue } from '@equationalapplications/core-okf';
+import { latestVerified, parseOkfTimestamp, type OkfFrontmatterValue } from '@equationalapplications/core-okf';
 import { isValidRawBlockEntry, OKF_RAW_SLOT } from '../utils/okfRawBlock';
 import { emitDiagnostic } from '../utils/diagnostics';
 import { validateSourcePointerValue } from '../utils/sourcePointer';
@@ -33,8 +33,6 @@ const IMPORT_BODY_MAX = 8000;
 /** Serialized-size cap for `okf_extra` and `bundleMetadata` (§B12): twice IMPORT_BODY_MAX. */
 const OKF_EXTRA_MAX_CHARS = 2 * IMPORT_BODY_MAX;
 
-/** Reserved slot that carries verbatim raw lines (§A3d/§B8). */
-/** Reserved slot that carries unknown nested `generated` keys (§B8). */
 const OKF_GENERATED_SLOT = 'generated';
 /** Root-index keys the builder owns (§A5/§B7); a bundleMetadata raw slot may never carry them. */
 const BUNDLE_METADATA_OWNED_KEYS: readonly string[] = ['okf_version', 'profile'];
@@ -198,6 +196,20 @@ function validateOkfExtra(raw: unknown, mappedKeys: readonly string[]): OkfExtra
     out[key] = value;
   }
   if (Object.keys(out).length === 0) return { value: null, reasons };
+  // A raw entry duplicating an extras key would emit that key twice —
+  // last-key-wins flips the value on re-import (review T3-tail #1). A parse
+  // never produces the shape (a key is read as an extra OR kept raw), so the
+  // raw copy is the redundant one: dropped, reported.
+  const slotRecord = out[OKF_RAW_SLOT] as Record<string, string> | undefined;
+  if (slotRecord) {
+    for (const rk of Object.keys(slotRecord)) {
+      if (rk !== OKF_RAW_SLOT && rk in out) {
+        delete slotRecord[rk];
+        reasons.push('raw_block_invalid');
+      }
+    }
+    if (Object.keys(slotRecord).length === 0) delete out[OKF_RAW_SLOT];
+  }
   // Each extra value rides the wire as a top-level frontmatter value of its
   // own (§B8), so each is bound-checked at the serializer's depth 0 — not
   // the object as one mapping, which would charge its members a level.
@@ -255,6 +267,19 @@ function validateBundleMetadata(raw: unknown): BundleMetadataCheck {
     }
     out[key] = value;
   }
+  // Same duplicate-key guard as `validateOkfExtra` (review T3-tail #1): a
+  // raw entry that repeats a top-level metadata key would emit the key
+  // twice; the raw copy is dropped, reported.
+  const metaSlot = out[OKF_RAW_SLOT] as Record<string, string> | undefined;
+  if (metaSlot) {
+    for (const rk of Object.keys(metaSlot)) {
+      if (rk !== OKF_RAW_SLOT && rk in out) {
+        delete metaSlot[rk];
+        reasons.push('raw_block_invalid');
+      }
+    }
+    if (Object.keys(metaSlot).length === 0) delete out[OKF_RAW_SLOT];
+  }
   if (!Object.values(out).every((value) => isSerializableWithinBound(value, 0))) {
     return { value: undefined, reasons: [...reasons, 'not_serializable'] };
   }
@@ -300,6 +325,35 @@ function sanitizeStaleAfterRaw(raw: unknown, staleAfter: unknown): string | null
 }
 
 /**
+ * §B3 (review T3-tail #2): resolve the wire `stale_after`/`stale_after_raw`
+ * pair into the two columns. A finite wire cutoff wins the pair's mutual
+ * exclusion (valid cutoff ⇒ raw NULL). A raw STRING that parses as an OKF
+ * timestamp IS a cutoff — storing it raw pinned `isStale` true on read while
+ * the verbatim text re-imports into the epoch column, the same staleness
+ * flip §11.2 rule 1 closed for empty values — so it promotes to the epoch
+ * column. A wire string cutoff promotes identically (it forwarded as-is
+ * before, landing text in an epoch column). Everything else keeps the
+ * verbatim clip path (dropping it would read as fresh), with the
+ * empty-is-absent rule from §11.2.
+ */
+function sanitizeStaleAfterPair(
+  raw: unknown,
+  staleAfter: unknown,
+): { stale_after: number | null; stale_after_raw: string | null } {
+  if (typeof staleAfter === 'number' && Number.isFinite(staleAfter)) {
+    return { stale_after: staleAfter, stale_after_raw: null };
+  }
+  if (typeof staleAfter === 'string') {
+    const parsed = parseOkfTimestamp(staleAfter);
+    if (parsed !== null) return { stale_after: parsed, stale_after_raw: null };
+  }
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const parsed = parseOkfTimestamp(raw);
+    if (parsed !== null) return { stale_after: parsed, stale_after_raw: null };
+  }
+  return { stale_after: null, stale_after_raw: sanitizeStaleAfterRaw(raw, staleAfter) };
+}
+
 /**
  * §B4: an empty string or null status is absent, which is `stable`; a
  * non-string scalar stores its string form; a list or mapping is not a
@@ -890,7 +944,7 @@ export class ImportExportService {
         // string/compact-JSON form even when the wire value is not a string
         // (dropping it would read as fresh), and dropped entirely when a
         // finite stale_after rides the same row (§B3 mutual exclusion).
-        const staleAfterRaw = sanitizeStaleAfterRaw(fact.stale_after_raw, fact.stale_after);
+        const stalePair = sanitizeStaleAfterPair(fact.stale_after_raw, fact.stale_after);
 
         const factObj: WikiFact = {
           id: fact.id,
@@ -917,14 +971,14 @@ export class ImportExportService {
           // parseOkfBundle / the caller is responsible for populating those
           // per spec.
           lifecycle_status: sanitizeLifecycleStatus(fact.lifecycle_status),
-          stale_after: fact.stale_after ?? null,
+          stale_after: stalePair.stale_after,
           generated_by: fact.generated_by ?? null,
           okf_sources: fact.okf_sources ?? [],
           okf_verified: fact.okf_verified ?? [],
           okf_usage_window: fact.okf_usage_window ?? null,
           // OKF v0.3 (§B12) — forwarded through the checks above.
           okf_extra: factExtra.value,
-          stale_after_raw: staleAfterRaw,
+          stale_after_raw: stalePair.stale_after_raw,
           // last_verified_at/_by are DERIVED mirrors of `okf_verified` per spec
           // §5.3. Recomputing here (instead of trusting the payload field) closes
           // the invariant that a raw importDump cannot carry a
@@ -1032,7 +1086,7 @@ export class ImportExportService {
             detail: { taskId: task.id, reason },
           });
         }
-        const taskStaleAfterRaw = sanitizeStaleAfterRaw(task.stale_after_raw, task.stale_after);
+        const taskStalePair = sanitizeStaleAfterPair(task.stale_after_raw, task.stale_after);
 
         await this.taskRepo.upsertForImport(
           {
@@ -1048,14 +1102,14 @@ export class ImportExportService {
             okf_type: task.okf_type ?? null,
             // OKF v0.2 — lifecycle follows §B4, as on the fact branch.
             lifecycle_status: sanitizeLifecycleStatus(task.lifecycle_status),
-            stale_after: task.stale_after ?? null,
+            stale_after: taskStalePair.stale_after,
             generated_by: task.generated_by ?? null,
             okf_sources: task.okf_sources ?? [],
             okf_verified: task.okf_verified ?? [],
             okf_usage_window: task.okf_usage_window ?? null,
             // OKF v0.3 (§B12) — forwarded through the checks above.
             okf_extra: taskExtra.value,
-            stale_after_raw: taskStaleAfterRaw,
+            stale_after_raw: taskStalePair.stale_after_raw,
             // Derived mirrors — see fact branch above; same invariant.
             ...(() => {
               const latest = latestVerified(task.okf_verified ?? [], Date.now());

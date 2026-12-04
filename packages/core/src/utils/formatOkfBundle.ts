@@ -122,24 +122,12 @@ function okfExtraEmission(
   const emission: OkfExtraEmission = { extras: {}, generatedNested: {}, rawBlocks: [] };
   const extra = plainObjectOrNull(okfExtra);
   if (!extra) return emission;
+  // Pass 1 collects the extras and the generated slot; pass 2 emits raw
+  // blocks filtered against BOTH the mapped keys and the extras keys — a raw
+  // entry repeating an extras key would emit that key twice, and
+  // last-key-wins would flip the value on re-import (review T3-tail #1).
   for (const [key, value] of Object.entries(extra)) {
-    if (key === RAW_SLOT_KEY) {
-      const slot = plainObjectOrNull(value);
-      if (slot) {
-        for (const [blockKey, lines] of Object.entries(slot)) {
-          if (mapped.has(blockKey)) continue;
-          // Emission re-validates stored raw blocks (§B12 invariant; review
-          // T4-R3 F4): stored rows are write-once through `upsert`, whose
-          // `okf_extra` the host controls — an entry no parse could have
-          // produced (a mapped-key/`\n---`/anchor line) is dropped rather
-          // than injected verbatim into the bundle.
-          if (typeof lines === 'string' && lines.length > 0 && isValidRawBlockEntry(blockKey, lines, mapped)) {
-            emission.rawBlocks.push(lines);
-          }
-        }
-      }
-      continue;
-    }
+    if (key === RAW_SLOT_KEY) continue;
     if (key === 'generated') {
       const nested = plainObjectOrNull(value);
       if (nested) {
@@ -152,6 +140,25 @@ function okfExtraEmission(
     }
     if (mapped.has(key)) continue;
     emission.extras[key] = value as OkfFrontmatterValue;
+  }
+  for (const [key, value] of Object.entries(extra)) {
+    if (key !== RAW_SLOT_KEY) continue;
+    const slot = plainObjectOrNull(value);
+    if (slot) {
+      for (const [blockKey, lines] of Object.entries(slot)) {
+        if (mapped.has(blockKey)) continue;
+        if (emission.extras[blockKey] !== undefined) continue;
+        // Emission re-validates stored raw blocks (§B12 invariant; review
+        // T4-R3 F4): stored rows are write-once through `upsert`, whose
+        // `okf_extra` the host controls — an entry no parse could have
+        // produced (a mapped-key/`\n---`/anchor line) is dropped rather
+        // than injected verbatim into the bundle.
+        if (typeof lines === 'string' && lines.length > 0 && isValidRawBlockEntry(blockKey, lines, mapped)) {
+          emission.rawBlocks.push(lines);
+        }
+      }
+    }
+    continue;
   }
   return emission;
 }

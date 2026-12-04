@@ -409,6 +409,22 @@ describe('importDump okf field checks (§B12)', () => {
       expect(drops).toHaveLength(2);
     });
 
+    it('T3-tail #2: a parseable stale_after_raw promotes to the epoch column (no staleness flip)', async () => {
+      await importExportService.importDump(
+        dumpWith([fact('f1', { stale_after_raw: '2027-01-01' })]),
+      );
+      expect(mockEntryRepo.upsertForImport.mock.calls[0][0].stale_after).toBe(Date.UTC(2027, 0, 1));
+      expect(mockEntryRepo.upsertForImport.mock.calls[0][0].stale_after_raw).toBeNull();
+    });
+
+    it('T3-tail #1: a raw entry duplicating an extras key is dropped, reported (no double emission)', async () => {
+      await importExportService.importDump(
+        dumpWith([fact('f1', { okf_extra: { foo: 1, 'x-llm-wiki-raw': { foo: 'foo: 2' } } })]),
+      );
+      expect(mockEntryRepo.upsertForImport.mock.calls[0][0].okf_extra).toEqual({ foo: 1 });
+      expect(okfDiagnostics().filter((d) => d.detail?.reason === 'raw_block_invalid')).toHaveLength(1);
+    });
+
     it('applies the route constant per route: a fact-only key is a valid task raw entry', async () => {
       const rawSlot = { tags: 'tags: task-with-tags', priority: 'priority: 1' };
       await importExportService.importDump(
@@ -730,7 +746,13 @@ describe('okf fields round-trip through exportDump → importDump (§B12)', () =
     expect(exportedFact?.stale_after_raw).toBe('not-a-date');
     const exportedTask = exported.entities.u.tasks.find((t) => t.id === 't1');
     expect(exportedTask?.okf_extra).toEqual({ 'x-llm-wiki-raw': { task_raw: 'task_raw: line' } });
-    expect(exportedTask?.stale_after_raw).toBe('2020-01-01');
+    // T3-tail #2: a parseable raw value promoted to the epoch column at
+    // import — the verbatim text no longer rides the round trip (it would
+    // flip staleness: raw reads stale, the parsed epoch may not be).
+    expect(exportedTask?.stale_after).toBe(Date.UTC(2020, 0, 1));
+    // The wire omits a NULL raw (conditional spread) — the verbatim text is
+    // gone from the round trip either way.
+    expect(exportedTask?.stale_after_raw == null).toBe(true);
 
     const second = await mkWiki();
     await second.wiki.importDump(exported);

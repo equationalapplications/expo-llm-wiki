@@ -1489,6 +1489,13 @@ Release-shape notes (refinement 30). R2 stands — these are the things a
 host should read before upgrading, and they go in the release PR body
 and profile §14, not in a `BREAKING CHANGE` footer:
 
+- *Existing stores can read lower trust tiers after upgrade.* Read-time
+  currency keys on `generated.at` (§A2/§B11): rows that carry an actor and
+  whose human verifications predate their `updated_at` — including bumps
+  from pre-v0.3 resync upserts or a maintenance downgrade — now read
+  `unverified` where they used to read `human-reviewed`. No backfill runs
+  (§D); re-verify the row (or `setGeneratedBy`, §13.5) to re-current it.
+
 - *A wider output type.* `WikiFact.lifecycle_status` and
   `WikiTask.lifecycle_status` (`types.ts:657`, `:726`) gain
   `(string & {})`. Host TypeScript that switches exhaustively over the
