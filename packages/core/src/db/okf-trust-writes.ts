@@ -55,6 +55,13 @@ export class OkfTrustWritesRepository {
    *
    * Sets the `last_verified_*` convenience columns from the latest event in
    * the union (computed in code; see {@link latestVerified}).
+   *
+   * Two §B8/§13.4 behaviors worth stating (review T4-R2 #4): the append is a
+   * JSON merge-patch, so a stored event member patched with an absent `by` /
+   * `at` loses that key (merge-patch null-deletes) rather than persisting an
+   * explicit `null`; and every extra key the caller passes on an event rides
+   * the stored JSON verbatim — inline extras for `verified[]` are the
+   * documented §13.4 home, validated only by the §A3c wire bound at import.
    */
   async writeOkfTrust(
     entryId: string,

@@ -200,6 +200,13 @@ function sanitizeRawSlot(
       reasons.push('not_object');
       return { ok: false };
     }
+    // Bound-check each entry BEFORE the probe parse (review T4-R2 #3): a
+    // hostile dump cannot force unbounded `parseFrontmatter` work per entry.
+    // The one-reason-per-dropped-entry report contract is kept.
+    if (!isSerializableWithinBound(entryLines, 0)) {
+      reasons.push('raw_block_invalid');
+      continue;
+    }
     if (isValidRawBlockEntry(entryKey, entryLines, mappedKeys)) clean[entryKey] = entryLines;
     else reasons.push('raw_block_invalid');
   }
@@ -298,6 +305,11 @@ function validateBundleMetadata(raw: unknown): BundleMetadataCheck {
   const out: Record<string, unknown> = {};
   const reasons: string[] = [];
   for (const [key, value] of Object.entries(input)) {
+    // Builder-owned keys never persist from a dump (review T4-R2 #7): the
+    // builder re-derives them at emission (buildRootIndexMd) and on parse
+    // (parseRootIndexMd), so a stored copy could only resurrect beside the
+    // owned key.
+    if (owned.has(key)) continue;
     if (key === OKF_RAW_SLOT) {
       const slot = sanitizeRawSlot(value, owned, reasons);
       if (!slot.ok) return { value: undefined, reasons };
@@ -351,22 +363,26 @@ function sanitizeStaleAfterRaw(raw: unknown, staleAfter: unknown): string | null
 }
 
 /**
+/**
  * §B4: an empty string or null status is absent, which is `stable`; a
  * non-string scalar stores its string form; a list or mapping is not a
  * status and stores its compact JSON text — outside the vocabulary either
- * way, so never accidentally `stable`.
+ * way, so never accidentally `stable`. Clipped to IMPORT_TITLE_MAX like the
+ * stale_after_raw column beside it (review T4-R2 #2): a hostile dump must
+ * not store an unbounded verbatim status.
  */
 function sanitizeLifecycleStatus(raw: unknown): string {
+  const clip = (s: string) => (s.length > IMPORT_TITLE_MAX ? s.slice(0, IMPORT_TITLE_MAX) : s);
   if (raw === undefined || raw === null || raw === '') return 'stable';
-  if (typeof raw === 'string') return raw;
-  if (typeof raw === 'number' || typeof raw === 'boolean' || typeof raw === 'bigint') return String(raw);
+  if (typeof raw === 'string') return clip(raw);
+  if (typeof raw === 'number' || typeof raw === 'boolean' || typeof raw === 'bigint') return clip(String(raw));
   try {
     const json = JSON.stringify(raw);
-    if (json !== undefined) return json;
+    if (json !== undefined) return clip(json);
   } catch {
     // fall through to String()
   }
-  return String(raw);
+  return clip(String(raw));
 }
 
 export class ImportExportService {

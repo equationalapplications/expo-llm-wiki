@@ -483,6 +483,14 @@ describe('importDump okf field checks (§B12)', () => {
 
       expect(mockEntryRepo.upsertForImport.mock.calls[0][0].lifecycle_status).toBe(expected);
     });
+
+    it('T4-R2 #2: a stored lifecycle_status is clipped to the 500-char column bound', async () => {
+      await importExportService.importDump(
+        dumpWith([fact('f1', { lifecycle_status: 'X'.repeat(600) as never })]),
+      );
+      const stored = mockEntryRepo.upsertForImport.mock.calls[0][0].lifecycle_status as string;
+      expect(stored).toHaveLength(500);
+    });
   });
 
   describe('bundleMetadata checks (§B7/§B12, owner note 2)', () => {
@@ -492,6 +500,17 @@ describe('importDump okf field checks (§B12)', () => {
 
       expect(dump.entities.user_1.bundleMetadata).toEqual({ team: 'alpha' });
       expect(okfDiagnostics()).toHaveLength(0);
+    });
+
+    it('T4-R2 #7: builder-owned keys in the record are dropped at import, not stored', async () => {
+      const dump = dumpWith([fact('f1')], [], { bundleMetadata: { okf_version: '9.9', profile: 'spoof', team: 'alpha' } });
+      await importExportService.importDump(dump);
+
+      expect(mockMetadataRepo.setMeta).toHaveBeenCalledWith(
+        expect.stringContaining('okf_bundle_metadata'),
+        JSON.stringify({ team: 'alpha' }),
+        expect.anything(),
+      );
     });
 
     it('treats a non-object record as absent with one not_object diagnostic', async () => {
