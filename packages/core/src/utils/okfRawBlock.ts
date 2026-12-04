@@ -14,7 +14,7 @@ export const OKF_RAW_SLOT = 'x-llm-wiki-raw';
 
 /**
  * The key TEXT the §A3 grammar binds on a frontmatter line — the key branch
- * of matchFrontmatterKeyValue (packages/okf/src/frontmatter.ts:262-271),
+ * of matchFrontmatterKeyValue (packages/okf/src/frontmatter.ts:264-273),
  * copied verbatim: a double- or single-quoted key first, else the `[^:]+`
  * run up to the FIRST colon. Returns null when the line matches no `key:`
  * shape at all. Only the extraction is mirrored; the parseKey normalization
@@ -71,8 +71,12 @@ export function isValidRawBlockEntry(key: string, lines: string, mappedKeys: Rea
   const first = allLines[0] ?? '';
   const keyText = matchRawBlockKeyText(first);
   if (keyText === null || probeParseKey(keyText) !== key) return false;
-  const afterColon = first.slice(keyText.length + 1);
-  if (afterColon.length > 0 && afterColon[0] !== ' ' && afterColon[0] !== '\t') return false;
+  // The top-level grammar binds `key:` with no separator requirement
+  // (matchFrontmatterKeyValue needs only the colon), so the validator must
+  // not be stricter here — `x-n:1.00000000000000001` (an §A3f inexact
+  // scalar) parses and hands back verbatim, and rejecting it lost exact
+  // foreign-bundle text on the next export (review T3-tail3 #1). The probe
+  // parse below is the authority on what a parse would have stored.
   for (const line of allLines.slice(1)) {
     const trimmed = line.trim();
     // A `---`/`...` line would close the exported frontmatter mid-block even

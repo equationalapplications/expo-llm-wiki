@@ -433,6 +433,16 @@ describe('importDump okf field checks (§B12)', () => {
       expect(okfDiagnostics().filter((d) => d.detail?.reason === 'raw_block_invalid')).toHaveLength(1);
     });
 
+    it('T3-tail3 #1: a no-space `key:value` raw entry survives (the parser binds key: without a separator)', async () => {
+      await importExportService.importDump(
+        dumpWith([fact('f1', { okf_extra: { 'x-llm-wiki-raw': { 'x-n': 'x-n:1.00000000000000001' } } })]),
+      );
+      expect(mockEntryRepo.upsertForImport.mock.calls[0][0].okf_extra).toEqual({
+        'x-llm-wiki-raw': { 'x-n': 'x-n:1.00000000000000001' },
+      });
+      expect(okfDiagnostics()).toHaveLength(0);
+    });
+
     it('applies the route constant per route: a fact-only key is a valid task raw entry', async () => {
       const rawSlot = { tags: 'tags: task-with-tags', priority: 'priority: 1' };
       await importExportService.importDump(

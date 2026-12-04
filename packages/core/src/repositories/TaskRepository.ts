@@ -170,7 +170,11 @@ export class TaskRepository extends BaseRepository {
     // so the mirror normalizes it like the SQL `IS` does (NULL IS NULL).
     const unchanged = existingRow != null &&
       (existingRow.description ?? null) === (task.description ?? null) &&
-      (existingRow.priority ?? null) === (task.priority ?? null) &&
+      // `Number()` both sides like `resolved_at` (review T3-tail3 nit): SQL
+      // stores priority as INTEGER and coerces on write, so a caller-passed
+      // `"1"` would otherwise disagree with the row and flip `unchanged`
+      // while the SQL gate sees equal values.
+      Number(existingRow.priority ?? null) === Number(task.priority ?? null) &&
       (existingRow.status ?? null) === (task.status ?? null) &&
       (existingRow.resolved_at != null ? Number(existingRow.resolved_at) : null) === (task.resolved_at != null ? Number(task.resolved_at) : null);
 
