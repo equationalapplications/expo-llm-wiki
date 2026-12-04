@@ -328,13 +328,18 @@ function sanitizeStaleAfterRaw(raw: unknown, staleAfter: unknown): string | null
       text = String(raw);
     }
   }
-  let out = text.length > IMPORT_TITLE_MAX ? text.slice(0, IMPORT_TITLE_MAX) : text;
-  // A clip boundary can turn the tail into a parseable cutoff, which the
-  // promotion rule flips to fresh on the next import (review CodeRabbit
-  // round 2 — `2099-01-01` + spaces + `garbage` clips to a parseable
-  // prefix). Shave trailing characters until the clipped form no longer
-  // parses (bounded: a timestamp needs at least ten characters).
-  while (out.length > 0 && parseOkfTimestamp(out) !== null) out = out.slice(0, -1);
+  let out = text;
+  if (text.length > IMPORT_TITLE_MAX) {
+    // Shave trailing characters until the clipped form no longer parses —
+    // a clip boundary can turn the tail into a parseable cutoff, which the
+    // promotion rule flips to fresh on the next import (review CodeRabbit
+    // round 2 — `2099-01-01` + spaces + `garbage` clips to a parseable
+    // prefix; bounded, a timestamp needs at least ten characters). The shave
+    // runs ONLY on a cut (review T3-tail7 #1): an in-bounds verbatim value
+    // must never be garbled by it.
+    out = text.slice(0, IMPORT_TITLE_MAX);
+    while (out.length > 0 && parseOkfTimestamp(out) !== null) out = out.slice(0, -1);
+  }
   return out;
 }
 

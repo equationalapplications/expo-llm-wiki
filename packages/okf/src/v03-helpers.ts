@@ -74,5 +74,14 @@ export function parseOkfTimestamp(value: unknown): number | null {
   const second = Number(dt[6]);
   if (!utcDayValid(year, month, day)) return null;
   if (hour > 23 || minute > 59 || second > 60) return null; // RFC 3339 allows leap second 60
+  // Offset component bounds (review T3-tail7 #2): the regex admits `+99:99`,
+  // which RFC 3339 does not — an invalid offset must read unparseable (raw /
+  // stale), not become a "valid" cutoff.
+  const offset = dt[8];
+  if (offset[0] !== 'Z' && offset[0] !== 'z') {
+    const oh = Number(offset.slice(1, 3));
+    const om = Number(offset.slice(4, 6));
+    if (oh > 23 || om > 59) return null;
+  }
   return epochFromDateTime(dt);
 }

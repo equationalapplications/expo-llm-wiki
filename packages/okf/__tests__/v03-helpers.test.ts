@@ -14,7 +14,14 @@ describe('parseOkfTimestamp', () => {
     expect(parseOkfTimestamp('2026-06-15T12:00:00Z')).toBe(new Date('2026-06-15T12:00:00Z').getTime());
   });
 
-  it('parses RFC 3339 date-time with numeric offset (+05:30)', () => {
+  it('T3-tail7 #2: an out-of-range timezone offset is unparseable (goes raw / stale)', () => {
+    expect(parseOkfTimestamp('2026-01-02T03:04:05+99:99')).toBeNull();
+    expect(parseOkfTimestamp('2026-01-02T03:04:05+23:59')).toBe(
+      new Date('2026-01-01T03:05:05Z').getTime(),
+    );
+  });
+
+  it('T3-tail7 #2: parses RFC 3339 date-time with numeric offset (+05:30)', () => {
     expect(parseOkfTimestamp('2026-06-15T12:00:00+05:30')).toBe(
       new Date('2026-06-15T12:00:00+05:30').getTime(),
     );

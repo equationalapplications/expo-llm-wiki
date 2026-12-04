@@ -168,12 +168,18 @@ export class TaskRepository extends BaseRepository {
     // file carries all four; §C2); the deletion tombstone `deleted_at` is
     // deliberately outside it. `resolved_at` is the tuple's nullable member,
     // so the mirror normalizes it like the SQL `IS` does (NULL IS NULL).
+    // Mirror the SQL `IS` on the STORED forms (review T3-tail7 #4): numeric
+    // values compare as INTEGER (SQL coerces on write), non-numeric values
+    // as TEXT — `Object.is(NaN, NaN)` would call two different non-numeric
+    // priorities "unchanged" where SQL sees a change.
+    const storedPriority = (v: unknown): string | number | null => {
+      if (v === null || v === undefined) return null;
+      const n = Number(v);
+      return Number.isFinite(n) ? n : String(v);
+    };
     const unchanged = existingRow != null &&
       (existingRow.description ?? null) === (task.description ?? null) &&
-      // `Object.is` on the Number()s (review T3-tail6 #3): a non-numeric
-      // priority makes Number() NaN on both sides — `===` would call that a
-      // change while SQL `IS` sees equal values; Object.is matches SQL.
-      Object.is(Number(existingRow.priority ?? null), Number(task.priority ?? null)) &&
+      Object.is(storedPriority(existingRow.priority), storedPriority(task.priority)) &&
       (existingRow.status ?? null) === (task.status ?? null) &&
       (existingRow.resolved_at != null ? Number(existingRow.resolved_at) : null) === (task.resolved_at != null ? Number(task.resolved_at) : null);
 

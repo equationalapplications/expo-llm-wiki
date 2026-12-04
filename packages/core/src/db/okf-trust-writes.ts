@@ -53,8 +53,10 @@ export class OkfTrustWritesRepository {
    * `json_object('by', …, 'at', …)`, so stored entries keep their `x-` extras
    * across appends (spec okf-v03 §C landmine, refinement 29).
    *
-   * Sets the `last_verified_*` convenience columns from the latest event in
-   * the union (computed in code; see {@link latestVerified}).
+   * Sets the `last_verified_*` convenience columns from the CALLER-PASSED
+   * event list (review T3-tail7 #3 — the columns mirror the append batch,
+   * not the post-merge history: a host that backfills an older event owns
+   * the resulting value).
    *
    * Two §B8/§13.4 behaviors worth stating (review T4-R2 #4): the append is a
    * JSON merge-patch, so a stored event member patched with an absent `by` /
