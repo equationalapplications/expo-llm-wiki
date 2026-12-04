@@ -1,6 +1,6 @@
 # graphrag-core reads schema v20 by the OKF v0.3 rules
 
-**Status:** Reviewed
+**Status:** Implemented
 **Date:** 2026-12-04
 **Branch:** spec/506-graphrag-v20-read-rules
 **Priority:** Medium. The crate projects wrong freshness and trust values for v20 stores. The production read path does not use the crate today, and an in-tree warning contains the risk. The owner ruled the fix (issue #506).
