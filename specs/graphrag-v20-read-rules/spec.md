@@ -1,6 +1,6 @@
 # graphrag-core reads schema v20 by the OKF v0.3 rules
 
-**Status:** Draft
+**Status:** Reviewed
 **Date:** 2026-12-04
 **Branch:** spec/506-graphrag-v20-read-rules
 **Priority:** Medium. The crate projects wrong freshness and trust values for v20 stores. The production read path does not use the crate today, and an in-tree warning contains the risk. The owner ruled the fix (issue #506).
@@ -94,7 +94,7 @@ This section defines two terms.
 ### 1. `crates/graphrag-core/src/okf.rs` — helper port
 
 1. **`parse_okf_timestamp(value: &serde_json::Value) -> Option<f64>` (new, public).** It must return the value core's `parseOkfTimestamp` returns, as epoch milliseconds in an `f64`.
-   - A JSON number must return its `f64` value: `n.as_f64().filter(|f| f.is_finite())`. A number whose `f64` value is not finite (possible for an overflowed literal such as `1e400`) must return `None`. This mirrors the `Number.isFinite` guard (`v03-helpers.ts:53`). A well-formed JSON number is always finite, so for ordinary values this clause only pins the mapping.
+   - A JSON number must return its `f64` value: `n.as_f64().filter(|f| f.is_finite())`. A number whose `f64` value is not finite must return `None`. This mirrors the `Number.isFinite` guard (`v03-helpers.ts:53`). With the crate's settings a well-formed JSON number is always finite (`1e400` fails to parse); the guard pins the mapping if feature unification ever enables `serde_json`'s `arbitrary_precision`.
    - A JSON string must first lose leading and trailing JS whitespace. An empty result must return `None`.
    - A date-only string must match `DDDD-DD-DD`, where `D` is an ASCII digit. It must pass the calendar check (item 2). It must return UTC midnight of that day.
    - A date-time string must match `DDDD-DD-DD`, then `T` or `t`, then `DD:DD:DD`. An optional fraction (`.` and one or more ASCII digits) may follow. The string must end with `Z`, `z`, or `+DD:DD` or `-DD:DD`.
@@ -106,7 +106,7 @@ This section defines two terms.
 2. **Calendar check.** The check must reject a year below 100. This mirrors the `Date.UTC` two-digit-year mapping (Root cause). For other years, the existing round-trip through `utc_ms_from_civil` and `civil_from_utc_days` stays (`okf.rs:96-103`).
 3. **`is_stale_after(stale_after: &serde_json::Value, now: i64) -> bool` (changed).** It must return core's `isStaleAfter` result (`v02-helpers.ts:64-74`).
    - `null` must return `false`.
-   - A number must return `now as f64 >= value`. A `serde_json` number is always finite (`serde_json::Number` cannot hold NaN or ±Infinity), so the helper never hits the Rust NaN trap (`now >= f64::NAN` is `false`). Core's non-finite branch (`Number.isFinite(staleAfter) ? now >= staleAfter : true`, `v02-helpers.ts:68-69`) is unreachable at the JSON layer; its stale direction is covered at the storage layer (Proposed change §2, the `is_stale` rule).
+   - A `Value::Number` must go through `as_f64()`: `Some(v) if v.is_finite()` gives `now as f64 >= v`; every other result (`None`, or a non-finite value) must give `true`. This mirrors core's number branch (`Number.isFinite(staleAfter) ? now >= staleAfter : true`, `v02-helpers.ts:68-69`) directly and fails stale cleanly if a dependency ever enables `serde_json`'s `arbitrary_precision`.
    - A string that is empty after JS-whitespace trimming must return `false`.
    - A string that `parse_okf_timestamp` parses must return `now as f64 >= cutoff`.
    - Every other value must return `true`. This covers an unparseable string, a boolean, an array and an object.
@@ -132,13 +132,14 @@ This section defines two terms.
 2. **`is_stale` rule.** It must mirror `EntryRepository.ts:74`, `:77` and `:117`.
    - A non-NULL `stale_after_raw` value of any storage class must give `true`.
    - Otherwise the `stale_after` storage class decides. NULL gives `false`. INTEGER `i` gives `now_ms >= i`. A finite REAL `f` gives `now_ms as f64 >= f`. A non-finite REAL gives `true`. TEXT gives `true`. BLOB gives `true`.
+   - The INTEGER and finite REAL branches must go through `is_stale_after(&json!(v), now_ms)`. This keeps the one-helper-per-TS-helper convention and leaves no helper import unused.
 3. **`stale_after` DTO value.** INTEGER gives `Some(i)`. A finite REAL gives `Some(f as i64)`, as today. A non-finite REAL, TEXT, BLOB and NULL give `None`. TEXT changes from a parsed date to `None`. This matches core's JSON output, where `NaN` serializes as `null`. Declared differences, item 2, names the TEXT and BLOB values where core returns a number.
 4. **`trust_tier` rule.** It must mirror `EntryRepository.ts:83` and `:118`.
    - The mapper must read `generated_by` (index 17) as a raw SQLite value for this rule.
    - A non-NULL value of any storage class, including empty text, applies the restriction. A NULL value applies no restriction.
    - Under the restriction, the mapper must pass `generated_at = updated_at`. The value is the `i64` that the mapper hydrates into `WikiFact.updated_at`.
    - The `WikiFact.generated_by` DTO coercion does not change.
-5. **Comments.** The module and mapper comments must cite `EntryRepository.ts` `mapRowToFact` by its current lines (60-142). They must state both v0.3 rules.
+5. **Comments.** The module and mapper comments must cite `EntryRepository.ts` `mapRowToFact` by its current lines (60-142). They must state both v0.3 rules. The stale `findByIds` citations in the module comment (`hydrate.rs:3-5`, which cite lines 115-146 and "line 109") must move to the current `mapRowToFact` lines, and the same stale citations at the top of `tests/hydrate_tests.rs:3-4` must move with them.
 
 ### 3. `crates/graphrag-core/src/schema_check.rs`
 
@@ -182,6 +183,16 @@ The generator also needs two harness changes:
 
 1. **Counts.** The invariant `expect(counts.parity).toBe(22)` (`traversalFixtures.generator.test.ts:518`) must become `23`. The on-disk total `expect(total).toBe(27)` (`:551`) must become `28`.
 2. **A missing fixture file.** The write loop reads each fixture before it checks `updateMode` (`:527-534`). A new fixture therefore throws `ENOENT` and is never written. The loop must check `existsSync(f.path)` before `readFileSync`. In update mode, a missing file must be written. In the default mode, a missing file must fail the drift assertion with the existing message. Nobody creates the fixture file by hand, not even as a placeholder.
+3. **A Rust replay.** `crates/graphrag-core/tests/walk_tests.rs` must gain an `okf_v03_read_rules` arm in `seed_fixture_graph`, plus a replay test that walks the graph and checks node order. The plain `eu()` order suffices, because only `updated_at` affects order (`packages/core/src/repositories/EdgeRepository.ts:193`). Without this arm the "Distinct `updated_at`" property is checked only on the TypeScript side.
+
+### 7. `docs/okf-profile.md` — the raw-only downgrade note
+
+The owner ruled on 2026-12-04 (thread 1578057465407213717) that this edit belongs in this lane, so PR #509 carries it. The §13.8 Limits bullet "A raw-only `stale_after` loses its freshness signal on `/2` export" (`docs/okf-profile.md:413`) needs two changes.
+
+1. Its closing words "(owner ruling owed)" must become "(owner ruling 2026-12-04: keep raw-only export; emitting an already-past cutoff stays deferred)".
+2. The bullet must gain this sentence: "A `/2` round-trip into a fresh database drops the raw string, because the `/2` wire carries neither `stale_after_raw` nor `okf_extra`; callers that need fail-stale semantics and raw preservation must use the default `llm-wiki/3` profile."
+
+The file mentions `graphrag-core` nowhere today, so no parity note is needed or added.
 
 ## Data flow
 
@@ -230,10 +241,11 @@ Changed:
 - `crates/graphrag-core/tests/hydrate_tests.rs` — both DDLs (§5), new hydration tests, fixture replay (Test plan)
 - `crates/graphrag-core/tests/engine_tests.rs` — DDL (§5)
 - `crates/graphrag-core/tests/lifecycle_tests.rs` — DDL (§5), missing-column test (Test plan)
-- `crates/graphrag-core/tests/walk_tests.rs` — DDL (§5)
+- `crates/graphrag-core/tests/walk_tests.rs` — DDL (§5), `okf_v03_read_rules` arm in `seed_fixture_graph` + replay test (§6)
 - `crates/graphrag-core/examples/proof.rs` — DDL (§5)
 - `crates/graphrag-core/src/bin/bench-traversal.rs` — DDL (§5)
 - `packages/core/__tests__/traversalFixtures.generator.test.ts` — `okf_v03_read_rules` scenario, parity count 22 → 23, on-disk total 27 → 28, `existsSync` guard in the write loop (§6)
+- `docs/okf-profile.md` — §13.8 downgrade bullet rewording (§7; owner ruling 2026-12-04, this lane)
 - `crates/graphrag-core/tests/fixtures/parity/okf_v03_read_rules.json` — new, written by the generator, never by hand (§6)
 - `specs/graphrag-v20-read-rules/spec.md`, `plan.md`, `LEDGER.md` — this cycle (`specs/README.md` lifecycle)
 
@@ -243,7 +255,6 @@ Not changed, by decision:
 - `crates/graphrag-core/src/types.rs` — no DTO field change (Approach, item 5)
 - `specs/okf-v03/spec.md` — its §Out of scope bullet stays as the record of that cycle (Approach)
 - `docs/ROADMAP.md` — issue #506 is not a roadmap step, so no done mark applies
-- `docs/okf-profile.md` — see Open question 1
 - `CHANGELOG.md` and every `"version"` field — semantic-release owns them
 
 ## Test plan
@@ -252,11 +263,11 @@ Each test below must fail on commit `39836746`, or assert a value that this chan
 
 ### Unit tests in `okf.rs`
 
-0. **Vectors with no direct twin.** `serde_json::Value` holds neither JavaScript `undefined` nor `NaN`. Each TypeScript vector that passes `undefined` must map to `Value::Null` in Rust, with the same expected value. For `generatedAt`, `undefined` maps to `None`. These are `packages/okf/__tests__/v03-helpers.test.ts:54` and `packages/okf/__tests__/v02-helpers.test.ts:15` and `:109`. Each vector that passes `NaN` has no Rust twin and is dropped. These are `v03-helpers.test.ts:57` and `v02-helpers.test.ts:108`. The storage-layer non-finite REAL test (test 8) covers the stale direction of `isStaleAfter(NaN)`. Every other vector in tests 1, 3 and 4 must have a Rust twin.
+0. **Vectors with no direct twin.** `serde_json::Value` holds neither JavaScript `undefined` nor `NaN`. Each TypeScript vector that passes `undefined` must map to `Value::Null` in Rust, with the same expected value. Each one-argument TypeScript call maps to `generated_at = None` (`packages/okf/__tests__/v02-helpers.test.ts:15-41` and `:70-71`). Each vector that passes `NaN` has no Rust twin and is dropped. These are `v03-helpers.test.ts:57` and `v02-helpers.test.ts:108`. The storage-layer non-finite REAL test (test 8) covers the stale direction of `isStaleAfter(NaN)`. Every other vector in tests 1, 3 and 4 must have a Rust twin.
 1. **`parse_okf_timestamp` mirrors `packages/okf/__tests__/v03-helpers.test.ts`.** Every vector in that file, apart from those test 0 names, must have a Rust twin with the same expected value. The vectors cover these cases:
    - accepted: the date-only form, `Z`, `+05:30` and `+23:59` offsets, fractions, lowercase `t` and `z`, nine fraction digits, a finite number;
    - rejected: `2025-02-29`, `+99:99`, an offset-less date-time, garbage, `""`, and non-scalar values.
-2. **Port-specific vectors.** `0050-01-01` and `0099-12-31T00:00:00Z` must return `None`; `0100-01-01` must parse. `2026-01-01T23:59:60Z` must equal `2026-01-02T00:00:00Z`. `"\u{FEFF} 2026-01-01 \u{FEFF}"` must parse. `"\u{0085}2026-01-01"` must return `None`. `"2026-01-01T24:00:00Z"` and `"2026-01-01T00:60:00Z"` must return `None`.
+2. **Port-specific vectors.** `0050-01-01` and `0099-12-31T00:00:00Z` must return `None`; `0100-01-01` must parse. `2026-01-01T23:59:60Z` must equal `2026-01-02T00:00:00Z`. `"\u{FEFF} 2026-01-01 \u{FEFF}"` must parse. `"\u{0085}2026-01-01"` must return `None`. `"2026-01-01T24:00:00Z"` and `"2026-01-01T00:60:00Z"` must return `None`. Every `parse_stale_after` vector in the existing `#[cfg(test)]` block (`okf.rs:218-275`) must be retargeted at `parse_okf_timestamp`, with `Some(f64)` expectations; the block must not lose its calendar coverage (`2025-13-01`, `2025-04-31`, `2025-00-10`, `2025-01-00`, `"2025-2-1"`, and the leap-day accept).
 3. **`is_stale_after` mirrors the `isStaleAfter` block of `packages/okf/__tests__/v02-helpers.test.ts`.** The test `stale_unparseable_is_false` (`okf.rs:314-317`) must become `stale_unparseable_is_true`. New vectors: `""` and `"   "` are not stale; an offset date-time compares at its instant; `true`, `[]` and `{}` are stale.
 4. **`derive_trust_tier` mirrors the `deriveTrustTier` block of `v02-helpers.test.ts` (lines 13-77).** The vectors cover these cases:
    - an event at the cutoff (`>=`), and a human event before the cutoff;
@@ -271,11 +282,11 @@ Each test below must fail on commit `39836746`, or assert a value that this chan
 
 6. A row with only `stale_after_raw = 'next tuesday'` must read `is_stale == true` at `now_ms` values `0` and `i64::MAX`.
 7. A row with `stale_after_raw = ''` must read stale. A row with a future `stale_after` epoch and a non-NULL `stale_after_raw` must read stale.
-8. A row with TEXT `'2999-01-01'` in `stale_after` must read stale, with `stale_after == None`. A row with a non-finite REAL in `stale_after` (a `9e999` insert stores ±Infinity) must also read stale (Proposed change §2, the `is_stale` rule). A row with the one-byte BLOB `X'05'` in `stale_after` must read stale, with `stale_after == None` (Declared differences, item 2).
+8. A row with TEXT `'2999-01-01'` in `stale_after` must read stale, with `stale_after == None`. A row with a non-finite REAL in `stale_after` (a `9e999` insert stores ±Infinity) must also read stale (Proposed change §2, the `is_stale` rule). A row with the one-byte BLOB `X'05'` in `stale_after` must read stale, with `stale_after == None` (Declared differences, item 2). These rows must be written with raw SQL: `seed_row` (`hydrate_tests.rs:67-98`) renders values through `serde_json::Value`, so it cannot express `X'05'` or `9e999`.
 9. A row with `generated_by` set, `updated_at = 1767225600000`, and a human event before that instant must read `unverified`. The same row with the event at the instant must read `human-reviewed`.
 10. A row with `generated_by = ''` must be restricted. A row with `generated_by` NULL must keep the sticky tier.
 11. A row with `generated_by` set and `okf_verified = '[null, {"by":"human:x","at":"2026-06-01T00:00:00Z"}]'` must hydrate without a panic. With `updated_at = 1767225600000`, it must read `human-reviewed`.
-12. **Fixture replay.** A test must seed the `okf_v03_read_rules` rows value for value, as the generator seeds them. It must hydrate them and assert each `expectedFactProjections` entry. A comment must name the generator scenario as the seed source.
+12. **Fixture replay.** A test must seed the `okf_v03_read_rules` rows value for value, as the generator seeds them. It must hydrate them and assert each `expectedFactProjections` entry. A comment must name the generator scenario as the seed source. The test must write these rows with raw SQL or with an extended `seed_row`: `seed_row` pins `updated_at = 1` and cannot override it, and test 12 needs the `1767225600000` family.
 13. The existing tests `derived_fields_from_stale_after_and_okf_verified`, `now_ms_parameter_is_respected_by_caller` and `replays_time_derived_fact_fields_fixture` must pass unchanged. Their rows carry no actor and no raw value.
 
 ### Schema test in `tests/lifecycle_tests.rs`
@@ -325,5 +336,7 @@ pnpm test
 
 ## Open questions
 
-1. **Where does the `llm-wiki/2` downgrade doc edit go?** `docs/okf-profile.md:413` (§13.8 Limits) needs two changes. First, it must state the owner's clarification. A `/2` downgrade round-trip into a fresh database drops the raw string. The cause is that `/2` carries neither `stale_after_raw` nor `okf_extra`. Callers that need fail-stale semantics and raw preservation must use the default `llm-wiki/3` profile. Second, its closing words "(owner ruling owed)" are stale. The owner ruled on 2026-12-04 to keep the current behavior. The owner has not ruled whether this edit belongs in this lane or in a separate small docs lane. This spec does not touch the file until the owner rules. If the owner scopes it in, "Files touched" gains the file and the plan gains one task.
-2. **Does core's `TypeError` on a `null` `okf_verified` element get its own issue?** Core's `mapRowToFact` throws when a row with an actor holds a `null` element in `okf_verified` (Declared differences, item 1). This spec does not change core. The owner decides whether a core issue is filed, or whether the throw stands as accepted behavior for host-written rows. The crate's behavior in this spec does not depend on the answer.
+Both open questions are resolved by owner ruling (2026-12-04, thread 1578057465407213717); none remain.
+
+1. **The `llm-wiki/2` downgrade doc edit** belongs in this lane (owner ruling). It is Proposed change §7 and a Files-touched entry; the plan gains one task for it.
+2. **Core's `TypeError` on a `null` `okf_verified` element** is tracked as `equationalapplications/expo-llm-wiki#510` (owner ruling: separate issue; PR #509 does not touch `packages/okf`). Declared difference 1 stands until #510 lands.
