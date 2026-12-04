@@ -29,7 +29,10 @@ WebAssembly. You don't need a server unless you want one for the LLM call.
 
    export async function createSqlJsAdapter(): Promise<SQLiteAdapter> {
      // Serve sql-wasm.wasm from your public folder (or a CDN).
-     const SQL = await initSqlJs({ locateFile: (file) => `/${file}` });
+     // `useOldExtensionFunctions: true` is the library default, but it is a
+     // REQUIRED config property since @types/sql.js@1.16 — omitting it fails
+     // to type-check.
+     const SQL = await initSqlJs({ locateFile: (file) => `/${file}`, useOldExtensionFunctions: true });
      const db = new SQL.Database();
 
      const adapter: SQLiteAdapter = {
