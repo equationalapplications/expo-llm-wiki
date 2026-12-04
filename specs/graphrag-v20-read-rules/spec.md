@@ -79,7 +79,7 @@ Remove the divergence: mirror the current TypeScript read rules in the crate. Th
 - **Return `Option<i64>` from `parse_okf_timestamp`.** We rejected this because core's `parseOkfTimestamp` returns a JavaScript number, which is an IEEE 754 double. A finite non-integer JSON number must compare as it does in TypeScript.
 - **Add `stale_after_raw` and `okf_extra` to `WikiFact`.** We rejected this for this cycle. The data transfer object (DTO) already omits seven core keys from schema v18 and earlier. These are `valid_from`, `valid_to`, `superseded_by`, `superseded_at`, `prior_valid_to`, `source_pointer` and `derived_events`. The key-set test asserts that subset (`crates/graphrag-core/src/types.rs:240-278`). DTO parity is a separate change with its own scope.
 - **Return an error when a `null` element sits in `okf_verified` on a row with an actor.** Core throws a `TypeError` in that case (Declared differences, item 1). We rejected that behavior because one bad row would fail a whole traversal. The crate's helpers never panic (`okf.rs:32-34`).
-- **Mirror JavaScript `Number()` coercion for text in the `stale_after` column.** We rejected this because no engine writer puts text there. Every text value reads stale instead, which is the safe direction under v0.3 §5.5.
+- **Mirror JavaScript `Number()` coercion for TEXT and BLOB values in the `stale_after` column.** We rejected this because no engine writer puts either storage class there. Every such value reads stale instead, which is the safe direction under v0.3 §5.5.
 - **Amend the okf-v03 §Out of scope bullet.** We rejected this because that bullet records a closed cycle's scope. This spec is the forward record.
 - **Use a date crate (`chrono`, `time`) or the `regex` crate for the parser.** We rejected this because INTENT rule 8 fixes the crate at four dependencies. The existing calendar arithmetic (`okf.rs:107-134`) already covers the date part.
 - **Write the new expected values by hand in Rust only.** We rejected this because the README fixture contract requires expected values from the real TypeScript baseline (`crates/graphrag-core/README.md`, "Compatibility fixtures"). Hand-written unit vectors still mirror the TypeScript helper tests.
@@ -132,7 +132,7 @@ This section defines two terms.
 2. **`is_stale` rule.** It must mirror `EntryRepository.ts:74`, `:77` and `:117`.
    - A non-NULL `stale_after_raw` value of any storage class must give `true`.
    - Otherwise the `stale_after` storage class decides. NULL gives `false`. INTEGER `i` gives `now_ms >= i`. A finite REAL `f` gives `now_ms as f64 >= f`. A non-finite REAL gives `true`. TEXT gives `true`. BLOB gives `true`.
-3. **`stale_after` DTO value.** INTEGER gives `Some(i)`. A finite REAL gives `Some(f as i64)`, as today. A non-finite REAL, TEXT, BLOB and NULL give `None`. TEXT changes from a parsed date to `None`. This matches core's JSON output, where `NaN` serializes as `null`.
+3. **`stale_after` DTO value.** INTEGER gives `Some(i)`. A finite REAL gives `Some(f as i64)`, as today. A non-finite REAL, TEXT, BLOB and NULL give `None`. TEXT changes from a parsed date to `None`. This matches core's JSON output, where `NaN` serializes as `null`. Declared differences, item 2, names the TEXT and BLOB values where core returns a number.
 4. **`trust_tier` rule.** It must mirror `EntryRepository.ts:83` and `:118`.
    - The mapper must read `generated_by` (index 17) as a raw SQLite value for this rule.
    - A non-NULL value of any storage class, including empty text, applies the restriction. A NULL value applies no restriction.
@@ -158,17 +158,30 @@ Each of the seven `llm_wiki_entries` data definition language (DDL) strings in t
 
 ### 6. Parity fixture
 
-`packages/core/__tests__/traversalFixtures.generator.test.ts` must gain one parity scenario, `okf_v03_read_rules`, with `captureFactProjections: true`. Its seed must give the anchor `a` five neighbors through outbound `mentions` edges:
+`packages/core/__tests__/traversalFixtures.generator.test.ts` must gain one parity scenario, `okf_v03_read_rules`, with `captureFactProjections: true`. The scenario must increment `counts.parity`. Its seed must give the anchor `a` five neighbors through outbound `mentions` edges. "Human" and "machine" events use `by` values `human:reviewer-1` and `process:llm-wiki`.
 
 | Node | `generated_by` | `updated_at` | `okf_verified` | `stale_after` | `stale_after_raw` | Expected (core) |
 |---|---|---|---|---|---|---|
-| `a` | NULL | 1 | `[]` | NULL | NULL | fresh, `unverified` |
-| `raw` | NULL | 1 | `[]` | NULL | `'next tuesday'` | stale, `unverified` |
+| `a` | NULL | `1` | `[]` | NULL | NULL | fresh, `unverified` |
+| `raw` | NULL | `2` | `[]` | NULL | `'next tuesday'` | stale, `unverified` |
 | `rewritten` | `'llm-wiki/9.21.0'` | `1767225600000` (2026-01-01T00:00:00Z) | human at `2025-06-01T00:00:00Z` | NULL | NULL | fresh, `unverified` |
-| `reverified` | `'llm-wiki/9.21.0'` | `1767225600000` | human at `2026-01-01T05:30:00+05:30` | NULL | NULL | fresh, `human-reviewed` |
-| `sticky` | NULL | `1767225600000` | human at `2025-06-01T00:00:00Z` | NULL | NULL | fresh, `human-reviewed` |
+| `sticky` | NULL | `1767225600001` | human at `2025-06-01T00:00:00Z` | NULL | NULL | fresh, `human-reviewed` |
+| `reverified` | `'llm-wiki/9.21.0'` | `1767229200000` (2026-01-01T01:00:00Z) | human at `2026-01-01T06:30:00+05:30` | NULL | NULL | fresh, `human-reviewed` |
+| `confirmed` | `'llm-wiki/9.21.0'` | `1767232800000` (2026-01-01T02:00:00Z) | human at `2026-01-01T01:00:00Z`, machine at `2026-01-01T03:00:00Z` | NULL | NULL | fresh, `machine-confirmed` |
 
-The `reverified` event's `at` equals the cutoff instant. The row therefore tests the `>=` boundary and the offset branch at once. The "Expected" column is this spec's prediction. The generator's committed output is the authority. If the two differ, the implementer must stop and report; the spec is then wrong.
+The table must hold these properties:
+
+- **Distinct `updated_at`.** The five depth-1 nodes carry five distinct `updated_at` values. The baseline orders a depth by `updated_at` DESC with no tiebreak (`packages/core/src/repositories/EdgeRepository.ts:193`). The generator header requires distinct values for parity scenarios (`traversalFixtures.generator.test.ts:21-24`). The baseline order is therefore `confirmed`, `reverified`, `sticky`, `rewritten`, `raw`.
+- **The `>=` boundary.** The `reverified` event's `at` (`06:30+05:30`) is the same instant as the row's own `updated_at` (`01:00Z`). The row therefore tests the `>=` boundary and the offset branch at once.
+- **Each tier once under the restriction.** `rewritten` keeps no current event, `reverified` keeps a current human event, and `confirmed` keeps only a current machine event. `confirmed` mirrors the OKF v0.3 §5.3 example in `packages/okf/__tests__/v02-helpers.test.ts:48-58`.
+- **`sticky` ignores its `updated_at`.** It carries no actor, so its tier does not depend on that value.
+
+The "Expected" column is this spec's prediction. The generator's committed output is the authority. If the two differ, the implementer must stop and report; the spec is then wrong.
+
+The generator also needs two harness changes:
+
+1. **Counts.** The invariant `expect(counts.parity).toBe(22)` (`traversalFixtures.generator.test.ts:518`) must become `23`. The on-disk total `expect(total).toBe(27)` (`:551`) must become `28`.
+2. **A missing fixture file.** The write loop reads each fixture before it checks `updateMode` (`:527-534`). A new fixture therefore throws `ENOENT` and is never written. The loop must check `existsSync(f.path)` before `readFileSync`. In update mode, a missing file must be written. In the default mode, a missing file must fail the drift assertion with the existing message. Nobody creates the fixture file by hand, not even as a placeholder.
 
 ## Data flow
 
@@ -196,11 +209,13 @@ The clock stays a caller parameter (`now_ms`). The currency cutoff does not use 
 
 ## Declared differences
 
-This investigation found three places where the crate's `isStale` and `trustTier` results must differ from core's after this change. All three enter the README's "Declared differences vs the TS baseline" list. Each needs a column value that this investigation found no engine write path to produce. Out of scope names the coercions this spec does not audit.
+This investigation found three places where the crate's `isStale`, `trustTier` or `stale_after` results must differ from core's after this change. All three enter the README's "Declared differences vs the TS baseline" list. Each needs a column value that this investigation found no engine write path to produce. Out of scope names the coercions this spec does not audit.
 
 1. **A `null` element in `okf_verified` on a row with an actor.** Core's filter evaluates `v.at` with no null guard (`v02-helpers.ts:38`). `parseJsonArray` keeps `null` elements (`packages/core/src/repositories/rowMappers.ts:11-22`). Core's `mapRowToFact` therefore throws a `TypeError`. The crate must treat that element as a non-current event and continue. The JSON dump import cannot write such an element. It calls `latestVerified`, which also reads `e.at` and throws first (`packages/core/src/services/ImportExportService.ts:1030`, `v02-helpers.ts:160-161`). A host's own SQL can write one.
-2. **Text in the `stale_after` column.** Core reads the column through `Number(text)` (`EntryRepository.ts:74`). A date string or prose gives `NaN`, which reads stale, so the crate's result matches for those values. A text that JavaScript reads as a finite future number would read fresh in core. Hexadecimal such as `0xFFFFFFFFFFFF` is one example, because SQLite's INTEGER affinity keeps it as text. The crate must read every text value as stale. No engine writer puts text in this column.
-3. **A non-INTEGER `updated_at` on a row with an actor.** The column is `INTEGER NOT NULL` (`packages/core/src/db/schema.ts:16`). Core passes `Number(updated_at)` as the cutoff. The crate passes the hydrated DTO value, which is `0` for any REAL, TEXT or BLOB value (`hydrate.rs:164`). With a cutoff of `0`, every event with a parseable `at` is current. Core gets a fractional cutoff from a REAL value, and a `NaN` cutoff from most text, which makes no event current. The crate must not add a second `updated_at` coercion for this rule.
+2. **TEXT or BLOB in the `stale_after` column.** Core reads the column through `Number(value)` (`EntryRepository.ts:74`). The crate must read every TEXT and every BLOB value as stale, with a `stale_after` value of `None` (Proposed change §2). No engine writer puts either storage class in this column.
+   - *TEXT.* A date string or prose gives `NaN` in core. `NaN` reads stale and serializes as `null`, so both crate results match for those values. A text that JavaScript reads as a finite number differs in two ways. Core returns that number as `stale_after`, where the crate returns `None`. If the number is in the future, core also reads the fact fresh, where the crate reads it stale. Hexadecimal such as `0xFFFFFFFFFFFF` is one example, because SQLite's INTEGER affinity keeps it as text.
+   - *BLOB.* Core's `Number(blob)` converts the blob through its string form. A one-byte blob that holds the byte `5` therefore becomes the number `5`. Core returns `5` as `stale_after` and compares `now >= 5`. The crate returns `None` and reads the fact stale. Where the string form is not a number, core gets `NaN` and both results match.
+3. **A non-INTEGER `updated_at` on a row with an actor.** The column is `INTEGER NOT NULL` (`packages/core/src/db/schema.ts:16`). Core passes `Number(updated_at)` as the cutoff. The crate passes the hydrated DTO value, which is `0` for any REAL, TEXT or BLOB value (`hydrate.rs:164`). With a cutoff of `0`, every event with a parseable `at` ≥ epoch 0 is current. An event dated before 1970 stays non-current. Core gets a fractional cutoff from a REAL value, and a `NaN` cutoff from most text, which makes no event current. The crate must not add a second `updated_at` coercion for this rule.
 
 One existing difference stays as it is: a finite REAL `stale_after` hydrates into the `i64` DTO field by truncation (`hydrate.rs:144`). Its `is_stale` result now matches core, because the comparison uses the `f64` value.
 
@@ -218,7 +233,7 @@ Changed:
 - `crates/graphrag-core/tests/walk_tests.rs` — DDL (§5)
 - `crates/graphrag-core/examples/proof.rs` — DDL (§5)
 - `crates/graphrag-core/src/bin/bench-traversal.rs` — DDL (§5)
-- `packages/core/__tests__/traversalFixtures.generator.test.ts` — `okf_v03_read_rules` scenario (§6)
+- `packages/core/__tests__/traversalFixtures.generator.test.ts` — `okf_v03_read_rules` scenario, parity count 22 → 23, on-disk total 27 → 28, `existsSync` guard in the write loop (§6)
 - `crates/graphrag-core/tests/fixtures/parity/okf_v03_read_rules.json` — new, written by the generator, never by hand (§6)
 - `specs/graphrag-v20-read-rules/spec.md`, `plan.md`, `LEDGER.md` — this cycle (`specs/README.md` lifecycle)
 
@@ -237,7 +252,8 @@ Each test below must fail on commit `39836746`, or assert a value that this chan
 
 ### Unit tests in `okf.rs`
 
-1. **`parse_okf_timestamp` mirrors `packages/okf/__tests__/v03-helpers.test.ts`.** Every vector in that file must have a Rust twin with the same expected value. The vectors cover these cases:
+0. **Vectors with no direct twin.** `serde_json::Value` holds neither JavaScript `undefined` nor `NaN`. Each TypeScript vector that passes `undefined` must map to `Value::Null` in Rust, with the same expected value. For `generatedAt`, `undefined` maps to `None`. These are `packages/okf/__tests__/v03-helpers.test.ts:54` and `packages/okf/__tests__/v02-helpers.test.ts:15` and `:109`. Each vector that passes `NaN` has no Rust twin and is dropped. These are `v03-helpers.test.ts:57` and `v02-helpers.test.ts:108`. The storage-layer non-finite REAL test (test 8) covers the stale direction of `isStaleAfter(NaN)`. Every other vector in tests 1, 3 and 4 must have a Rust twin.
+1. **`parse_okf_timestamp` mirrors `packages/okf/__tests__/v03-helpers.test.ts`.** Every vector in that file, apart from those test 0 names, must have a Rust twin with the same expected value. The vectors cover these cases:
    - accepted: the date-only form, `Z`, `+05:30` and `+23:59` offsets, fractions, lowercase `t` and `z`, nine fraction digits, a finite number;
    - rejected: `2025-02-29`, `+99:99`, an offset-less date-time, garbage, `""`, and non-scalar values.
 2. **Port-specific vectors.** `0050-01-01` and `0099-12-31T00:00:00Z` must return `None`; `0100-01-01` must parse. `2026-01-01T23:59:60Z` must equal `2026-01-02T00:00:00Z`. `"\u{FEFF} 2026-01-01 \u{FEFF}"` must parse. `"\u{0085}2026-01-01"` must return `None`. `"2026-01-01T24:00:00Z"` and `"2026-01-01T00:60:00Z"` must return `None`.
@@ -255,7 +271,7 @@ Each test below must fail on commit `39836746`, or assert a value that this chan
 
 6. A row with only `stale_after_raw = 'next tuesday'` must read `is_stale == true` at `now_ms` values `0` and `i64::MAX`.
 7. A row with `stale_after_raw = ''` must read stale. A row with a future `stale_after` epoch and a non-NULL `stale_after_raw` must read stale.
-8. A row with TEXT `'2999-01-01'` in `stale_after` must read stale, with `stale_after == None`. A row with a non-finite REAL in `stale_after` (a `9e999` insert stores ±Infinity) must also read stale (Proposed change §2, the `is_stale` rule).
+8. A row with TEXT `'2999-01-01'` in `stale_after` must read stale, with `stale_after == None`. A row with a non-finite REAL in `stale_after` (a `9e999` insert stores ±Infinity) must also read stale (Proposed change §2, the `is_stale` rule). A row with the one-byte BLOB `X'05'` in `stale_after` must read stale, with `stale_after == None` (Declared differences, item 2).
 9. A row with `generated_by` set, `updated_at = 1767225600000`, and a human event before that instant must read `unverified`. The same row with the event at the instant must read `human-reviewed`.
 10. A row with `generated_by = ''` must be restricted. A row with `generated_by` NULL must keep the sticky tier.
 11. A row with `generated_by` set and `okf_verified = '[null, {"by":"human:x","at":"2026-06-01T00:00:00Z"}]'` must hydrate without a panic. With `updated_at = 1767225600000`, it must read `human-reviewed`.
@@ -269,7 +285,8 @@ Each test below must fail on commit `39836746`, or assert a value that this chan
 
 ### TypeScript generator
 
-16. The `okf_v03_read_rules` scenario must produce the committed fixture. The drift check must pass in the default mode.
+16. The `okf_v03_read_rules` scenario must produce the committed fixture. The run with `UPDATE_FIXTURES=1` must create the file when it does not exist. The drift check must pass in the default mode. The count invariants must read 23 parity scenarios and 28 fixture files.
+17. With the fixture file deleted, a default-mode run must fail the drift assertion and must not throw `ENOENT`. This test is a manual check during implementation; it leaves no committed artifact.
 
 ### Verification commands
 
@@ -284,7 +301,7 @@ cargo run --locked --bin bench-traversal
 Run from the repository root:
 
 ```sh
-UPDATE_FIXTURES=1 pnpm --filter @equationalapplications/core-llm-wiki exec vitest run __tests__/traversalFixtures.generator.test.ts   # write once
+UPDATE_FIXTURES=1 pnpm --filter @equationalapplications/core-llm-wiki exec vitest run __tests__/traversalFixtures.generator.test.ts   # creates the new fixture (needs the existsSync guard, §6)
 pnpm --filter @equationalapplications/core-llm-wiki exec vitest run __tests__/traversalFixtures.generator.test.ts                    # drift check
 pnpm test
 ```
