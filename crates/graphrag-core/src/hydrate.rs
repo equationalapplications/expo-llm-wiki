@@ -152,9 +152,10 @@ fn map_row_to_fact(row: &rusqlite::Row<'_>, now_ms: i64) -> WikiFact {
         Some(rusqlite::types::Value::Integer(i)) => {
             (Some(i), is_stale_after(&serde_json::json!(i), now_ms))
         }
-        Some(rusqlite::types::Value::Real(f)) if f.is_finite() => {
-            (Some(f as i64), is_stale_after(&serde_json::json!(f), now_ms))
-        }
+        Some(rusqlite::types::Value::Real(f)) if f.is_finite() => (
+            Some(f as i64),
+            is_stale_after(&serde_json::json!(f), now_ms),
+        ),
         Some(_) => (None, true),
     };
     // v0.3: any non-NULL raw value, of any storage class, is never fresh.
