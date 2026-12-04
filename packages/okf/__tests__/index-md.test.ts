@@ -23,6 +23,30 @@ describe('buildIndexMd', () => {
   });
 });
 
+describe('buildRootIndexMd — builder-owned keys in raw metadata (review 2026-12-04)', () => {
+  it('parseRootIndexMd excludes okf_version from the raw slot on a fidelity handback', () => {
+    const p = parseRootIndexMd('---\nokf_version: 0.20\nprofile: llm-wiki/3\n---\n');
+    expect(p.okf_version).toBe('0.2');
+    expect(p.metadata['x-llm-wiki-raw']).toBeUndefined();
+    // The parser-level handback itself is intact; the ownership rule lives here.
+    expect(p.raw['okf_version']).toBeDefined();
+  });
+
+  it('buildRootIndexMd drops builder-owned lines from raw blocks and keeps genuine metadata', () => {
+    const out = buildRootIndexMd('0.3', [], {
+      profile: 'llm-wiki/3',
+      bundleMetadata: {
+        'x-llm-wiki-raw': {
+          okf_version: 'okf_version: 0.20',
+          description: 'description: folded prose kept',
+        },
+      },
+    });
+    expect(out).toContain('description: folded prose kept');
+    expect((out.match(/okf_version/g) || []).length).toBe(1);
+  });
+});
+
 describe('buildRootIndexMd', () => {
   it('wraps the body in a frontmatter block containing only okf_version', () => {
     const result = buildRootIndexMd('0.1', [

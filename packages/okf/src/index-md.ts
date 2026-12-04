@@ -70,6 +70,18 @@ export function buildRootIndexMd(
 ): string {
   const metadata: Record<string, OkfFrontmatterValue> = {};
   const rawBlocks: string[] = [...(options?.rawBlocks ?? [])];
+  // Builder-owned keys never ride a raw block (review 2026-12-04): a verbatim
+  // `okf_version: 0.20` line in a caller-supplied raw block would emit beside
+  // the owned `okf_version` we write below, and a re-read takes the later
+  // line. Genuine raw metadata (a folded `description`, …) is untouched.
+  const OWNED_RAW_KEYS = new Set(['okf_version', 'profile']);
+  const isOwnedRawBlock = (lines: string): boolean => {
+    const first = lines.slice(0, lines.indexOf('\n') === -1 ? lines.length : lines.indexOf('\n'));
+    const m = first.match(/^[ \t]*(?:"([^"]*)"|'([^']*)'|([^:#\s][^:]*)):[ \t]/);
+    if (!m) return false;
+    const key = (m[1] ?? m[2] ?? m[3] ?? '').trim();
+    return OWNED_RAW_KEYS.has(key);
+  };
   for (const [key, value] of Object.entries(options?.bundleMetadata ?? {})) {
     // The builder owns okf_version and profile; bundleMetadata never supplies them.
     if (key === 'okf_version' || key === 'profile') continue;
@@ -79,7 +91,7 @@ export function buildRootIndexMd(
       // profile it is stripped entirely.
       if (options?.profile === 'llm-wiki/3' && value !== null && typeof value === 'object' && !Array.isArray(value)) {
         for (const lines of Object.values(value)) {
-          if (typeof lines === 'string' && lines.length > 0) rawBlocks.push(lines);
+          if (typeof lines === 'string' && lines.length > 0 && !isOwnedRawBlock(lines)) rawBlocks.push(lines);
         }
       }
       continue;
@@ -120,8 +132,16 @@ export function parseRootIndexMd(content: string): ParsedRootIndexMd {
   }
   // A root key handed back unparsed follows the concept rule (§A5): its
   // verbatim lines are kept under the reserved slot for llm-wiki/3 re-emission.
-  if (Object.keys(raw).length > 0) {
-    metadata[RAW_SLOT_KEY] = { ...raw };
+  // Builder-owned keys are excluded from the slot (review 2026-12-04): a
+  // fidelity handback of `okf_version: 0.20` rides the slot otherwise, and a
+  // rebuild then emits the owned key twice — the later line wins on re-read.
+  // The parsed values are returned as the okf_version/profile fields above,
+  // so nothing is lost.
+  const builderOwnedRaw = Object.fromEntries(
+    Object.entries(raw).filter(([key]) => key !== 'okf_version' && key !== 'profile'),
+  );
+  if (Object.keys(builderOwnedRaw).length > 0) {
+    metadata[RAW_SLOT_KEY] = { ...builderOwnedRaw };
   }
   const okf = frontmatter.okf_version;
   return {

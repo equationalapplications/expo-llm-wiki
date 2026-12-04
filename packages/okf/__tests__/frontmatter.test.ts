@@ -685,3 +685,30 @@ describe('parseFrontmatter — numeric scalars (CodeQL #7)', () => {
     expect(typeof frontmatter.n).toBe('string');
   });
 });
+
+describe('parseFrontmatter — §A3a comments inside block collections + §A3c item depth (review 2026-12-04)', () => {
+  it('a standalone comment between column-0 block items keeps every item', () => {
+    const { frontmatter, issues, raw } = parseFrontmatter(
+      '---\nokf_version: 0.2\nprofile: llm-wiki/2\ntags:\n- alpha\n# note\n- beta\n---\n',
+    );
+    expect(frontmatter.tags).toEqual(['alpha', 'beta']);
+    expect(issues).toEqual([]);
+    expect(raw).toEqual({});
+  });
+
+  it('a nested-array item past the serializer bound is handed back raw, and the handback re-serializes', () => {
+    const { frontmatter, issues, raw } = parseFrontmatter(
+      '---\nokf_version: 0.2\nprofile: llm-wiki/3\nx-data:\n  - [[alpha]]\n---\n',
+    );
+    expect(frontmatter['x-data']).toBeUndefined();
+    expect(raw['x-data']).toContain('[[alpha]]');
+    expect(issues.some((i) => i.key === 'x-data')).toBe(true);
+    expect(() => serializeFrontmatter(frontmatter, { rawBlocks: Object.values(raw) })).not.toThrow();
+  });
+
+  it('scalar and one-level array items still parse and round-trip', () => {
+    const { frontmatter } = parseFrontmatter('---\nxs:\n  - alpha\n  - [a, b]\n---\n');
+    expect(frontmatter.xs).toEqual(['alpha', ['a', 'b']]);
+    expect(() => serializeFrontmatter(frontmatter)).not.toThrow();
+  });
+});

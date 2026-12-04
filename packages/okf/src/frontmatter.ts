@@ -444,7 +444,12 @@ function captureRawLines(
   let j = start;
   while (j < closingIndex) {
     const l = lines[j];
-    if (l.trim() === '' || /^[ \t]/.test(l) || (includeColumn0Items && /^-\s/.test(l))) {
+    // §A3a (review 2026-12-04): a standalone full-line comment is transparent
+    // to a block-opening key's capture — block items may sit at column 0, so
+    // a comment BETWEEN items must not end the collection (the parse path
+    // filters full-line comments before block parsing; a raw handback keeps
+    // them verbatim). The next top-level key still ends the capture.
+    if (l.trim() === '' || /^[ \t]/.test(l) || (includeColumn0Items && (/^-\s/.test(l) || isFullLineComment(l)))) {
       captured.push(l);
       j++;
       continue;
@@ -711,9 +716,15 @@ function parseBlockList(blockLines: string[]): BlockParseResult {
     if (itemText.startsWith('{') || itemText.startsWith('[')) {
       // A single-line flow collection is the item itself (§A3c), not a
       // mapping whose key happens to start with `{`.
+      // Array-valued items parse at the serializer's depth (review
+      // 2026-12-04): block-list items are emitted one level deep, so a
+      // nested array in an item exceeds the bound and the block is handed
+      // back raw — parsing it at depth 0 would accept a value the
+      // serializer then throws on. Mapping-valued items keep depth 0, as
+      // the serializer emits them.
       const flow = itemText.startsWith('{')
         ? parseFlowMappingE(itemText, 0)
-        : parseFlowSequenceE(itemText, 0);
+        : parseFlowSequenceE(itemText, 1);
       if (!flow.ok) return { ok: false, reason: blockIssueReason(flow.reason) };
       out.push(flow.value);
       idx++;
