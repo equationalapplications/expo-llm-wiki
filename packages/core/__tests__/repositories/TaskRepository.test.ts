@@ -185,6 +185,16 @@ describe('TaskRepository', () => {
       expect(outboxRows[0].operation).toBe('UPDATE');
     });
 
+    it('upsert binds the updatedAt param as updated_at in place of its own clock read (§C5 shared write instant)', async () => {
+      const T = 1_700_000_000_000;
+      const task = makeTask({ id: 'task_shared_instant' });
+      await db.withTransactionAsync(async () => {
+        await repo.upsert(task, db, T);
+      });
+      const rows = await db.getAllAsync(`SELECT updated_at FROM ${PREFIX}tasks WHERE id = ?`, [task.id]);
+      expect(Number(rows[0].updated_at)).toBe(T);
+    });
+
     it('updates existing task using ON CONFLICT without changing created_at', async () => {
       const task = makeTask({ id: 'task_conflict', description: 'Original' });
       await db.withTransactionAsync(async () => {

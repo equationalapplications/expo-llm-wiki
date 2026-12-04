@@ -96,6 +96,21 @@ describe('EntryRepository', () => {
     expect(Number(rows[0].updated_at)).toBeGreaterThanOrEqual(before);
   });
 
+  it('upsert binds the internal at as updated_at in place of its own clock read (§C5 shared write instant)', async () => {
+    const T = 1_700_000_000_000;
+    const fact = makeFact({
+      generated_by: 'process:llm-wiki',
+      okf_verified: [{ by: 'machine:grounding', at: new Date(T).toISOString() }],
+      last_verified_at: T,
+      last_verified_by: 'machine:grounding',
+    });
+    await db.withTransactionAsync(async () => {
+      await repo.upsert(fact, db, T);
+    });
+    const rows = await db.getAllAsync(`SELECT updated_at FROM llm_wiki_entries WHERE id = ?`, [fact.id]);
+    expect(Number(rows[0].updated_at)).toBe(T);
+  });
+
   it('softDelete sets deleted_at and updated_at', async () => {
     const fact = makeFact();
     await db.withTransactionAsync(async () => {

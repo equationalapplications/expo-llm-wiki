@@ -119,6 +119,14 @@ export class TaskRepository extends BaseRepository {
    * See {@link EntryRepository.upsert} for the rationale — the same applies
    * symmetrically to tasks (spec §2.5). Callers that need to overwrite OKF
    * metadata should use {@link upsertForImport}.
+   *
+   * §C2/§C5 (specs/okf-v03): the SET gates `updated_at` and `generated_by`
+   * on an `unchanged` predicate over `description`, `priority`, `status`,
+   * `resolved_at` (null-safe `IS`; the `deleted_at` tombstone is outside the
+   * tuple), so a byte-identical re-upsert leaves both untouched. `updatedAt`
+   * is the shared write instant: a write that carries a same-pass
+   * verification passes its event's `at` here so the event reads current
+   * (`>=`, §A2).
    */
   async upsert(task: WikiTask, tx: SQLiteAdapter, updatedAt?: number): Promise<void> {
     const executor = this.getExecutor(tx);
@@ -136,16 +144,44 @@ export class TaskRepository extends BaseRepository {
       okf_extra: string | null;
       last_verified_at: number | null;
       last_verified_by: string | null;
+      description: string | null;
+      status: string | null;
+      priority: number | null;
+      resolved_at: number | null;
+      updated_at: number | string;
     }>(
       `SELECT id, lifecycle_status, stale_after, generated_by,
               okf_sources, okf_verified, okf_usage_window,
               stale_after_raw, okf_extra,
-              last_verified_at, last_verified_by
+              last_verified_at, last_verified_by,
+              description, status, priority, resolved_at, updated_at
          FROM ${this.prefix}tasks WHERE id = ?`,
       [task.id],
     );
     const operation = task.deleted_at != null ? 'DELETE' : (existingRow ? 'UPDATE' : 'INSERT');
 
+    // JS mirror of the SQL `unchanged` predicate in the ON CONFLICT SET below
+    // (§C2) — keep the two in exact sync. It decides which side of the gate
+    // persisted, so the outbox payload can report the true persisted
+    // `updated_at`/`generated_by` without a second query. The tuple is
+    // `description`, `priority`, `status`, `resolved_at` (the exported task
+    // file carries all four; §C2); the deletion tombstone `deleted_at` is
+    // deliberately outside it. `resolved_at` is the tuple's nullable member,
+    // so the mirror normalizes it like the SQL `IS` does (NULL IS NULL).
+    const unchanged = existingRow != null &&
+      (existingRow.description ?? null) === (task.description ?? null) &&
+      (existingRow.priority ?? null) === (task.priority ?? null) &&
+      (existingRow.status ?? null) === (task.status ?? null) &&
+      (existingRow.resolved_at != null ? Number(existingRow.resolved_at) : null) === (task.resolved_at != null ? Number(task.resolved_at) : null);
+
+    // §C2 task mirror (specs/okf-v03): the SET computes the same `unchanged`
+    // predicate as the entries upsert — null-safe `IS` (never `=`) over
+    // description, priority, status and resolved_at — and gates `updated_at`
+    // and `generated_by` on it. A byte-identical re-upsert leaves both as
+    // they were; a real transition (pending → done, resolved_at set) keeps
+    // advancing `updated_at` as it does today. The deletion tombstone is
+    // outside the tuple, so a deletion write still lands `deleted_at` while
+    // unchanged content keeps the row's prior instant.
     await executor.runAsync(
       `INSERT INTO ${this.prefix}tasks (
         id, entity_id, description, status, priority,
@@ -158,9 +194,12 @@ export class TaskRepository extends BaseRepository {
         description = excluded.description,
         status = excluded.status,
         priority = excluded.priority,
-        updated_at = excluded.updated_at,
+        updated_at = CASE WHEN description IS excluded.description AND priority IS excluded.priority AND status IS excluded.status AND resolved_at IS excluded.resolved_at
+                          THEN updated_at ELSE excluded.updated_at END,
         resolved_at = excluded.resolved_at,
-        deleted_at = excluded.deleted_at`,
+        deleted_at = excluded.deleted_at,
+        generated_by = CASE WHEN description IS excluded.description AND priority IS excluded.priority AND status IS excluded.status AND resolved_at IS excluded.resolved_at
+                            THEN generated_by ELSE COALESCE(generated_by, excluded.generated_by) END`,
       [
         task.id,
         task.entity_id,
@@ -173,7 +212,10 @@ export class TaskRepository extends BaseRepository {
         task.deleted_at ?? null,
         // OKF v0.2 metadata — bound for INSERT only; ON CONFLICT UPDATE
         // preserves the existing row values (these columns are intentionally
-        // absent from the SET clause above).
+        // absent from the SET clause above) — with one exception:
+        // `generated_by` IS in the SET, gated by the §C2 CASE (a real
+        // content change fills a NULL row actor from this bind; a stored
+        // actor is never overwritten).
         task.lifecycle_status ?? 'stable',
         task.stale_after ?? null,
         task.generated_by ?? null,
@@ -212,13 +254,20 @@ export class TaskRepository extends BaseRepository {
           last_verified_by: existingRow.last_verified_by ?? null,
         }
       : null;
+    // §C2: the payload reports the PERSISTED `updated_at`/`generated_by` —
+    // the values the gate wrote, not the caller's. `unchanged` above is the
+    // JS mirror of the SQL CASE, so these are exactly the persisted values.
+    const persistedUpdatedAt = existingRow && unchanged ? Number(existingRow.updated_at) : now;
+    const persistedGeneratedBy = existingRow
+      ? (unchanged ? (existingRow.generated_by ?? null) : (existingRow.generated_by ?? task.generated_by ?? null))
+      : (task.generated_by ?? null);
     await this.outbox.push(
       {
         entityId: task.entity_id,
         tableName: 'tasks',
         recordId: task.id,
         operation,
-        payload: persistedOkf ? { ...task, ...persistedOkf } : task,
+        payload: { ...task, ...(persistedOkf ?? {}), updated_at: persistedUpdatedAt, generated_by: persistedGeneratedBy },
       },
       tx,
     );
