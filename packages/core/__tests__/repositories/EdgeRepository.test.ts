@@ -141,6 +141,7 @@ async function insertEntry(
     deleted_at: number | null;
     created_at: number;
     updated_at: number;
+    lifecycle_status: string;
   }> = {},
 ): Promise<string> {
   const e = {
@@ -152,12 +153,13 @@ async function insertEntry(
     deleted_at: null as number | null,
     created_at: 1,
     updated_at: 1,
+    lifecycle_status: 'stable',
     ...overrides,
   };
   await db.runAsync(
-    `INSERT INTO ${PREFIX}entries (id, entity_id, title, body, tags, confidence, source_type, created_at, updated_at, deleted_at)
-     VALUES (?, ?, ?, 'body', '[]', ?, ?, ?, ?, ?)`,
-    [e.id, e.entity_id, e.title, e.confidence, e.source_type, e.created_at, e.updated_at, e.deleted_at],
+    `INSERT INTO ${PREFIX}entries (id, entity_id, title, body, tags, confidence, source_type, created_at, updated_at, deleted_at, lifecycle_status)
+     VALUES (?, ?, ?, 'body', '[]', ?, ?, ?, ?, ?, ?)`,
+    [e.id, e.entity_id, e.title, e.confidence, e.source_type, e.created_at, e.updated_at, e.deleted_at, e.lifecycle_status],
   );
   return e.id;
 }
@@ -327,6 +329,20 @@ describe('EdgeRepository.getNeighborhood()', () => {
       excludeSourceTypes: ['immutable_document'],
     });
     expect(result.nodeIds).toEqual(['a']);
+  });
+
+  it('excludeDrafts dead-ends unknown statuses too; deprecated still traverses', async () => {
+    const a = await insertEntry(db, { id: 'a' });
+    await insertEntry(db, { id: 'w', lifecycle_status: 'wip' });
+    await insertEntry(db, { id: 'dep', lifecycle_status: 'deprecated' });
+    await repo.addIgnoreDuplicate(makeEdge({ id: 'e1', source_id: a, target_id: 'w', edge_type: 'link' }));
+    await repo.addIgnoreDuplicate(makeEdge({ id: 'e2', source_id: a, target_id: 'dep', edge_type: 'link' }));
+
+    const dflt = await repo.getNeighborhood('entity1', a, { ...baseOpts, maxDepth: 1 });
+    expect(dflt.nodeIds.sort()).toEqual(['a', 'dep', 'w']);
+
+    const filtered = await repo.getNeighborhood('entity1', a, { ...baseOpts, maxDepth: 1, excludeDrafts: true });
+    expect(filtered.nodeIds.sort()).toEqual(['a', 'dep']);
   });
 
   it('returns empty for a missing sourceId', async () => {

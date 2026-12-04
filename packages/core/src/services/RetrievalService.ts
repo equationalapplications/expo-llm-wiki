@@ -208,17 +208,18 @@ export class RetrievalService {
       let usedEmbed = false;
       const scoredEntityIds = this._filterScoredEntities(entityIds, sanitizedTierWeights, options?.includeZeroWeightEntities);
 
-      // Spec §5.1 (drafts) + 2026-09-29 §4.2 (validity): one read each; the
-      // union is excluded on every ranking path exactly as drafts always were.
-      const draftIds: ReadonlySet<string> = excludeDrafts && scoredEntityIds.length > 0
-        ? await this.entryRepo.findDraftIdsByEntityIds(scoredEntityIds)
+      // Spec §5.1 (drafts), §B4 (unknown statuses) + 2026-09-29 §4.2 (validity):
+      // one read each; the union is excluded on every ranking path exactly as
+      // drafts always were.
+      const notCurrentIds: ReadonlySet<string> = excludeDrafts && scoredEntityIds.length > 0
+        ? await this.entryRepo.findNotCurrentIdsByEntityIds(scoredEntityIds)
         : EMPTY_ID_SET;
       const nonLiveIds: ReadonlySet<string> = scoredEntityIds.length > 0
         ? await this.entryRepo.findNonLiveIdsByEntityIds(scoredEntityIds, liveMode, liveAt)
         : EMPTY_ID_SET;
-      const excludedIds: ReadonlySet<string> = draftIds.size === 0
+      const excludedIds: ReadonlySet<string> = notCurrentIds.size === 0
         ? nonLiveIds
-        : nonLiveIds.size === 0 ? draftIds : new Set([...draftIds, ...nonLiveIds]);
+        : nonLiveIds.size === 0 ? notCurrentIds : new Set([...notCurrentIds, ...nonLiveIds]);
       const excludedPad = excludedIds.size;
       const padLimit = (n: number): number => (n >= Number.MAX_SAFE_INTEGER ? n : n + excludedPad);
 

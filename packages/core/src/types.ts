@@ -487,6 +487,8 @@ export interface WikiConfig {
   /**
    * Engine default for `ReadOptions.excludeDrafts` and
    * `GraphTraversalOptions.excludeDrafts`. Default false (drafts visible).
+   * A fact passes the filter when its `lifecycle_status` is `'stable'` or
+   * `'deprecated'` — an unknown status is excluded too (spec okf-v03 §B4).
    */
   excludeDrafts?: boolean;
   /** Evidence check for LLM-authored facts (spec §6). Default off. */
@@ -576,8 +578,13 @@ export interface ReadOptions {
    */
   tierFloors?: Record<string, number>;
   /**
-   * When true, facts whose `lifecycle_status` is `'draft'` are excluded before
-   * `maxResults`, `tierFloors` and every other cut, on every read path.
+   * When true, facts whose `lifecycle_status` is `'draft'` — and facts with an
+   * unknown status, i.e. any value that is neither `'stable'` nor
+   * `'deprecated'` (spec okf-v03 §B4) — are excluded before `maxResults`,
+   * `tierFloors` and every other cut, on every read path. A fact passes when
+   * its `lifecycle_status` is `'stable'` or `'deprecated'`. Unknown statuses
+   * stay visible on default reads and are counted by `lint()`'s
+   * `unknownStatus`; the way out is `setLifecycleStatus(id, entityId, 'stable')`.
    * Resolves call → `WikiConfig.excludeDrafts` → false.
    */
   excludeDrafts?: boolean;
@@ -819,7 +826,9 @@ export interface GraphTraversalOptions {
   excludeSourceTypes?: Array<WikiFact['source_type']>;
   /**
    * When true, draft facts are dead ends for *discovered* nodes (not
-   * discovered, not traversed through). Does not gate the anchor.
+   * discovered, not traversed through), as are facts with an unknown status —
+   * a fact passes when its `lifecycle_status` is `'stable'` or `'deprecated'`
+   * (spec okf-v03 §B4). Does not gate the anchor.
    * Resolves call → `WikiConfig.excludeDrafts` → false.
    */
   excludeDrafts?: boolean;
@@ -1958,6 +1967,14 @@ export interface WikiLintReport {
   nodeTypeViolations: number;
   /** Live facts with `lifecycle_status = 'draft'`. */
   drafts: number;
+  /**
+   * Live facts whose `lifecycle_status` is none of `'stable'`, `'draft'`,
+   * `'deprecated'` (spec okf-v03 §B4). Default reads return them with the raw
+   * value, but `excludeDrafts` filters exclude them. The way out is
+   * `setLifecycleStatus(id, entityId, 'stable')`; `promoteDraft` does not
+   * apply (it matches `'draft'` only).
+   */
+  unknownStatus: number;
   /** Live `librarian_inferred` facts with an empty `okf_verified`. */
   unverifiedInferred: number;
   /** Up to 20 ids each, ascending. */

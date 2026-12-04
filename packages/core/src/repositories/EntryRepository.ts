@@ -1923,7 +1923,9 @@ export class EntryRepository extends BaseRepository {
     if (entityIds.length === 0) return [];
     const executor = this.getExecutor(tx);
     const placeholders = entityIds.map(() => '?').join(',');
-    const draftClause = opts?.excludeDrafts === true ? ` AND lifecycle_status != 'draft'` : '';
+    // Spec §B4 reads: a fact passes excludeDrafts only when its lifecycle_status
+    // is `stable` or `deprecated` — an unknown status is not current knowledge.
+    const draftClause = opts?.excludeDrafts === true ? ` AND lifecycle_status IN ('stable','deprecated')` : '';
     const liveClause = opts?.live ? ` AND ${liveAtSql(opts.live.mode)}` : '';
     const liveArgs = opts?.live ? [opts.live.t, opts.live.t] : [];
     const rows = await executor.getAllAsync<any>(
@@ -1933,14 +1935,21 @@ export class EntryRepository extends BaseRepository {
     return rows.map(mapRowToFact);
   }
 
-  /** IDs of live draft facts for the given entities (spec §5.1). Callers pass ≤ 100 entity ids. */
-  async findDraftIdsByEntityIds(entityIds: readonly string[], tx?: SQLiteAdapter): Promise<Set<string>> {
+  /**
+   * IDs of live facts that are NOT current knowledge for the given entities
+   * (spec §5.1 drafts, §B4 reads): `lifecycle_status` outside
+   * `('stable','deprecated')` — drafts and unknown statuses. This is the
+   * exclusion set scored search subtracts; `lint().unknownStatus` counts the
+   * non-draft strays and `setLifecycleStatus(id, entityId, 'stable')` clears
+   * them. Callers pass ≤ 100 entity ids.
+   */
+  async findNotCurrentIdsByEntityIds(entityIds: readonly string[], tx?: SQLiteAdapter): Promise<Set<string>> {
     if (entityIds.length === 0) return new Set();
     const executor = this.getExecutor(tx);
     const placeholders = entityIds.map(() => '?').join(',');
     const rows = await executor.getAllAsync<{ id: string }>(
       `SELECT id FROM ${this.prefix}entries
-       WHERE entity_id IN (${placeholders}) AND deleted_at IS NULL AND lifecycle_status = 'draft'`,
+       WHERE entity_id IN (${placeholders}) AND deleted_at IS NULL AND lifecycle_status NOT IN ('stable','deprecated')`,
       [...entityIds],
     );
     return new Set(rows.map((r) => r.id));

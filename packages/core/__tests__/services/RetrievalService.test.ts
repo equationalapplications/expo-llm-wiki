@@ -36,7 +36,7 @@ describe('RetrievalService', () => {
       findWithEmbeddingsByEntityIds: vi.fn().mockResolvedValue([]),
       findByIds: vi.fn().mockResolvedValue([]),
       trackAccess: vi.fn().mockResolvedValue(undefined),
-      findDraftIdsByEntityIds: vi.fn().mockResolvedValue(new Set<string>()),
+      findNotCurrentIdsByEntityIds: vi.fn().mockResolvedValue(new Set<string>()),
       findNonLiveIdsByEntityIds: vi.fn().mockResolvedValue(new Set<string>()),
     };
 

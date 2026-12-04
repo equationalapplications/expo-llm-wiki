@@ -182,7 +182,7 @@ export class EdgeRepository extends BaseRepository {
             END
           ) >= ?
           AND n.source_type NOT IN (${excludeSourceTypesPlaceholders})
-          AND (? = 0 OR n.lifecycle_status != 'draft')
+          AND (? = 0 OR n.lifecycle_status IN ('stable','deprecated'))
           AND ${liveAtSql(opts.live.mode, 'n.')}
         WHERE w.depth < ?
           AND instr(w.visited, ',' || (CASE WHEN e.source_id = w.node_id THEN e.target_id ELSE e.source_id END) || ',') = 0
