@@ -27,13 +27,15 @@ interface WikiFact {
   access_count: number;
   deleted_at: number | null;    // soft delete
   okf_type?: string | null;     // ontology node type
-  lifecycle_status?: 'draft' | 'stable' | 'deprecated';
+  lifecycle_status?: 'draft' | 'stable' | 'deprecated' | (string & {}); // an imported `status` outside the vocabulary is kept verbatim (reads can return it; the write APIs stay three-value)
   valid_from?: number | null;   // temporal window [valid_from, valid_to)
   valid_to?: number | null;
   superseded_by?: string | null;
   source_pointer?: WikiSourcePointer | null; // the event this librarian fact came from (+ verified quote)
   derived_events?: string[];    // further event ids the wording rests on (in-place librarian merges); only when non-empty
   prior_valid_to?: number | null; // the scheduled end a supersede overwrote; restored by reopen()
+  stale_after_raw?: string | null; // verbatim `stale_after` wire value that did not parse; non-null reads as stale, never fresh
+  okf_extra?: Record<string, unknown> | null; // every unmapped OKF frontmatter key, verbatim; re-exported on llm-wiki/3 bundles
   // …plus OKF provenance: okf_sources, okf_verified, generated_by, stale_after, …
 }
 ```
@@ -123,6 +125,43 @@ interface ReadOptions {
   tokenBudget?: number;
 }
 ```
+
+## `WikiLintReport`
+
+`lint(entityId)` returns this read-only health report. Counts cover live rows only.
+
+```ts
+interface WikiLintReport {
+  danglingEdges: number;
+  manifestViolations: number;
+  untypedFacts: number;
+  nodeTypeViolations: number;   // stored okf_type no longer resolvable against the manifest
+  drafts: number;               // lifecycle_status = 'draft' (that value only)
+  unknownStatus: number;        // lifecycle_status outside 'stable'/'draft'/'deprecated' —
+                                // hidden by excludeDrafts; cleared with setLifecycleStatus(…, 'stable')
+  unverifiedInferred: number;
+  sample: { danglingEdgeIds: string[]; manifestViolationEdgeIds: string[]; nodeTypeViolationIds: string[] };
+}
+```
+
+## `MemoryDump.okf_parse_report`
+
+`exportDump()`'s return can carry an OKF parse report from the bundle the store imported (present
+only when it has entries; `importDump` ignores it):
+
+```ts
+interface OkfParseReport {
+  skippedFiles?: Array<{ path: string; reason: string }>; // 'no_type' | 'path_not_allowed'; capped at 100
+  skippedFilesOmitted?: number;                           // skipped files beyond the cap
+  droppedValues?: Array<{ path: string; key: string; reason: string }>;
+  // reasons include: parser issue slugs (`nested_too_deep`, `block_scalar`, `multiline_scalar`,
+  // `malformed`, `anchor_or_alias`), 'reserved_key', 'not_scalar', 'sources_entry_invalid:<n>',
+  // 'verified_entry_invalid:<n>', 'wrong_type', 'generated_without_by', 'not_applicable'
+}
+```
+
+Bundle paths, key names and reason slugs — never a value. See the
+[OKF guide](/expo-llm-wiki/guides/okf/#the-parse-report).
 
 ## Ingest result
 

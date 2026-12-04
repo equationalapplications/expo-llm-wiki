@@ -5,10 +5,10 @@ sidebar:
   order: 14
 ---
 
-[Open Knowledge Format (OKF)](https://github.com/GoogleCloudPlatform/knowledge-catalog/tree/main/okf)
+[Open Knowledge Format (OKF)](https://github.com/open-knowledge-format/open-knowledge-format)
 represents a knowledge base as plain markdown files with YAML frontmatter. Core LLM Wiki exports and
-imports OKF **v0.2** (profile `llm-wiki/2`, the default) and can read v0.1 (`llm-wiki/1`) and
-older bundles.
+imports OKF **v0.3** (profile `llm-wiki/3`, the default) and can read and write v0.2 (`llm-wiki/2`),
+v0.1 (`llm-wiki/1`) and older bundles.
 
 ## Export
 
@@ -22,6 +22,8 @@ const { files } = formatOkfBundle(dump);
 
 // Force a v0.1 bundle:
 formatOkfBundle(dump, { profile: 'llm-wiki/1' });
+// Or a v0.2 bundle — for a reader pinned to an older release of this library:
+formatOkfBundle(dump, { profile: 'llm-wiki/2' });
 ```
 
 Write `files` to disk, or zip them (for example with `fflate`) for download.
@@ -54,6 +56,9 @@ The profile is detected from the root index frontmatter:
 
 | Frontmatter | Parsed as |
 |---|---|
+| `profile: llm-wiki/3` | v0.3 |
+| no `profile`, `okf_version: 0.3` | v0.3 |
+| unknown `profile`, `okf_version: 0.3` | v0.3, best effort |
 | `profile: llm-wiki/2` | v0.2 |
 | no `profile`, `okf_version: 0.2` | v0.2 |
 | unknown `profile`, `okf_version: 0.2` | v0.2, best effort |
@@ -61,10 +66,20 @@ The profile is detected from the root index frontmatter:
 | no `profile`, `okf_version: 0.1` | v0.1 (legacy) |
 | neither field | profile 0 (the oldest legacy format) |
 
-The profile decides two things. Under v0.2, a task's `status` is its lifecycle and its execution
-state is in `execution_status`. Under v0.1 and profile 0, `status` is the execution state. And
-v0.1 builds edges only from the `## Related` section, while the other formats also turn links in
-the body into edges. Trust and provenance fields are read whatever the profile.
+A declared version above 0.3 (say `0.4`) reads as a v0.3 bundle, best effort. The profile decides
+four things. Under v0.2 and v0.3, a task's `status` is its lifecycle and its execution state is in
+`execution_status`; under v0.1 and profile 0, `status` is the execution state. Under v0.1, edges
+come only from the `## Related` section, while the other formats also turn links in the body into
+edges. And v0.3-only: links resolve strictly — a `/`-prefixed link is from the bundle root and a
+bare link is from the link's own directory — and a `.md` file under `facts/` or `tasks/` with no
+`type` is skipped (reported in the parse report) instead of importing as an untyped fact. Trust
+and provenance fields are read whatever the profile.
+
+An out-of-vocabulary `status` (anything other than `draft`, `stable` or `deprecated`) imports
+verbatim on every profile, and `excludeDrafts` filters it wherever that option applies — only
+`stable` and `deprecated` pass. Default reads return it with its raw value, and
+`lint(entityId).unknownStatus` counts it. See
+[Trust & provenance](/expo-llm-wiki/concepts/trust-and-provenance/).
 
 :::tip
 Imported facts usually have no `okf_type` and no edges from the librarian. Run
@@ -118,7 +133,14 @@ writes it back from the dump's `edges`.
 
 - The literal OKF `type` string is stored in `okf_type` and restored on export.
 - The entity summary is persisted (`getEntitySummary(entityId)`) and re-exported.
-- The v0.2 trust and provenance fields have their own write methods: `writeOkfTrust`,
+- Unknown frontmatter keys are preserved (v0.3): every key this library does not map to a column
+  is stored verbatim in the row's `okf_extra` and re-exported on `llm-wiki/3` bundles — including
+  keys of concepts this library has no schema for, like an Attested Computation's `executor` or
+  `attester`. Root-index frontmatter beyond `okf_version`/`profile` is stored per entity and
+  re-emitted on the bundle root in every profile. Hand-edited lines the parser cannot represent
+  (a block nested deeper than one level, a block scalar) ride along too: their verbatim lines are
+  kept and re-emitted, and anchors are never kept.
+- The trust and provenance fields have their own write methods: `writeOkfTrust`,
   `writeOkfSources`, `setLifecycleStatus`, `setStaleAfter`, and `setGeneratedBy`. Each has a
   `…Task` variant.
 - Librarian facts can carry a `source_pointer` frontmatter map (the event a fact came from,
@@ -137,13 +159,57 @@ writes it back from the dump's `edges`.
   `{ skippedSources: [{ sourceRef, code }] }` listing sources the import refused. Check it the same
   way you check `dropped_pointer_values`. See [Source text store](/expo-llm-wiki/guides/source-store/#delete-and-dump).
 
+## The parse report
+
+`parseOkfBundle` never throws on a foreign bundle — it reports. Besides the
+`dropped_pointer_values` field above, an OKF import result can carry `okf_parse_report`:
+
+```ts
+dump.okf_parse_report?.skippedFiles   // [{ path, reason }] — `no_type` (a v0.3 type-less file),
+                                      // `path_not_allowed` (outside the layout); capped at 100,
+                                      // `skippedFilesOmitted` holds the rest as a count
+dump.okf_parse_report?.droppedValues  // [{ path, key, reason }] — unreadable mapped keys, anchor
+                                      // or alias drops, a non-scalar `status`, ignored `sources`
+                                      // entries (`sources_entry_invalid:<n>`), wrong-typed values
+```
+
+It is present only when something was skipped or dropped, carries bundle paths, key names and
+reason slugs (never a value), and `importDump` ignores it. It is how you notice that a
+hand-edited bundle imported with less fidelity than it carries.
+
+## Limits
+
+- **Trust tiers are earned by current events.** A tier is derived from the `verified` events at or
+  after the fact's `generated.at` — a human verification made before the text was last rewritten
+  no longer confers `human-reviewed`. A fact you wrote yourself and rewrite yourself keeps its
+  sticky tier (the engine never claims your authorship); give it an actor with `setGeneratedBy()`
+  when you want rewrites to de-current older verifications.
+- **`excludeDrafts` hides every status except `stable` and `deprecated`.** An unknown status is
+  visible on default reads, counted in `lint().unknownStatus`, and cleared with
+  `setLifecycleStatus(id, entityId, 'stable')`.
+- **The frontmatter parser reads one level of block structure.** What lies past it is kept as raw
+  lines for an unknown key and dropped with a report for a known one; anchors and aliases are
+  never kept.
+- **Extras outlive a rewrite.** An unknown key that described the old text stays after the
+  librarian or heal rewrites a fact in place — the engine keeps the keys it does not know.
+- **A foreign `status: deprecated` does not end validity.** This engine derives validity from
+  `valid_to`, not from the wire status.
+- **Identical `upsertGraph()` replays still advance `generated.at`** for rows that carry an actor.
+- **Older cores read `llm-wiki/3` bundles silently wrong.** A core older than this release drops
+  the entity summary, mis-stores a path-form `superseded_by`, and treats an unparseable
+  `stale_after` as never stale — nothing fails loudly. Export with `profile: 'llm-wiki/2'` for a
+  reader pinned to an older version.
+
 ## OKF across the ecosystem
 
 OKF is the shared exchange format of the Core LLM Wiki family.
 [Curated Thoughts](https://github.com/equationalapplications/curated-thoughts) backs up and restores
-its whole brain as OKF v0.2 zip bundles, and
+its whole brain as OKF zip bundles, and
 [Curated Journal](https://github.com/equationalapplications/curated-journal) imports and exports
-the same bundles on mobile. If your app produces `llm-wiki/2` bundles, they're in the same format.
+the same bundles on mobile. Bundles declare their profile (`llm-wiki/1` through `llm-wiki/3`) in
+the root index, and every reader in the family accepts the older profiles — so a `llm-wiki/2`
+bundle keeps working, and an app pinned to an older release of this library can be served by
+exporting with `profile: 'llm-wiki/2'`.
 
 ## Lower-level primitives
 

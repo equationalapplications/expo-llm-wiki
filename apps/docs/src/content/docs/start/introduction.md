@@ -17,7 +17,7 @@ It was inspired by [Andrej Karpathy's LLM Wiki idea](https://gist.github.com/kar
 packages are published under the `@equationalapplications` npm scope, such as
 `@equationalapplications/core-llm-wiki`, `@equationalapplications/react-llm-wiki`, and
 `@equationalapplications/expo-llm-wiki`. Core LLM Wiki can import and export the
-[Open Knowledge Format (OKF)](https://github.com/GoogleCloudPlatform/knowledge-catalog/tree/main/okf),
+[Open Knowledge Format (OKF)](https://github.com/open-knowledge-format/open-knowledge-format),
 so your knowledge isn't locked in.
 
 ## What you get
