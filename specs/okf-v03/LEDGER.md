@@ -1,6 +1,6 @@
 # OKF v0.2 → v0.3 adoption — ledger
 
-In flight: T23 — core trust-append json_patch (§C landmine)
+In flight: T24 — core excludeDrafts reads + unknownStatus (§B4 reads)
 
 - [x] 1. T1 okf `parseOkfTimestamp` + `isStaleAfter` (§A1) — evidence: commit `a0f467c`; `pnpm -C packages/okf test` 15 files / 206 passed; core 276 files / 3479 passed after okf rebuild
 - [x] 2. T2 okf `deriveTrustTier` currency (§A2) — evidence: commit `91f4c40`; okf 213 passed; core 3479 passed. Owner amendment 2026-12-03: zero current events → `unverified` (commit `98008278`)
