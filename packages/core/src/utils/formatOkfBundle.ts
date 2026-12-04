@@ -9,6 +9,7 @@ import {
   serializeActorString,
   type OkfFile,
   type OkfFrontmatter,
+  type OkfFrontmatterValue,
   type OkfIndexEntry,
   type OkfIndexSection,
   type OkfLogEntry,
@@ -242,6 +243,25 @@ export function formatOkfBundle(
   const files: OkfFile[] = [];
   const rootEntries: OkfIndexEntry[] = [];
 
+  // §B7 emission: the record rides the bundle-root index on EVERY profile
+  // (the MUST is not version-gated), excluding `okf_version`/`profile`,
+  // which the builder re-derives and never takes from the record. A
+  // top-level `dump.bundleMetadata` override wins, for callers that build
+  // dumps programmatically; otherwise the entity record is emitted only
+  // when the dump holds exactly one entity carrying one — a store may hold
+  // entities from different bundles (INTENT rule 3), and a multi-entity
+  // dump without the override emits none rather than fabricate a merge.
+  const entityBundles = Object.values(dump.entities);
+  const carried = entityBundles
+    .map((b) => b.bundleMetadata)
+    .filter((m): m is Record<string, OkfFrontmatterValue> => m !== undefined);
+  const bundleMetadata =
+    dump.bundleMetadata !== undefined
+      ? dump.bundleMetadata
+      : entityBundles.length === 1 && carried.length === 1
+        ? carried[0]
+        : undefined;
+
   for (const [entityId, bundle] of Object.entries(dump.entities)) {
     const dir = sanitizeForFilename(entityId);
     const factIdToFilename = new Map(
@@ -324,7 +344,9 @@ export function formatOkfBundle(
     content: buildRootIndexMd(
       okfVersion,
       rootEntries.length > 0 ? [{ heading: 'Entities', entries: rootEntries }] : [],
-      { profile },
+      // Omitted when no record is emitted — a metadata-free dump keeps its
+      // exact current root index, byte for byte.
+      { profile, ...(bundleMetadata !== undefined ? { bundleMetadata } : {}) },
     ),
   });
 

@@ -1013,7 +1013,18 @@ export function parseOkfBundle(
   return {
     generatedAt: now,
     entities: {
-      [entityId]: { facts, tasks, events, edges, summary: entitySummary },
+      // §B7: the root-index metadata record (A5) rides the entity object
+      // beside `summary`, so the exportDump/importDump JSON round-trip and
+      // the §B7 `{prefix}meta` persistence carry it. Undefined when the
+      // bundle has no root index; `{}` when it has one without extra keys.
+      [entityId]: {
+        facts,
+        tasks,
+        events,
+        edges,
+        summary: entitySummary,
+        bundleMetadata: profileMeta.metadata,
+      },
     },
     ...(droppedPointerValues.length > 0 ? { dropped_pointer_values: droppedPointerValues } : {}),
   };

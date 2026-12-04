@@ -27,7 +27,7 @@ import type { SourceRefIndexRepository } from '../repositories/SourceRefIndexRep
 import type { TaskRepository } from '../repositories/TaskRepository';
 import type { EventRepository } from '../repositories/EventRepository';
 import { anchorAtLegacyBoundary, seedLegacyWatermark } from './legacyWatermark';
-import { CheckpointIncompleteError, entitySummaryMetaKey, START_OF_LOG_WATERMARK, type LibrarianWatermark, type MetadataRepository } from '../repositories/MetadataRepository';
+import { CheckpointIncompleteError, bundleMetadataMetaKey, entitySummaryMetaKey, START_OF_LOG_WATERMARK, type LibrarianWatermark, type MetadataRepository } from '../repositories/MetadataRepository';
 import type { SearchService } from './SearchService';
 import type { JobManager } from './JobManager';
 import type { EmbeddingService } from './EmbeddingService';
@@ -1355,6 +1355,9 @@ export class MaintenanceService {
             await this.metadataRepo.updateCheckpoint(entityId, { memory: 0, heal: 0 }, tx);
           }
           await this.metadataRepo.deleteMeta(entitySummaryMetaKey(entityId), tx);
+          // The bundle-metadata record (§B7) is wiped with the entity, like
+          // the summary; erase()'s secure delete then takes the bytes (§D).
+          await this.metadataRepo.deleteMeta(bundleMetadataMetaKey(entityId), tx);
         } else {
           const hasIdSelectors = params.entryId !== undefined || params.taskId !== undefined;
           const hasSourceSelectors = params.sourceRef !== undefined || params.sourceHash !== undefined;

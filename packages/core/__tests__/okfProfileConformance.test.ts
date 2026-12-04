@@ -2,9 +2,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { OkfFile } from '@equationalapplications/core-okf';
+import { parseRootIndexMd, type OkfFile } from '@equationalapplications/core-okf';
 import { formatOkfBundle } from '../src/utils/formatOkfBundle';
 import { parseOkfBundle } from '../src/utils/parseOkfBundle';
+import type { MemoryDump } from '../src/types';
 
 const FIXTURES_ROOT = path.resolve(__dirname, '../../okf/fixtures');
 
@@ -221,5 +222,95 @@ describe('OKF profile conformance — golden-v2', () => {
       expect(/^\s*&[\w-]+|[^\s]&[\w-]+/.test(f.content), `anchor in ${f.path}`).toBe(false);
       expect(/(^|[^\s])\*[\w-]+/.test(f.content), `alias in ${f.path}`).toBe(false);
     }
+  });
+});
+
+describe('OKF bundle metadata round-trip (§B7)', () => {
+  /** A single-entity bundle whose root index carries two scalar metadata keys and one raw handback. */
+  const metaFiles = (): OkfFile[] => [
+    {
+      path: 'index.md',
+      content: [
+        '---',
+        'okf_version: 0.2',
+        'profile: llm-wiki/2',
+        'team: alpha',
+        'x-generator: hand',
+        'description: >',
+        '  A folded description',
+        '  continued here.',
+        '---',
+        '',
+        '## Entities',
+        '',
+        '* [demo](entities/demo/index.md)',
+        '',
+      ].join('\n'),
+    },
+    { path: 'entities/demo/index.md', content: 'Demo entity summary prose.\n' },
+  ];
+
+  const rootIndexOf = (files: OkfFile[]): string =>
+    files.find((f) => f.path === 'index.md')!.content;
+
+  it('parse copies root-index metadata onto the entity beside summary, raw slot included', () => {
+    const dump = parseOkfBundle('demo', metaFiles());
+    const bundle = dump.entities.demo;
+    expect(bundle.summary).toBe('Demo entity summary prose.');
+    expect(bundle.bundleMetadata).toEqual({
+      team: 'alpha',
+      'x-generator': 'hand',
+      'x-llm-wiki-raw': {
+        description: 'description: >\n  A folded description\n  continued here.',
+      },
+    });
+  });
+
+  it('format emits the record on the bundle-root index for every profile (MUST is not version-gated)', () => {
+    for (const profile of ['llm-wiki/1', 'llm-wiki/2'] as const) {
+      const { files } = formatOkfBundle(parseOkfBundle('demo', metaFiles()), { profile });
+      const root = parseRootIndexMd(rootIndexOf(files));
+      expect(root.metadata).toEqual({ team: 'alpha', 'x-generator': 'hand' });
+    }
+  });
+
+  it('strips the reserved raw slot on /1 and /2 export (owner note 1) while scalar keys ride', () => {
+    const { files } = formatOkfBundle(parseOkfBundle('demo', metaFiles()), { profile: 'llm-wiki/2' });
+    const content = rootIndexOf(files);
+    expect(content).toContain('team: alpha');
+    expect(content).not.toContain('x-llm-wiki-raw');
+    expect(content).not.toContain('A folded description');
+  });
+
+  it('a record left empty emits no frontmatter keys (golden fixtures carry only builder-owned keys)', () => {
+    const dump = parseOkfBundle('demo', loadFixture('golden-v2'));
+    expect(dump.entities.demo.bundleMetadata).toEqual({});
+    const { files } = formatOkfBundle(dump);
+    expect(parseRootIndexMd(rootIndexOf(files)).metadata).toEqual({});
+  });
+
+  it('a multi-entity dump without an override emits none', () => {
+    const dump: MemoryDump = {
+      generatedAt: 0,
+      entities: {
+        a: { facts: [], tasks: [], events: [], edges: [], bundleMetadata: { team: 'a' } },
+        b: { facts: [], tasks: [], events: [], edges: [], bundleMetadata: { team: 'b' } },
+      },
+    };
+    const { files } = formatOkfBundle(dump);
+    expect(parseRootIndexMd(rootIndexOf(files)).metadata).toEqual({});
+  });
+
+  it('the top-level dump.bundleMetadata override wins over entity records', () => {
+    const dump: MemoryDump = {
+      generatedAt: 0,
+      bundleMetadata: { override: 'yes' },
+      entities: {
+        a: { facts: [], tasks: [], events: [], edges: [], bundleMetadata: { team: 'a' } },
+        b: { facts: [], tasks: [], events: [], edges: [] },
+      },
+    };
+    const { files } = formatOkfBundle(dump);
+    expect(parseRootIndexMd(rootIndexOf(files)).metadata).toEqual({ override: 'yes' });
   });
 });

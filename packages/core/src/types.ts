@@ -1,5 +1,6 @@
 import { extractSqliteCode } from './db/sqliteCodes';
 import type {
+  OkfFrontmatterValue,
   OkfSource,
   OkfSourceUsageWindow,
   OkfVerifiedEntry,
@@ -1291,6 +1292,15 @@ export interface MemoryBundle {
   /** Entity summary prose for OKF profile ≥ 1 round-trip. Omitted = no summary (Clanker default). */
   summary?: string;
   /**
+   * Root-index metadata record of this entity's OKF bundle (§B7): every
+   * root-index frontmatter key except the builder-owned `okf_version`/
+   * `profile`, verbatim (a root key handed back unparsed rides the reserved
+   * `x-llm-wiki-raw` slot). Omitted = the entity carries none. Rides the
+   * dump's entity object through `exportDump`/`importDump` and persists per
+   * entity in `{prefix}meta` under `okf_bundle_metadata:${entityId}`.
+   */
+  bundleMetadata?: Record<string, OkfFrontmatterValue>;
+  /**
    * The exporting database's librarian position. Set by export only; the
    * importer trusts events at or before it as consolidated at the exporting
    * database. (Not the source text store; spec source-store §8 naming note.)
@@ -1377,6 +1387,14 @@ export interface MemoryDump {
    * `importDump` ignores it.
    */
   dropped_pointer_values?: Array<{ factId: string; reason: string }>;
+  /**
+   * Programmatic emission override (§B7): when set on a dump handed to
+   * `formatOkfBundle`, this record is emitted on the bundle-root index in
+   * place of any entity's (a multi-entity dump otherwise emits none).
+   * Export never sets it; `importDump` ignores it — only the entity-level
+   * field is read.
+   */
+  bundleMetadata?: Record<string, OkfFrontmatterValue>;
 }
 
 export interface FormattedMemoryDump {

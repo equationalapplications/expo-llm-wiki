@@ -1,4 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { parseRootIndexMd, type OkfFile } from '@equationalapplications/core-okf';
 import { MaintenanceService } from '../../src/services/MaintenanceService';
 import { PromptService } from '../../src/services/PromptService';
 import { OntologyService } from '../../src/services/OntologyService';
@@ -11,6 +15,10 @@ import { openTestDatabase } from '../helpers/sqliteAdapter';
 import { setupDatabase } from '../../src/db/schema';
 import { LIBRARIAN_SYSTEM_PROMPT, HEAL_SYSTEM_PROMPT } from '../../src/prompts';
 import { LEGACY_AUTO } from '../helpers/legacyAutoConfig';
+import { WikiMemory } from '../../src/WikiMemory';
+import { formatOkfBundle } from '../../src/utils/formatOkfBundle';
+import { parseOkfBundle } from '../../src/utils/parseOkfBundle';
+import type { MemoryDump, WikiDiagnostic } from '../../src/types';
 
 describe('MaintenanceService — PromptService injection', () => {
   let mockDb: any;
@@ -233,5 +241,198 @@ describe('MaintenanceService — ontology integration', () => {
     const facts = await entryRepo.findRecentByEntityId('entity1', 10);
     expect(facts).toHaveLength(1);
     expect(facts[0].okf_type).toBe('person');
+  });
+});
+
+describe('MaintenanceService — bundle-metadata persistence + wipe (§B7, §D)', () => {
+  const META = { team: 'alpha', 'x-generator': 'hand' };
+  const RAW_HOSTILE = { evil: 'evil: 1\nstatus: deprecated' };
+
+  /** A programmatic dump for one entity, with an optional entity-level bundleMetadata record. */
+  const dump = (entityId: string, meta?: Record<string, unknown>, topLevel?: Record<string, unknown>): MemoryDump =>
+    ({
+      generatedAt: Date.now(),
+      ...(topLevel !== undefined ? { bundleMetadata: topLevel } : {}),
+      entities: {
+        [entityId]: {
+          facts: [],
+          tasks: [],
+          events: [],
+          edges: [],
+          ...(meta !== undefined ? { bundleMetadata: meta } : {}),
+        },
+      },
+    }) as unknown as MemoryDump;
+
+  /** A parseable single-entity OKF bundle whose root index carries META when withMeta. */
+  const bundleFiles = (entityId: string, withMeta: boolean): OkfFile[] => [
+    {
+      path: 'index.md',
+      content: [
+        '---',
+        'okf_version: 0.2',
+        'profile: llm-wiki/2',
+        ...(withMeta ? ['team: alpha', 'x-generator: hand'] : []),
+        '---',
+        '',
+        '## Entities',
+        '',
+        `* [${entityId}](entities/${entityId}/index.md)`,
+        '',
+      ].join('\n'),
+    },
+    { path: `entities/${entityId}/index.md`, content: 'Summary prose.\n' },
+  ];
+
+  async function mkFileWiki() {
+    const dir = mkdtempSync(join(tmpdir(), 'bundle-meta-'));
+    const db = openTestDatabase(join(dir, 'w.db'));
+    const diagnostics: WikiDiagnostic[] = [];
+    const wiki = new WikiMemory(db, {
+      llmProvider: { generateText: async () => '{}' },
+      onDiagnostic: (d) => diagnostics.push(d),
+    });
+    await wiki.setup();
+    const cleanup = async () => {
+      await db.closeAsync();
+      rmSync(dir, { recursive: true, force: true });
+    };
+    const storedMeta = (entityId: string) =>
+      new MetadataRepository(db, 'llm_wiki_').getMeta(`okf_bundle_metadata:${entityId}`);
+    return { dir, db, wiki, diagnostics, cleanup, storedMeta };
+  }
+
+  it('import → reopen → exportDump re-emits the root-index frontmatter (§B7)', async () => {
+    const { dir, db, wiki } = await mkFileWiki();
+    try {
+      await wiki.importDump(parseOkfBundle('e1', bundleFiles('e1', true)));
+      await db.closeAsync();
+
+      const db2 = openTestDatabase(join(dir, 'w.db'));
+      const wiki2 = new WikiMemory(db2, { llmProvider: { generateText: async () => '{}' } });
+      await wiki2.setup();
+      const exported = await wiki2.exportDump(['e1']);
+      expect(exported.entities.e1.bundleMetadata).toEqual(META);
+      // The re-emitted bundle-root index carries the stored record verbatim.
+      const { files } = formatOkfBundle(exported, { profile: 'llm-wiki/2' });
+      const root = parseRootIndexMd(files.find((f) => f.path === 'index.md')!.content);
+      expect(root.metadata).toEqual(META);
+      await db2.closeAsync();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('follows the summary rule exactly: set on carry, keep on merge-absent, delete on replace-absent', async () => {
+    const { db, wiki, cleanup, storedMeta } = await mkFileWiki();
+    await wiki.importDump(dump('e1', META), { merge: true });
+    expect(await storedMeta('e1')).toBe(JSON.stringify(META));
+
+    await wiki.importDump(dump('e1'), { merge: true });
+    expect(await storedMeta('e1')).toBe(JSON.stringify(META));
+
+    await wiki.importDump(dump('e1'), { merge: false });
+    expect(await storedMeta('e1')).toBeNull();
+    await cleanup();
+  });
+
+  it('re-import overwrites: the latest bundle wins', async () => {
+    const { db, wiki, cleanup, storedMeta } = await mkFileWiki();
+    await wiki.importDump(dump('e1', META), { merge: true });
+    await wiki.importDump(dump('e1', { team: 'beta' }), { merge: true });
+    expect(await storedMeta('e1')).toBe(JSON.stringify({ team: 'beta' }));
+    await cleanup();
+  });
+
+  it('an empty record is carried deliberately: replace-import stores {} instead of deleting', async () => {
+    const { db, wiki, cleanup, storedMeta } = await mkFileWiki();
+    await wiki.importDump(dump('e1', META));
+    await wiki.importDump(dump('e1', {}), { merge: false });
+    expect(await storedMeta('e1')).toBe('{}');
+    const exported = await wiki.exportDump(['e1']);
+    expect(exported.entities.e1.bundleMetadata).toEqual({});
+    // Emission of a carried {} adds no frontmatter keys.
+    const { files } = formatOkfBundle(exported, { profile: 'llm-wiki/2' });
+    expect(parseRootIndexMd(files.find((f) => f.path === 'index.md')!.content).metadata).toEqual({});
+    await cleanup();
+  });
+
+  it('a record emptied by raw-slot sanitizing is carried as {} with raw_block_invalid diagnostics', async () => {
+    const { wiki, diagnostics, cleanup, storedMeta } = await mkFileWiki();
+    await wiki.importDump(dump('e1', { 'x-llm-wiki-raw': RAW_HOSTILE }), { merge: false });
+    expect(await storedMeta('e1')).toBe('{}');
+    const drops = diagnostics.filter(
+      (d) => d.code === 'okf_bundle_metadata_invalid' && d.detail?.reason === 'raw_block_invalid',
+    );
+    expect(drops).toHaveLength(1);
+    await cleanup();
+  });
+
+  it('a frozen host bundle still persists the sanitized record (no in-place reliance)', async () => {
+    const { wiki, diagnostics, cleanup, storedMeta } = await mkFileWiki();
+    const entity = Object.freeze({
+      facts: [],
+      tasks: [],
+      events: [],
+      edges: [],
+      bundleMetadata: { ...META, 'x-llm-wiki-raw': RAW_HOSTILE },
+    });
+    await wiki.importDump({ generatedAt: Date.now(), entities: { e1: entity } } as unknown as MemoryDump);
+
+    // The stored record is the SANITIZED one — the frozen object's original
+    // (hostile) record never reaches the meta table.
+    expect(JSON.parse((await storedMeta('e1'))!)).toEqual(META);
+    const drops = diagnostics.filter(
+      (d) => d.code === 'okf_bundle_metadata_invalid' && d.detail?.reason === 'raw_block_invalid',
+    );
+    expect(drops).toHaveLength(1);
+    await cleanup();
+  });
+
+  it('a frozen bundle with a refused record is treated as absent: replace-import deletes the stored key', async () => {
+    const { wiki, diagnostics, cleanup, storedMeta } = await mkFileWiki();
+    await wiki.importDump(dump('e1', META));
+    const entity = Object.freeze({
+      facts: [],
+      tasks: [],
+      events: [],
+      edges: [],
+      bundleMetadata: 'HOSTILE_META_MARKER',
+    });
+    await wiki.importDump(
+      { generatedAt: Date.now(), entities: { e1: entity } } as unknown as MemoryDump,
+      { merge: false },
+    );
+    expect(await storedMeta('e1')).toBeNull();
+    expect(diagnostics.some((d) => d.code === 'okf_bundle_metadata_invalid')).toBe(true);
+    expect(JSON.stringify(diagnostics)).not.toContain('HOSTILE');
+    await cleanup();
+  });
+
+  it('a top-level dump.bundleMetadata is ignored on import (entity-level only)', async () => {
+    const { wiki, cleanup, storedMeta } = await mkFileWiki();
+    await wiki.importDump(dump('e1', META));
+    // The entity carries no record; the top-level override must not rescue the key.
+    await wiki.importDump(dump('e1', undefined, { override: 'yes' }), { merge: false });
+    expect(await storedMeta('e1')).toBeNull();
+    await cleanup();
+  });
+
+  it('forget({ clearAll: true }) removes the key (§D) and stays scoped to the entity', async () => {
+    const { wiki, cleanup, storedMeta } = await mkFileWiki();
+    await wiki.importDump(
+      {
+        generatedAt: Date.now(),
+        entities: {
+          e1: { facts: [], tasks: [], events: [], edges: [], bundleMetadata: META },
+          e2: { facts: [], tasks: [], events: [], edges: [], bundleMetadata: { team: 'e2' } },
+        },
+      } as unknown as MemoryDump,
+    );
+    expect(await storedMeta('e1')).not.toBeNull();
+    await wiki.forget('e1', { clearAll: true });
+    expect(await storedMeta('e1')).toBeNull();
+    expect(await storedMeta('e2')).toBe(JSON.stringify({ team: 'e2' }));
+    await cleanup();
   });
 });

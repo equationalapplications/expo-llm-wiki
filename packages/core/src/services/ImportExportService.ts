@@ -3,7 +3,7 @@ import type { EntryRepository } from '../repositories/EntryRepository';
 import type { TaskRepository } from '../repositories/TaskRepository';
 import type { EventRepository } from '../repositories/EventRepository';
 import type { EdgeRepository } from '../repositories/EdgeRepository';
-import { entitySummaryMetaKey, type MetadataRepository } from '../repositories/MetadataRepository';
+import { bundleMetadataMetaKey, entitySummaryMetaKey, type MetadataRepository } from '../repositories/MetadataRepository';
 import type { SearchService } from './SearchService';
 import type { JobManager } from './JobManager';
 import type { EmbeddingService } from './EmbeddingService';
@@ -12,7 +12,7 @@ import { clip, normalizeSourceRef, normalizeSourceHash } from '../utils/pure';
 import { FACT_MAPPED_KEYS, TASK_MAPPED_KEYS } from '../utils/parseOkfBundle';
 import { upsertStoredSource } from './sourceStoreUpsert';
 import { DEFAULT_MAX_CHARS_PER_SOURCE, DEFAULT_MAX_TOTAL_CHARS } from './SourceStoreService';
-import { latestVerified, parseFrontmatter } from '@equationalapplications/core-okf';
+import { latestVerified, parseFrontmatter, type OkfFrontmatterValue } from '@equationalapplications/core-okf';
 import { emitDiagnostic } from '../utils/diagnostics';
 import { validateSourcePointerValue } from '../utils/sourcePointer';
 import { validateDerivedEventsValue } from '../utils/derivedEvents';
@@ -517,7 +517,7 @@ export class ImportExportService {
     const incl = opts?.includeForgotten ? { includeDeleted: true } : undefined;
     // Read first: the watermark must not be newer than the events exported with it.
     const wm = await this.metadataRepo.getLibrarianWatermark(entityId, this.db);
-    const [factsRaw, tasks, events, edges, summaryValue] = await Promise.all([
+    const [factsRaw, tasks, events, edges, summaryValue, bundleMetadataValue] = await Promise.all([
       opts?.includeBlobs
         ? this.entryRepo.findAllByEntityIdWithBlobs(entityId, undefined, incl)
         : this.entryRepo.findAllByEntityId(entityId, undefined, incl),
@@ -525,6 +525,9 @@ export class ImportExportService {
       this.eventRepo.getByEntityId(entityId, opts?.maxEvents, incl),
       this.edgeRepo.getByEntityId(entityId),
       this.metadataRepo.getMeta(entitySummaryMetaKey(entityId)),
+      // §B7: the stored bundle-metadata record rides the entity object back
+      // out, beside the summary.
+      this.metadataRepo.getMeta(bundleMetadataMetaKey(entityId)),
     ]);
 
     const facts = factsRaw.map((f) => {
@@ -560,6 +563,9 @@ export class ImportExportService {
       events,
       edges,
       ...(summaryValue != null ? { summary: summaryValue } : {}),
+      ...(bundleMetadataValue != null
+        ? { bundleMetadata: JSON.parse(bundleMetadataValue) as Record<string, OkfFrontmatterValue> }
+        : {}),
       ...(wm ? { librarian_watermark: wm } : {}),
     };
   }
@@ -574,11 +580,17 @@ export class ImportExportService {
     const refusalDiagnostics: Parameters<typeof emitDiagnostic>[1][] = [];
 
     // bundleMetadata (§B7/§B12, owner note 2): validated before anything is
-    // written. An invalid record is treated as absent — the property is
-    // cleared from the bundle so the §B7 persistence (set when the dump
-    // carries metadata, delete when it does not and merge is false) sees a
-    // clean record or absence, never a hostile one. Each refused check and
-    // each dropped raw-slot entry buffers a content-free diagnostic.
+    // written. An invalid record is treated as absent — with `merge: false`
+    // the stored key is then deleted (§D). The §B7 persistence inside the
+    // transaction below consumes `carriedBundleMetadata`, the VALIDATED
+    // record — never a re-read of `bundle.bundleMetadata`, which a frozen or
+    // sealed host bundle keeps at its original, possibly hostile value when
+    // the in-place write-back below throws. Each refused check and each
+    // dropped raw-slot entry buffers a content-free diagnostic. A record
+    // left empty by the sanitizing (`{}`) is carried deliberately: the
+    // meta-table row's existence is the "the bundle carried a record"
+    // signal, and an empty record emits no frontmatter keys.
+    let carriedBundleMetadata: Record<string, unknown> | undefined;
     const rawBundleMetadata = (bundle as { bundleMetadata?: unknown }).bundleMetadata;
     if (rawBundleMetadata !== undefined) {
       const meta = validateBundleMetadata(rawBundleMetadata);
@@ -591,12 +603,13 @@ export class ImportExportService {
           detail: { reason },
         });
       }
+      carriedBundleMetadata = meta.value;
       try {
         if (meta.value === undefined) delete (bundle as { bundleMetadata?: unknown }).bundleMetadata;
         else (bundle as { bundleMetadata?: unknown }).bundleMetadata = meta.value;
       } catch {
         // A frozen/sealed host object keeps its original record; the checks
-        // and diagnostics above already ran.
+        // and diagnostics above already ran, and persistence never reads it.
       }
     }
 
@@ -637,6 +650,20 @@ export class ImportExportService {
         await this.metadataRepo.setMeta(entitySummaryMetaKey(entityId), bundle.summary, tx);
       } else if (!merge) {
         await this.metadataRepo.deleteMeta(entitySummaryMetaKey(entityId), tx);
+      }
+
+      // Bundle metadata (§B7/§D): the summary's exact rule — set when the
+      // dump carries a (validated) record, delete when it does not and the
+      // import is a replace, keep otherwise. setMeta's upsert makes a
+      // re-import overwrite: the latest bundle wins.
+      if (carriedBundleMetadata !== undefined) {
+        await this.metadataRepo.setMeta(
+          bundleMetadataMetaKey(entityId),
+          JSON.stringify(carriedBundleMetadata),
+          tx,
+        );
+      } else if (!merge) {
+        await this.metadataRepo.deleteMeta(bundleMetadataMetaKey(entityId), tx);
       }
 
       const wipedByThisImport = new Set(softDeletedFactIds);
