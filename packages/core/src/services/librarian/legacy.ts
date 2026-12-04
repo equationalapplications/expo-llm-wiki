@@ -27,7 +27,7 @@ import { DiagnosticBuffer, edgeDropDiagnostic } from '../../utils/diagnostics';
 import { generateId } from '../../utils/ids';
 import { callLlm } from '../../utils/llmCall';
 import { WikiBudgetExhausted } from '../../utils/usage';
-import { resolveTypingMinConfidence } from '../../utils/engineDefaults';
+import { resolveTypingMinConfidence, ENGINE_ACTOR } from '../../utils/engineDefaults';
 import {
   canEngageWriteTyping, classifyFactsForWrite, emptyTypingCounters, normalizeForWrite, tallyTypingOutcome,
   volunteeredTypeResolves, type TypingOutcome,
@@ -219,10 +219,16 @@ export const runLegacyLibrarianPass: LibrarianStrategy = async (deps, ctx) => {
           // Legacy writes no pointer (spec §Legacy path): the column stays null
           // on every legacy fact, and the legacy prompt keeps its exact text.
           source_pointer: null,
+          // §C1 (specs/okf-v03): the engine authored this fact, so a NULL row
+          // actor is stamped; the upsert's COALESCE never overwrites a stored
+          // (explicit or imported foreign) actor. §C5: the pass's clock read
+          // is shared with the grounding event, so the verification is current
+          // by the `>=` currency test.
+          generated_by: ENGINE_ACTOR,
           ...grounding?.trust,
         };
 
-        await deps.entryRepo.upsert(factObj, tx);
+        await deps.entryRepo.upsert(factObj, tx, now);
         // Rule 6 (spec §Legacy path): the legacy contract never promises a
         // `source_event` field, but if a legacy model volunteers one, the named
         // pointer is reported, not swallowed. Presence read only — no
@@ -255,9 +261,11 @@ export const runLegacyLibrarianPass: LibrarianStrategy = async (deps, ctx) => {
 
       for (const task of validTasks) {
         const id = generateId('task_');
+        // §C1: engine-authored task text is stamped like a fact.
         const taskObj: WikiTask = {
           id, entity_id: entityId, description: task.description, status: 'pending', priority: task.priority,
-          created_at: now, updated_at: now, resolved_at: null, deleted_at: null
+          created_at: now, updated_at: now, resolved_at: null, deleted_at: null,
+          generated_by: ENGINE_ACTOR,
         };
         await deps.taskRepo.upsert(taskObj, tx);
       }

@@ -24,7 +24,7 @@ import { resolveGrounding, buildGroundingCorpus, checkGrounding, groundingOutcom
 import type { GroundingTrust, GroundingVerdict } from '../utils/grounding';
 import { callLlm } from '../utils/llmCall';
 import { normalizeForWrite, emptyTypingCounters, toIngestCounters, canEngageIngestTyping, classifyFactsForWrite, tallyTypingOutcome, volunteeredTypeResolves } from './typing/typeOnWrite';
-import { resolveTypingMinConfidence } from '../utils/engineDefaults';
+import { resolveTypingMinConfidence, ENGINE_ACTOR } from '../utils/engineDefaults';
 import type { TypingOutcome } from './typing/typeOnWrite';
 
 type ChunkResult =
@@ -667,6 +667,22 @@ export class IngestionService {
       diag?: { buffer: DiagnosticBuffer; operation: 'ingest' | 'upsertGraph' };
       /** Insert-time trust by node id. Ingest-only (spec §6.5); the public upsertGraph never passes it, so host nodes are never grounded. */
       nodeTrust?: ReadonlyMap<string, GroundingTrust>;
+      /**
+       * §C1 (specs/okf-v03) internal authorship flag — NOT public API. True
+       * when the ENGINE authored the node text (the ingest path); false for
+       * the host `upsertGraph` path, which never stamps (§C1: stamping host
+       * text would falsely assert engine authorship). A stored actor is never
+       * overwritten either way: the upsert's COALESCE keeps it.
+       */
+      authoredByEngine?: boolean;
+      /**
+       * §C5 shared write instant (specs/okf-v03 refinement 32) — NOT public
+       * API. The ingest path reads the clock once in `runFullUpsertGraph` and
+       * passes it here so the rows' `updated_at` equals the same-pass
+       * grounding events' `at` (the `>=` currency test, §A2, reads them
+       * current). Absent, the method reads its own clock, as before.
+       */
+      at?: number;
     },
   ): Promise<{ nodesWritten: number; edgesWritten: number; superseded: number; supersededFactIds: string[] }> {
     // The v14 normalize stamp asserts every stored ref is normalized, so this
@@ -681,7 +697,10 @@ export class IngestionService {
     // that is intended. No bypass flag exists by design.
     await this.assertGraphNodeOwnership(entityId, params.nodes, tx);
 
-    const now = Date.now();
+    // §C5: one instant for every write below (node rows, edge rows) and for
+    // the upsert's `updated_at` — the caller's shared read when it carries a
+    // same-pass verification, otherwise the method's own clock read.
+    const now = opts?.at !== undefined && Number.isFinite(opts.at) ? opts.at : Date.now();
 
     // (a) Resolve the effective ontology state through OntologyService rather
     // than reading metadataRepo.getManifest directly. OntologyService handles
@@ -750,6 +769,9 @@ export class IngestionService {
         access_count: 0,
         deleted_at: null,
         okf_type: normalized.okf_type,
+        // §C1: only the engine-authored path stamps; the host path passes no
+        // flag and binds NULL (the COALESCE still protects any stored actor).
+        ...(opts?.authoredByEngine ? { generated_by: ENGINE_ACTOR } : {}),
         ...opts?.nodeTrust?.get(node.id),
       };
       wikiFacts.push(wikiFact);
@@ -835,9 +857,10 @@ export class IngestionService {
     // (g) Take ownership of (entity, hash).
     await this.sourceRefIndexRepo.upsert(entityId, params.sourceHash, params.sourceRef, tx);
 
-    // (h) Write nodes (per-row outbox INSERT via entryRepo.upsert).
+    // (h) Write nodes (per-row outbox INSERT via entryRepo.upsert). §C5: the
+    // shared write instant keeps a same-pass verification current (`>=`).
     for (const wikiFact of wikiFacts) {
-      await this.entryRepo.upsert(wikiFact, tx);
+      await this.entryRepo.upsert(wikiFact, tx, now);
     }
 
     // (i) Write edges (C3: dangling targets stored verbatim, no FK, no title-index resolution).
@@ -1059,7 +1082,10 @@ export class IngestionService {
       entityId,
       { sourceRef, sourceHash, nodes: hostNodes, edges: hostEdges },
       tx,
-      { strict: false, diag: { buffer: diagBuffer, operation: 'ingest' }, ...(nodeTrust.size > 0 ? { nodeTrust } : {}) },
+      // §C1: the engine authored every node here. §C5: `at` shares this pass's
+      // clock read (used for the grounding events above) with the row writes,
+      // so a grounded fact's verification stays current.
+      { strict: false, diag: { buffer: diagBuffer, operation: 'ingest' }, authoredByEngine: true, at: now, ...(nodeTrust.size > 0 ? { nodeTrust } : {}) },
     );
 
     return { deletedSourceFactIds, insertedFacts };
@@ -1208,9 +1234,11 @@ export class IngestionService {
         access_count: 0,
         deleted_at: null,
         okf_type: normalized.okf_type,
+        // §C1: the engine extracted this fact from the document.
+        generated_by: ENGINE_ACTOR,
         ...outcome?.trust,
       };
-      await this.entryRepo.upsert(wikiFact, tx);
+      await this.entryRepo.upsert(wikiFact, tx, now);
       titleIndex.set(normalizeTitleKey(fact.title), { id, okf_type: normalized.okf_type });
       // Mirror the shape `runFullUpsertGraph` returns so the caller's
       // post-commit `embedFact` loop is path-agnostic.

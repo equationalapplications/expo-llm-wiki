@@ -12,7 +12,7 @@ import { HISTORY_MAX_DEPTH } from './TemporalService';
 const CHAIN_TRUNCATED_NOTICE = `includeChain walk stopped at the depth cap (${HISTORY_MAX_DEPTH} links per direction); the chain is longer than the ids listed. Run forget again on a remaining chain id to continue.`;
 import type { OntologyService, TitleIndexEntry } from './OntologyService';
 import { generateId } from '../utils/ids';
-import { formatConfigValue, resolveLibrarianStrategy, resolveMaintenanceMode, resolveEdgesMinConfidence, resolveHealScreenMinConfidence, resolveShortlistK, resolveSystemOneEdges, resolveSystemOneTyping, resolveTypingMinConfidence, warnOnce } from '../utils/engineDefaults';
+import { formatConfigValue, resolveLibrarianStrategy, resolveMaintenanceMode, resolveEdgesMinConfidence, resolveHealScreenMinConfidence, resolveShortlistK, resolveSystemOneEdges, resolveSystemOneTyping, resolveTypingMinConfidence, warnOnce, ENGINE_ACTOR } from '../utils/engineDefaults';
 import { resolveContextBudget, resolveMaxPromptChars } from '../config/context';
 import { parseEmbedding } from '../utils/embedding';
 import { PrunePartialFailureError, WikiBusyError } from '../types';
@@ -1806,8 +1806,10 @@ export class MaintenanceService {
    * model-directed move emits a `heal_deleted` / `heal_downgraded` receipt
    * after commit (`applied`, `applied_unscreened`, or `below_floor`), in every
    * mode. An `applied` receipt records that the model VERDICT was applied
-   * (`downgradeByIds` runs unconditionally): a fact that was already at
-   * reduced confidence still gets an `applied` receipt. A withheld delete paired with a restating `newFact` leaves the fact
+   * (`downgradeByIds` runs for every applied id): a fact that was already at
+   * reduced confidence still gets an `applied` receipt even though the row
+   * write and its outbox UPDATE are skipped for an already-'tentative' fact
+   * (specs/okf-v03 §C4). A withheld delete paired with a restating `newFact` leaves the fact
    * live and the restatement is skipped as `fact_deduplicated`.
    */
   async doRunHeal(
@@ -2160,9 +2162,16 @@ export class MaintenanceService {
         }
 
         const id = generateId('fact_');
+        // §C5 (specs/okf-v03, refinement 32): heal calls the model between its
+        // pass start and its write, so the shared instant is THE WRITE'S, not
+        // the pass-start `now` — a human verification made during the model
+        // call must not be carried past the rewrite. Read once per write and
+        // share it with the grounding event's `at`/`last_verified_at` and the
+        // row's `updated_at`.
+        const writeNow = Date.now();
         // A missing corpus is treated as empty, so every quote fails: fail closed.
         const grounding = healGrounding
-          ? groundingOutcome(checkGrounding(fact.evidence, validNewFactCorpora[k] ?? [], healGrounding), now)
+          ? groundingOutcome(checkGrounding(fact.evidence, validNewFactCorpora[k] ?? [], healGrounding), writeNow)
           : null;
         if (grounding?.diagnostic) {
           diagBuffer.push({ ...diagBase, code: grounding.diagnostic.code, detail: { factId: id, itemIndex: validNewFactItemIndexes[k], reason: grounding.diagnostic.reason } });
@@ -2171,11 +2180,14 @@ export class MaintenanceService {
           id, entity_id: entityId, title: fact.title, body: fact.body, tags: fact.tags, confidence: fact.confidence,
           source_type: 'librarian_inferred', source_hash: null, source_ref: null,
           source_pointer: null,
-          created_at: now, updated_at: now, last_accessed_at: null, access_count: 0, deleted_at: null,
+          created_at: writeNow, updated_at: writeNow, last_accessed_at: null, access_count: 0, deleted_at: null,
+          // §C1: the engine authored this restatement, so a NULL row actor is
+          // stamped; the upsert's COALESCE never overwrites a stored actor.
+          generated_by: ENGINE_ACTOR,
           ...grounding?.trust,
         };
 
-        await this.entryRepo.upsert(factObj, tx);
+        await this.entryRepo.upsert(factObj, tx, writeNow);
         insertedFacts.push({ id, entity_id: entityId, title: fact.title, body: fact.body, tags: JSON.stringify(fact.tags) });
         healFactsForDedupe.push({ id, title: fact.title });
       }

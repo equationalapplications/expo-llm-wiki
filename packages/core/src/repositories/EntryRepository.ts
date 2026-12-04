@@ -6,6 +6,7 @@ import { parseJsonArray, parseJsonObject } from './rowMappers';
 import { reanchorRebuildFingerprint } from '../services/search/fts5Progress';
 import { liveAtSql, type LiveMode } from '../utils/temporal';
 import { isStaleAfter, deriveTrustTier } from '@equationalapplications/core-okf';
+import { ENGINE_ACTOR } from '../utils/engineDefaults';
 import { parseStoredSourcePointer, serializeSourcePointer } from '../utils/sourcePointer';
 import { parseStoredDerivedEvents, serializeDerivedEvents } from '../utils/derivedEvents';
 
@@ -1184,11 +1185,15 @@ export class EntryRepository extends BaseRepository {
       [entityId, staleThreshold, staleThreshold],
     );
     if (eligibleRows.length === 0) return [];
+    // §C4 (specs/okf-v03, refinement 12): a downgrade changes content
+    // (confidence is in the §C2 compared set) outside `upsert`, so it fills a
+    // NULL row actor beside the `updated_at` bump — the same COALESCE rule as
+    // §C1. A stored actor (explicit or imported foreign) is never overwritten.
     await executor.runAsync(
       `UPDATE ${this.prefix}entries
-       SET confidence = 'tentative', updated_at = ?
+       SET confidence = 'tentative', updated_at = ?, generated_by = COALESCE(generated_by, ?)
        WHERE entity_id = ? AND confidence = 'inferred' AND (last_accessed_at <= ? OR (last_accessed_at IS NULL AND created_at <= ?)) AND source_type != 'immutable_document' AND deleted_at IS NULL`,
-      [now, entityId, staleThreshold, staleThreshold],
+      [now, ENGINE_ACTOR, entityId, staleThreshold, staleThreshold],
     );
     for (const row of eligibleRows) {
       await this.outbox.push({
@@ -1205,30 +1210,43 @@ export class EntryRepository extends BaseRepository {
   /**
    * Downgrade specific entries to 'tentative' by IDs.
    * Used by MaintenanceService.doRunHeal().
+   *
+   * §C4 (specs/okf-v03, refinement 12): the same COALESCE stamp rule as
+   * {@link downgradeStaleInferred}, and only rows whose confidence is not
+   * already 'tentative' change — `RETURNING` scopes the staged outbox UPDATEs
+   * to the rows actually written, so a repeated verdict against an
+   * already-downgraded fact publishes nothing. The row write and its outbox
+   * event are skipped; heal's `heal_downgraded` receipt still fires (the
+   * model's verdict was applied — MaintenanceService owns the receipt).
+   * Returns the ids that changed.
    */
   async downgradeByIds(
     ids: string[],
     entityId: string,
     tx: SQLiteAdapter,
-  ): Promise<void> {
-    if (ids.length === 0) return;
+  ): Promise<string[]> {
+    if (ids.length === 0) return [];
     const executor = this.getExecutor(tx);
     const now = Date.now();
     const placeholders = ids.map(() => '?').join(',');
-    await executor.runAsync(
-      `UPDATE ${this.prefix}entries SET confidence = 'tentative', updated_at = ? WHERE id IN (${placeholders}) AND entity_id = ?`,
-      [now, ...ids, entityId],
+    const changedRows = await executor.getAllAsync<{ id: string }>(
+      `UPDATE ${this.prefix}entries
+       SET confidence = 'tentative', updated_at = ?, generated_by = COALESCE(generated_by, ?)
+       WHERE id IN (${placeholders}) AND entity_id = ? AND confidence != 'tentative'
+       RETURNING id`,
+      [now, ENGINE_ACTOR, ...ids, entityId],
     );
-    // Stage outbox entries for downgraded records
-    for (const id of ids) {
+    // Stage outbox entries for the downgraded records that changed.
+    for (const row of changedRows) {
       await this.outbox.push({
         entityId,
         tableName: 'entries',
-        recordId: id,
+        recordId: row.id,
         operation: 'UPDATE',
-        payload: { id, entity_id: entityId, confidence: 'tentative', updated_at: now },
+        payload: { id: row.id, entity_id: entityId, confidence: 'tentative', updated_at: now },
       }, tx);
     }
+    return changedRows.map((r) => r.id);
   }
 
   /**

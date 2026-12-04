@@ -18,6 +18,7 @@ import { LEGACY_AUTO } from '../helpers/legacyAutoConfig';
 import { WikiMemory } from '../../src/WikiMemory';
 import { formatOkfBundle } from '../../src/utils/formatOkfBundle';
 import { parseOkfBundle } from '../../src/utils/parseOkfBundle';
+import { makeDiagnosticWiki } from '../helpers/groundingHarness';
 import type { MemoryDump, WikiDiagnostic } from '../../src/types';
 
 describe('MaintenanceService — PromptService injection', () => {
@@ -434,5 +435,67 @@ describe('MaintenanceService — bundle-metadata persistence + wipe (§B7, §D)'
     expect(await storedMeta('e1')).toBeNull();
     expect(await storedMeta('e2')).toBe(JSON.stringify({ team: 'e2' }));
     await cleanup();
+  });
+});
+
+describe('MaintenanceService — heal §C1 stamping + §C5 shared write instant (specs/okf-v03)', () => {
+  const ANCHOR_BODY = 'Babbage designed the difference engine to tabulate polynomial functions.';
+  const HEAL_ON = { grounding: { mode: 'draft' as const, writers: ['heal' as const] } };
+  const respond = (...facts: object[]) => JSON.stringify({ downgraded: [], deleted: [], newFacts: facts });
+
+  const isHeal = (p: { userPrompt: string }) => p.userPrompt.startsWith('Heal Candidates') || p.userPrompt === 'Please heal the memory graph.';
+
+  /** Grounded-heal harness, mirroring groundingHeal.test.ts: two ingested anchors, one live candidate. */
+  async function healWiki(config: object, healFacts: object[]) {
+    let healCalls = 0;
+    const generateText = async (p: { systemPrompt: string; userPrompt: string }) => {
+      if (isHeal(p)) {
+        healCalls++;
+        return respond(...healFacts);
+      }
+      const body = p.userPrompt.includes('drawings') ? 'The drawings were archived in London for decades.' : ANCHOR_BODY;
+      const title = p.userPrompt.includes('drawings') ? 'Engine design archive' : 'Engine design history';
+      return JSON.stringify({ facts: [{ title, body, tags: [], confidence: 'certain' }] });
+    };
+    const h = await makeDiagnosticWiki({ config, generateText });
+    await h.wiki.ingestDocument('e1', { sourceRef: 'history.md', sourceHash: 'a'.repeat(64), documentChunk: 'history' });
+    await h.wiki.ingestDocument('e1', { sourceRef: 'archive.md', sourceHash: 'b'.repeat(64), documentChunk: 'drawings' });
+    const now = Date.now();
+    await h.db.runAsync(
+      `INSERT INTO llm_wiki_entries (id, entity_id, title, body, tags, confidence, source_type, created_at, updated_at)
+       VALUES ('cand', 'e1', 'Engine design notes', ?, '[]', 'inferred', 'librarian_inferred', ?, ?)`,
+      ['Candidate claims the engine used steam power throughout.', now, now],
+    );
+    return h;
+  }
+
+  const healRow = async (db: ReturnType<typeof openTestDatabase>, title: string) => {
+    const row = await db.getFirstAsync<{ id: string; generated_by: string | null; updated_at: number; last_verified_at: number | null; okf_verified: string | null }>(
+      `SELECT id, generated_by, updated_at, last_verified_at, okf_verified FROM llm_wiki_entries WHERE title = ? AND deleted_at IS NULL`,
+      [title],
+    );
+    expect(row).toBeDefined();
+    return row!;
+  };
+
+  it('heal-created facts carry the engine actor', async () => {
+    const h = await healWiki({}, [{ title: 'Restated design', body: 'The design used steam power throughout.', tags: [], confidence: 'inferred' }]);
+    await h.wiki.runHeal('e1');
+    const row = await healRow(h.db, 'Restated design');
+    expect(row.generated_by).toBe('process:llm-wiki');
+  });
+
+  it('a grounded heal fact shares the write instant and reads machine-confirmed', async () => {
+    const h = await healWiki(HEAL_ON, [
+      { title: 'Grounded heal', body: 'Grounded heal body', tags: [], confidence: 'inferred', evidence: ['to tabulate polynomial functions'] },
+    ]);
+    await h.wiki.runHeal('e1');
+    const row = await healRow(h.db, 'Grounded heal');
+    expect(row.generated_by).toBe('process:llm-wiki');
+    expect(row.last_verified_at).not.toBeNull();
+    expect(JSON.parse(row.okf_verified!)).toEqual([{ by: 'process:grounding-check', at: expect.any(String) }]);
+    // The write and its verification share one instant (the write's, §C5).
+    expect(Number(row.updated_at)).toBe(Number(row.last_verified_at));
+    expect((await h.wiki.__testAccess.entryRepo.findByIds([row.id]))[0]!.trustTier).toBe('machine-confirmed');
   });
 });
