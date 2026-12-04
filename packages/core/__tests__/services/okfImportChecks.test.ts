@@ -443,6 +443,29 @@ describe('importDump okf field checks (§B12)', () => {
       expect(okfDiagnostics()).toHaveLength(0);
     });
 
+    it('T3-tail5 #1/#2: an inherited-name raw entry survives; __proto__ extras are refused', async () => {
+      // `constructor` must not be shadowed by the duplicate-guard's
+      // inherited-property lookup (`rk in out`), and `__proto__` extras stay
+      // refused (own-key shapes from JSON.parse).
+      const slot: Record<string, string> = {
+        ['constructor']: 'constructor: data',
+        ['__proto__']: 'proto: v',
+        ['x-ok']: 'x-ok: kept',
+      } as Record<string, string>;
+      await importExportService.importDump(dumpWith([fact('f1', { okf_extra: { 'x-llm-wiki-raw': slot } })]));
+      expect(mockEntryRepo.upsertForImport.mock.calls[0][0].okf_extra).toEqual({
+        'x-llm-wiki-raw': { constructor: 'constructor: data', 'x-ok': 'x-ok: kept' },
+      });
+      const drops = okfDiagnostics().filter((d) => d.detail?.reason === 'raw_block_invalid');
+      expect(drops).toHaveLength(1);
+    });
+
+    it('T3-tail5 #4: a boolean wire stale_after rides the raw column (never fresh)', async () => {
+      await importExportService.importDump(dumpWith([fact('f1', { stale_after: true })]));
+      expect(mockEntryRepo.upsertForImport.mock.calls[0][0].stale_after).toBeNull();
+      expect(mockEntryRepo.upsertForImport.mock.calls[0][0].stale_after_raw).toBe('true');
+    });
+
     it('applies the route constant per route: a fact-only key is a valid task raw entry', async () => {
       const rawSlot = { tags: 'tags: task-with-tags', priority: 'priority: 1' };
       await importExportService.importDump(

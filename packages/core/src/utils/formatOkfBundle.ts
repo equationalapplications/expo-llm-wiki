@@ -133,12 +133,17 @@ function okfExtraEmission(
       if (nested) {
         for (const [k, v] of Object.entries(nested)) {
           if (k === 'by' || k === 'at') continue;
+          // A `__proto__` nested key would swap the container's prototype on
+          // assignment (review T3-tail5 #2) — rows can carry it through the
+          // host-controlled `upsert`, not only import. Skipped.
+          if (k === '__proto__') continue;
           emission.generatedNested[k] = v as OkfFrontmatterValue;
         }
       }
       continue;
     }
     if (mapped.has(key)) continue;
+    if (key === '__proto__') continue;
     emission.extras[key] = value as OkfFrontmatterValue;
   }
   for (const [key, value] of Object.entries(extra)) {
@@ -147,7 +152,8 @@ function okfExtraEmission(
     if (slot) {
       for (const [blockKey, lines] of Object.entries(slot)) {
         if (mapped.has(blockKey)) continue;
-        if (emission.extras[blockKey] !== undefined) continue;
+        // Own-key test (review T3-tail5 #1) — see the pass-1 note.
+        if (Object.prototype.hasOwnProperty.call(emission.extras, blockKey)) continue;
         // Emission re-validates stored raw blocks (§B12 invariant; review
         // T4-R3 F4): stored rows are write-once through `upsert`, whose
         // `okf_extra` the host controls — an entry no parse could have

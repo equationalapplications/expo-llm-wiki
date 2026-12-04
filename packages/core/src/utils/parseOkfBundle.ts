@@ -225,7 +225,14 @@ function parseStaleAfterPair(
   if (parserUnreadable) {
     return { stale_after: null, stale_after_raw: 'unreadable' };
   }
-  if (raw === undefined || raw === null || raw === '' || (Array.isArray(raw) && raw.length === 0)) {
+  if (raw === undefined || raw === null || (Array.isArray(raw) && raw.length === 0)) {
+    return { stale_after: null, stale_after_raw: null };
+  }
+  // Whitespace-only is absent here too (review T3-tail5 #3): the §11.2 rule-1
+  // alignment the dump importer applies (T4-R1 m3) — otherwise a bundle's
+  // quoted `"   "` reads stale, but the export→import round trip (which
+  // treats whitespace as absent) flips the fact fresh.
+  if (typeof raw === 'string' && raw.trim() === '') {
     return { stale_after: null, stale_after_raw: null };
   }
   if (typeof raw === 'string') {

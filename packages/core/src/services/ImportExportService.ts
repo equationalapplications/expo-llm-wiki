@@ -173,8 +173,12 @@ function validateOkfExtra(raw: unknown, mappedKeys: readonly string[]): OkfExtra
       // Valid plain object: kept — the reserved slot is the designed home of
       // `generated`'s nested extras (unknown keys re-attach inside a builder-
       // emitted `generated`, §B8 refinement 43), so it is never dropped, not
-      // even though `generated` itself is a mapped key.
-      if (plainObjectOrNull(value) === null) {
+      // even though `generated` itself is a mapped key. An own `__proto__`
+      // nested key refuses the whole extra (fail-closed, T3-tail5 #2): the
+      // emission side skips it, but a stored prototype-swapping value is
+      // still a shape this profile does not store.
+      const plain = plainObjectOrNull(value);
+      if (plain === null || Object.prototype.hasOwnProperty.call(plain, '__proto__')) {
         reasons.push('not_object');
         return { value: null, reasons };
       }
@@ -203,7 +207,10 @@ function validateOkfExtra(raw: unknown, mappedKeys: readonly string[]): OkfExtra
   const slotRecord = out[OKF_RAW_SLOT] as Record<string, string> | undefined;
   if (slotRecord) {
     for (const rk of Object.keys(slotRecord)) {
-      if (rk !== OKF_RAW_SLOT && rk in out) {
+      // Own-key test (review T3-tail5 #1): `rk in out` also sees inherited
+      // properties (`constructor`, `toString`, …) and would drop legitimate
+      // raw entries carrying those wire keys.
+      if (rk !== OKF_RAW_SLOT && Object.prototype.hasOwnProperty.call(out, rk)) {
         delete slotRecord[rk];
         reasons.push('raw_block_invalid');
       }
@@ -273,7 +280,7 @@ function validateBundleMetadata(raw: unknown): BundleMetadataCheck {
   const metaSlot = out[OKF_RAW_SLOT] as Record<string, string> | undefined;
   if (metaSlot) {
     for (const rk of Object.keys(metaSlot)) {
-      if (rk !== OKF_RAW_SLOT && rk in out) {
+      if (rk !== OKF_RAW_SLOT && Object.prototype.hasOwnProperty.call(out, rk)) {
         delete metaSlot[rk];
         reasons.push('raw_block_invalid');
       }
@@ -357,6 +364,14 @@ function sanitizeStaleAfterPair(
   if (typeof raw === 'string' && raw.trim() !== '') {
     const parsed = parseOkfTimestamp(raw);
     if (parsed !== null) return { stale_after: parsed, stale_after_raw: null };
+  }
+  if (staleAfter !== undefined && staleAfter !== null) {
+    // A boolean/object/array wire cutoff (review T3-tail5 #4): its string or
+    // compact-JSON form rides the raw column — never fresh, matching the
+    // bundle parser, which keeps such values. The doc rule "dropping it
+    // would read as fresh" applies to every non-absent wire shape.
+    const fallback = sanitizeStaleAfterRaw(staleAfter, undefined);
+    if (fallback !== null) return { stale_after: null, stale_after_raw: fallback };
   }
   return { stale_after: null, stale_after_raw: sanitizeStaleAfterRaw(raw, staleAfter) };
 }

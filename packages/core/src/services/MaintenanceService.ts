@@ -1906,19 +1906,15 @@ export class MaintenanceService {
     // unbounded input to the heal prompt (#101's L0 fix). AllTasks is
     // entity-global; we don't re-fetch per level. L1+ levels omit the
     // array via buildHealPrompt's level logic.
-    // T3-tail4 M1: explicit allowlist (the ontology-backfill pattern) — the
-    // task list is JSON.stringify'd into the heal prompt verbatim, and the
-    // §B12 storage metadata (okf_extra, stale_after_raw) a foreign bundle
-    // parked on a task must not become model input. L3 trims bodies only.
-    const allTasks = (await this.taskRepo.findAllPending([entityId], HEAL_MAX_TASKS)).map((t) => ({
-      id: t.id,
-      description: t.description,
-      status: t.status,
-      priority: t.priority,
-      lifecycle_status: t.lifecycle_status,
-      created_at: t.created_at,
-      updated_at: t.updated_at,
-    }));
+    // T3-tail4 M1: strip the §B12 storage metadata (`okf_extra`,
+    // `stale_after_raw` — up to 16k chars of third-party frontmatter per row
+    // must not become model input; L3 trims bodies only). Everything else
+    // the task carried before keeps reaching the prompt, trust fields
+    // included when heal is outside `grounding.writers` (T3-tail5 #5).
+    const allTasks = (await this.taskRepo.findAllPending([entityId], HEAL_MAX_TASKS)).map((t) => {
+      const { okf_extra: _extra, stale_after_raw: _sraw, ...rest } = t as WikiTask & { okf_extra?: unknown; stale_after_raw?: unknown };
+      return rest;
+    });
     const recentEvents = await this.eventRepo.getRecent(entityId, 20);
 
     const healGrounding = this.promptService.groundingFor('heal');
