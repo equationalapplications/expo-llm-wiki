@@ -153,7 +153,21 @@ function okfExtraEmission(
       for (const [blockKey, lines] of Object.entries(slot)) {
         if (mapped.has(blockKey)) continue;
         // Own-key test (review T3-tail5 #1) — see the pass-1 note.
-        if (Object.prototype.hasOwnProperty.call(emission.extras, blockKey)) continue;
+        if (Object.prototype.hasOwnProperty.call(emission.extras, blockKey)) {
+          // A raw block duplicating an extras key is the verbatim carrier of
+          // an inexact scalar (review CodeRabbit round 3 — `x-count: 0.20`
+          // beside the parsed 0.2): keep it when its value parses equal,
+          // drop it only on a real conflict.
+          const value = emission.extras[blockKey];
+          const text = typeof lines === 'string' ? lines.slice(lines.indexOf(':') + 1).trim() : '';
+          const same =
+            (typeof value === 'number' && text !== '' && Number(text) === value) ||
+            (typeof value === 'string' && text === value.trim());
+          if (same && typeof lines === 'string' && lines.length > 0) {
+            emission.rawBlocks.push(lines);
+          }
+          continue;
+        }
         // Emission re-validates stored raw blocks (§B12 invariant; review
         // T4-R3 F4): stored rows are write-once through `upsert`, whose
         // `okf_extra` the host controls — an entry no parse could have

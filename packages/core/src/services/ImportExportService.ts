@@ -375,14 +375,16 @@ function sanitizeStaleAfterPair(
     if (rawText !== null) return { stale_after: null, stale_after_raw: rawText };
     return { stale_after: null, stale_after_raw: sanitizeStaleAfterRaw(staleAfter, undefined) };
   }
-  // An explicit empty list is absent (§13.2, review CodeRabbit round 2 —
-  // route parity with the bundle parser; storing `[]` pinned stale).
-  if (Array.isArray(staleAfter) && staleAfter.length === 0) {
-    return { stale_after: null, stale_after_raw: sanitizeStaleAfterRaw(raw, staleAfter) };
-  }
   if (typeof raw === 'string' && raw.trim() !== '') {
     const parsed = parseOkfTimestamp(raw);
     if (parsed !== null) return { stale_after: parsed, stale_after_raw: null };
+  }
+  // An explicit empty list is absent (§13.2, review CodeRabbit round 2 —
+  // route parity with the bundle parser; storing `[]` pinned stale). The raw
+  // promotion above runs FIRST: an empty wire cutoff must not block a valid
+  // raw timestamp from promoting (review CodeRabbit round 3).
+  if (Array.isArray(staleAfter) && staleAfter.length === 0) {
+    return { stale_after: null, stale_after_raw: sanitizeStaleAfterRaw(raw, staleAfter) };
   }
   if (staleAfter !== undefined && staleAfter !== null) {
     // A boolean/object/array wire cutoff (review T3-tail5 #4): its string or

@@ -1,4 +1,4 @@
-import { parseFrontmatter, serializeFrontmatter } from './frontmatter';
+import { parseFrontmatter, parseKey, serializeFrontmatter } from './frontmatter';
 import type { FrontmatterIssue } from './frontmatter';
 import type { OkfFrontmatter, OkfFrontmatterValue, OkfIndexEntry, OkfIndexSection } from './types';
 
@@ -76,13 +76,16 @@ export function buildRootIndexMd(
   // The grammar binds `key:` with no space too (`okf_version:"9"`) and a
   // bare `okf_version:` at end of line (review T4-R1 m6), so the key match
   // accepts both. Applied to caller `rawBlocks` as well as slot entries.
-  const OWNED_RAW_KEYS = new Set(['okf_version', 'profile']);
+  const OWNED_RAW_KEYS = new Set(['okf_version', 'profile', RAW_SLOT_KEY]);
+  // Decode the key with the parser's own normalizer (review CodeRabbit
+  // round 3 — `"x\u002dcount"` decodes to `x-count`): the raw block's key
+  // claim must match the parsed metadata key, or a verbatim line and its
+  // structured copy both emit.
   const rawBlockKeyOf = (lines: string): string | undefined => {
     const first = lines.slice(0, lines.indexOf('\n') === -1 ? lines.length : lines.indexOf('\n'));
     const m = first.match(/^[ \t]*(?:"([^"]*)"|'([^']*)'|([^:#\s][^:]*)):/);
     if (!m) return undefined;
-    const key = (m[1] ?? m[2] ?? m[3] ?? '').trim();
-    return key === '' ? undefined : key;
+    return parseKey(m[1] ?? m[2] ?? m[3] ?? '');
   };
   const isOwnedRawBlock = (lines: string): boolean => {
     const key = rawBlockKeyOf(lines);
@@ -120,7 +123,19 @@ export function buildRootIndexMd(
     ...(options?.profile ? { profile: options.profile } : {}),
     ...metadata,
   };
-  return `${serializeFrontmatter(fm as OkfFrontmatter, { rawBlocks })}\n${renderSections(sections)}`;
+  // One raw block per key (review CodeRabbit round 3): a caller can pass a
+  // folded `description` block in rawBlocks AND the same block inside the
+  // derived slot — both copies would serialize. First claim wins; later
+  // same-key blocks are dropped.
+  const seenRawKeys = new Set<string>();
+  const uniqueRawBlocks: string[] = [];
+  for (const b of rawBlocks) {
+    const k = rawBlockKeyOf(b);
+    if (k !== undefined && seenRawKeys.has(k)) continue;
+    if (k !== undefined) seenRawKeys.add(k);
+    uniqueRawBlocks.push(b);
+  }
+  return `${serializeFrontmatter(fm as OkfFrontmatter, { rawBlocks: uniqueRawBlocks })}\n${renderSections(sections)}`;
 }
 
 /** Result of {@link parseRootIndexMd} (§A5, refinement 44). */

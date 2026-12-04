@@ -245,7 +245,7 @@ function parseQuotedScalar(raw: string): string | null {
   return null;
 }
 
-function parseKey(raw: string): string {
+export function parseKey(raw: string): string {
   return parseQuotedScalar(raw) ?? raw.trim();
 }
 
@@ -313,7 +313,16 @@ function quoteOpensAtNodeStart(text: string, i: number): boolean {
   while (j >= 0 && (text[j] === ' ' || text[j] === '\t')) j--;
   if (j < 0) return true;
   const c = text[j];
-  return c === '{' || c === '[' || c === ',' || c === ':' || c === '-';
+  if (c === '{' || c === '[' || c === ',' || c === ':') return true;
+  // A dash opens a node only at a node boundary itself (review CodeRabbit
+  // round 3 — `x-  "y # note`: the dash sits inside a plain scalar, so the
+  // quote after it is mid-scalar data and must not shield the comment).
+  if (c === '-') {
+    if (j === 0) return true;
+    const d = text[j - 1];
+    return d === ' ' || d === '\t' || d === '{' || d === '[' || d === ',' || d === ':';
+  }
+  return false;
 }
 
 /**
@@ -900,7 +909,14 @@ export function parseFrontmatter(content: string): {
       while (i < l.length && (l[i] === ' ' || l[i] === '\t')) i++;
       let colon = -1;
       if (l[i] === '"' || l[i] === "'") {
-        const close = l.indexOf(l[i], i + 1);
+        // Escape-aware close (review CodeRabbit round 3): a double-quoted key
+        // may contain `\"` — the first raw quote is not the closer, and
+        // stopping there misreads the value tail as an alias-bearing key.
+        let close = -1;
+        for (let s = i + 1; s < l.length; s++) {
+          if (l[i] === '"' && l[s] === '\\') { s++; continue; }
+          if (l[s] === l[i]) { close = s; break; }
+        }
         if (close !== -1 && l[close + 1] === ':') {
           colon = close + 1;
           // A key-node anchor (`&x key: v`) rides the KEY, not the tail — the

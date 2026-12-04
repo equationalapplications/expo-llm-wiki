@@ -74,9 +74,12 @@ export function isValidRawBlockEntry(key: string, lines: string, mappedKeys: Rea
   const afterColon = first.slice(keyText.length + 1);
   // §A3c (review CodeRabbit round 2): a key line with no inline value opens
   // a block whose list items may sit at column 0 — its handback carries
-  // `- ` lines the validator must accept. The probe parse below remains the
-  // authority on what a parse would have stored.
-  const blockOpening = afterColon.trim() === '';
+  // `- ` lines the validator must accept. A ` # comment` opener is the same
+  // thing (the parser strips it; review CodeRabbit round 3) — but a `#`
+  // glued to the colon is data (`key:#tag`, §A3a), not an opener.
+  const trimmedAfter = afterColon.trim();
+  const blockOpening =
+    trimmedAfter === '' || (/^[ \t]/.test(afterColon) && trimmedAfter.startsWith('#'));
   // The top-level grammar binds `key:` with no separator requirement
   // (matchFrontmatterKeyValue needs only the colon), so the validator must
   // not be stricter here — `x-n:1.00000000000000001` (an §A3f inexact
