@@ -9,7 +9,9 @@ import { WikiService } from '../wiki-service'
 // missing llmProvider shipped a TypeError on every non-empty read.
 async function realService(opts?: ConstructorParameters<typeof WikiService>[1]) {
   const wasmDir = dirname(createRequire(import.meta.url).resolve('sql.js'))
-  const SQL = await initSqlJs({ locateFile: (f: string) => join(wasmDir, f) })
+  // `useOldExtensionFunctions: true` is the library default; explicit since
+  // @types/sql.js@1.16 made the config property required.
+  const SQL = await initSqlJs({ locateFile: (f: string) => join(wasmDir, f), useOldExtensionFunctions: true })
   const adapter = new (SqlJsAdapter as any)(new SQL.Database()) as SqlJsAdapter
   const service = new WikiService(adapter, opts)
   await service.init()

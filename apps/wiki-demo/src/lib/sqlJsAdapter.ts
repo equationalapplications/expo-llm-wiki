@@ -74,7 +74,9 @@ let _adapter: SqlJsAdapter | null = null
 
 export async function createSqlJsAdapter(): Promise<SQLiteAdapter> {
   if (_adapter) return _adapter
-  const SQL = await initSqlJs({ locateFile: (file) => `${import.meta.env.BASE_URL}${file}` })
+  // `useOldExtensionFunctions: true` is the library default; explicit since
+  // @types/sql.js@1.16 made the config property required.
+  const SQL = await initSqlJs({ locateFile: (file) => `${import.meta.env.BASE_URL}${file}`, useOldExtensionFunctions: true })
   const db = new SQL.Database()
   _adapter = new SqlJsAdapter(db)
   return _adapter

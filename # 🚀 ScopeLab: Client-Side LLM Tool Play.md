@@ -105,7 +105,8 @@ export class SqlJsAdapter implements SQLiteAdapter {
 
   static async create(): Promise<SqlJsAdapter> {
     const SQL = await initSqlJs({ 
-      locateFile: (file) => `/sql-wasm.wasm` // Copied to public/ at build time
+      locateFile: (file) => `/sql-wasm.wasm`, // Copied to public/ at build time
+      useOldExtensionFunctions: true // library default; REQUIRED property since @types/sql.js@1.16
     });
     // Try load from IndexedDB, or create new
     const db = new SQL.Database(); // Or load persisted bytes
