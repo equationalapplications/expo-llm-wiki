@@ -430,6 +430,91 @@ fn replays_time_derived_fact_fields_fixture() {
     }
 }
 
+// ---- fixture replay: okf_v03_read_rules.json (spec §6.3, test 12) ----
+
+#[test]
+fn replays_okf_v03_read_rules_fixture() {
+    let conn = Connection::open_in_memory().unwrap();
+    create_db(&conn);
+    let fixture = load_fixture("parity", "okf_v03_read_rules");
+    let entity = fixture["entityId"].as_str().unwrap();
+
+    // Seed source: generator scenario `okf_v03_read_rules` in
+    // packages/core/__tests__/traversalFixtures.generator.test.ts, value for
+    // value. Tuple: (id, generated_by, updated_at, okf_verified,
+    // stale_after_raw); stale_after is NULL on every row.
+    const WRITER: Option<&str> = Some("llm-wiki/9.21.0");
+    const HUMAN_2025: &str = r#"[{"by":"human:reviewer-1","at":"2025-06-01T00:00:00Z"}]"#;
+    let rows: [(&str, Option<&str>, i64, &str, Option<&str>); 6] = [
+        ("a", None, 1, "[]", None),
+        ("raw", None, 2, "[]", Some("next tuesday")),
+        ("rewritten", WRITER, 1_767_225_600_000, HUMAN_2025, None),
+        ("sticky", None, 1_767_225_600_001, HUMAN_2025, None),
+        (
+            "reverified",
+            WRITER,
+            1_767_229_200_000,
+            r#"[{"by":"human:reviewer-1","at":"2026-01-01T06:30:00+05:30"}]"#,
+            None,
+        ),
+        (
+            "confirmed",
+            WRITER,
+            1_767_232_800_000,
+            r#"[{"by":"human:reviewer-1","at":"2026-01-01T01:00:00Z"},{"by":"process:llm-wiki","at":"2026-01-01T03:00:00Z"}]"#,
+            None,
+        ),
+    ];
+    let sql = format!(
+        "INSERT INTO {PREFIX}entries
+           (id, entity_id, title, body, created_at, updated_at,
+            generated_by, okf_verified, stale_after, stale_after_raw)
+         VALUES (?1, ?2, 'title', 'body', 1, ?3, ?4, ?5, NULL, ?6)"
+    );
+    for (row_id, generated_by, updated_at, okf_verified, stale_after_raw) in rows {
+        conn.execute(
+            &sql,
+            rusqlite::params![
+                row_id,
+                entity,
+                updated_at,
+                generated_by,
+                okf_verified,
+                stale_after_raw
+            ],
+        )
+        .unwrap();
+    }
+
+    let facts = hydrate_facts(
+        &conn,
+        PREFIX,
+        &fixture["expectedNodeIds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(id)
+            .collect::<Vec<_>>(),
+        &[entity.to_string()],
+        500,
+        1_800_000_000_000,
+    )
+    .unwrap();
+
+    let expected = fixture["expectedFactProjections"].as_array().unwrap();
+    assert_eq!(facts.len(), expected.len());
+    for (fact, want) in facts.iter().zip(expected.iter()) {
+        assert_eq!(Value::from(fact.id.as_str()), want["id"]);
+        assert_eq!(Value::from(fact.is_stale), want["isStale"], "{}", fact.id);
+        assert_eq!(
+            Value::from(fact.trust_tier.as_str()),
+            want["trustTier"],
+            "{}",
+            fact.id
+        );
+    }
+}
+
 // ---- OKF v0.3 read rules (specs/graphrag-v20-read-rules §2, tests 6-11) ----
 
 /// Hydrate the single row `id` at `now_ms`.

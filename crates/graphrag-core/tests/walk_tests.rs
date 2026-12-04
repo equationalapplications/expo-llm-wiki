@@ -431,6 +431,18 @@ fn seed_fixture_graph(conn: &Connection, category: &str, name: &str) {
             e(conn, "b,a");
             ed(conn, "e1", "a,b", "b,a");
         }
+        ("parity", "okf_v03_read_rules") => {
+            // Only updated_at affects order (generator scenario of the same name).
+            eu(conn, "a", 1);
+            eu(conn, "raw", 2);
+            eu(conn, "rewritten", 1_767_225_600_000);
+            eu(conn, "sticky", 1_767_225_600_001);
+            eu(conn, "reverified", 1_767_229_200_000);
+            eu(conn, "confirmed", 1_767_232_800_000);
+            for t in ["raw", "rewritten", "sticky", "reverified", "confirmed"] {
+                ed(conn, &format!("e_{t}"), "a", t);
+            }
+        }
         _ => panic!("unmapped fixture seed: {category}/{name}"),
     }
 }
@@ -444,6 +456,12 @@ fn expected_ids(fx: &Value) -> Vec<String> {
         .iter()
         .map(|v| v.as_str().unwrap().to_string())
         .collect()
+}
+
+#[test]
+fn replay_okf_v03_read_rules() {
+    let (fx, out) = run_fixture("parity", "okf_v03_read_rules");
+    assert_eq!(out.node_ids, expected_ids(&fx));
 }
 
 #[test]
