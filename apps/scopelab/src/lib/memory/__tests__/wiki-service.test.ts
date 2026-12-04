@@ -10,7 +10,7 @@ import { WikiService } from '../wiki-service'
 async function realService(opts?: ConstructorParameters<typeof WikiService>[1]) {
   const wasmDir = dirname(createRequire(import.meta.url).resolve('sql.js'))
   // `useOldExtensionFunctions: true` is the library default; explicit since
-  // @types/sql.js@1.16 made the config property required (#504 bump).
+  // @types/sql.js@1.16 made the config property required.
   const SQL = await initSqlJs({ locateFile: (f: string) => join(wasmDir, f), useOldExtensionFunctions: true })
   const adapter = new (SqlJsAdapter as any)(new SQL.Database()) as SqlJsAdapter
   const service = new WikiService(adapter, opts)

@@ -18,7 +18,7 @@ export class SqlJsAdapter implements SQLiteAdapter {
     const wasmUrl = `${base}sql-wasm.wasm`
     // `useOldExtensionFunctions: true` is the library default (old extension
     // functions registered); explicit since @types/sql.js@1.16 made the
-    // config property required (main's Pages deploy broke on it — #504 bump).
+    // config property required.
     const SQL = await initSqlJs({ locateFile: () => wasmUrl, useOldExtensionFunctions: true })
     const db = new SQL.Database()
     return new SqlJsAdapter(db)
