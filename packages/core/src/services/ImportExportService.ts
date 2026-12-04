@@ -386,7 +386,10 @@ function sanitizeStaleAfterPair(
  */
 function sanitizeLifecycleStatus(raw: unknown): string {
   const clipToBound = (s: string) => (s.length > IMPORT_TITLE_MAX ? s.slice(0, IMPORT_TITLE_MAX) : s);
-  if (raw === undefined || raw === null || raw === '') return 'stable';
+  // Whitespace-only is empty (§B4 alignment, review T3-tail6 #1) — stored
+  // verbatim it became an unknown status that silently dropped the fact from
+  // search and walks; the stale columns beside it already trim.
+  if (raw === undefined || raw === null || (typeof raw === 'string' && raw.trim() === '')) return 'stable';
   if (typeof raw === 'string') return clipToBound(raw);
   if (typeof raw === 'number' || typeof raw === 'boolean' || typeof raw === 'bigint') return clipToBound(String(raw));
   try {

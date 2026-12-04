@@ -1495,6 +1495,12 @@ and profile §14, not in a `BREAKING CHANGE` footer:
   from pre-v0.3 resync upserts or a maintenance downgrade — now read
   `unverified` where they used to read `human-reviewed`. No backfill runs
   (§D); re-verify the row (or `setGeneratedBy`, §13.5) to re-current it.
+- *Facts with out-of-vocabulary statuses drop out of search and walks.*
+  Pre-v0.3 imports stored `lifecycle_status` as given, so existing stores
+  may hold `"Stable"` or `"wip"`: after upgrade those facts pass no
+  `excludeDrafts` read (§B4) and vanish from search and graph walks.
+  `lint().unknownStatus` lists them; the fix is
+  `setLifecycleStatus(id, entityId, 'stable')` per fact.
 
 - *A wider output type.* `WikiFact.lifecycle_status` and
   `WikiTask.lifecycle_status` (`types.ts:657`, `:726`) gain
