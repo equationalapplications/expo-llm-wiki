@@ -1,6 +1,6 @@
 # graphrag-core reads schema v20 by the OKF v0.3 rules — ledger
 
-In flight: task 7 (okf-profile doc fold)
+In flight: task 8 (full gate run)
 
 - [x] 1. Test DDLs gain `stale_after_raw` and `okf_extra` (§5) — evidence: c09fb739; controller gate 2026-12-04: `cargo test --locked` RC=0 (136 passed, 0 failed across 9 suites), `cargo run --locked --example proof` RC=0, `cargo run --locked --bin bench-traversal` RC=0
 - [x] 2. Helper port in `okf.rs` (§1, tests 0-5) — evidence: 8cc974d5 + controller fmt fixup 75860f58; controller gate 2026-12-04: `cargo test --locked --lib okf` RC=0 (54 passed, 14 filtered), full `cargo test --locked` RC=0 (167 passed, 0 failed), `cargo fmt --check` RC=0 after fixup
@@ -8,7 +8,7 @@ In flight: task 7 (okf-profile doc fold)
 - [x] 4. Schema check, warnings removed, crate README (§3, §4, tests 14-15) — evidence: tests be1166bf + impl 2e18e919; RED gate at be1166bf: missing_stale_after_raw_fails_without_mutation FAILED (9 passed/1 failed), missing_okf_extra_passes keep-passing. GREEN gate after 2e18e919: lifecycle_tests 10/10, full `cargo test --locked` 178/178 RC=0, proof RC=0, bench RC=0, `cargo fmt --check` RC=0 (no fixup), divergence grep prints nothing
 - [x] 5. Generator scenario and fixture (§6.1, §6.2, tests 16-17) — evidence: 4ad0b494; update-mode run touched only okf_v03_read_rules.json; fixture expectedNodeIds [a, confirmed, reverified, sticky, rewritten, raw] and 6 projections match §6 table (controller spot-check: anchor isStale=false/unverified); test 16 default-mode drift passes; test 17 (manual): fixture moved aside → drift-assertion failure, NOT ENOENT; sha256 restore byte-exact (187ccab6…); controller core-suite gate 283/283 files, 3771/3771 tests EXIT=0
 - [x] 6. Rust replays of the new fixture (§6.3, test 12) — evidence: 6fd1b015; controller gate: hydrate_tests 24/24, walk_tests 28/28, full `cargo test --locked` 180/180 RC=0, `cargo fmt --check` RC=0 (no fixup) — Rust replay matches the TS-generated fixture first try
-- [ ] 7. OKF profile doc: raw-only downgrade note (§7) — evidence: <commit SHA; grep results>
+- [x] 7. OKF profile doc: raw-only downgrade note (§7) — evidence: f178e57d; `grep "owner ruling owed"` prints nothing; ruling text (owner ruling 2026-12-04) at docs/okf-profile.md:413; commit touches only docs/okf-profile.md; no graphrag-core mention added
 - [ ] 8. Full gate run — evidence: <cargo three-command results; drift check; `pnpm test` result; CI run link>
 - [ ] 9. Cleanup commit: Status Implemented, plan and ledger deleted — evidence: <recorded in the PR thread, because this commit deletes the ledger>
 - [ ] 10. Ready flip: `gh pr ready 509` — evidence: <recorded in the PR thread>
