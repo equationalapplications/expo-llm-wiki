@@ -1,3 +1,112 @@
+## [9.21.0](https://github.com/equationalapplications/expo-llm-wiki/compare/v9.20.2...v9.21.0) (2026-12-04)
+
+### Features
+
+* **core:** §6 path resolution — /-rooted and file-relative; strict on v0.3 bundles (spec §B2) ([6a9cd26](https://github.com/equationalapplications/expo-llm-wiki/commit/6a9cd26aed386e95328f0231b2bb64df2994738c))
+* **core:** bundle-metadata round-trip in {prefix}meta with wipe coverage (spec §B7, §D) ([1d01040](https://github.com/equationalapplications/expo-llm-wiki/commit/1d01040a421ffcab4c9e0f3093be90cb098d504e))
+* **core:** content-gated upsert no-op and shared write instant (spec §C2, §C5) ([479520b](https://github.com/equationalapplications/expo-llm-wiki/commit/479520b81f4be0e65e8f167fdd4dc98853e2f8ce))
+* **core:** engine authorship stamping and heal downgrade discipline (spec §C1, §C4, §C5) ([33d09fe](https://github.com/equationalapplications/expo-llm-wiki/commit/33d09fe27bf5f6dd7cd9ab05c46e477934562f00))
+* **core:** excludeDrafts covers unknown statuses; lint unknownStatus count (spec §B4) ([4eebd47](https://github.com/equationalapplications/expo-llm-wiki/commit/4eebd470c1095883bc90c52083f69dbba4ffbc92))
+* **core:** extras-preserving OKF trust append via json_patch (spec §C landmine) ([c29f3d1](https://github.com/equationalapplications/expo-llm-wiki/commit/c29f3d1c878357dfa9110c361bcb2565c1ddb1e2))
+* **core:** generated.at parsed per OKF v0.3 §5; fallback chain pinned (spec §B11) ([9c4789f](https://github.com/equationalapplications/expo-llm-wiki/commit/9c4789f9567f4da74f6be0c3c5d05c95a2a5e9b7))
+* **core:** importDump forwards and validates okf_extra, stale_after_raw, bundleMetadata (spec §B12) ([bc02858](https://github.com/equationalapplications/expo-llm-wiki/commit/bc02858dbf6522869dc4e4b67b996b3780e53a51))
+* **core:** llm-wiki/3 export — extras, raw lines, stale_after precision, default flip (spec §B3/§B6/§B8/§F) ([11c4d36](https://github.com/equationalapplications/expo-llm-wiki/commit/11c4d36be46d5bdcbd1ccaea358abe4e9428bf18))
+* **core:** migration v20 — stale_after_raw + okf_extra; Rust schema pin 20 (spec §F) ([c2b5757](https://github.com/equationalapplications/expo-llm-wiki/commit/c2b5757ac6ab27b830265322f0bf3ed755699646))
+* **core:** OKF v0.3 bundle detection branches (spec §B1) ([02712d7](https://github.com/equationalapplications/expo-llm-wiki/commit/02712d73abe419f4876b623deab214fd44892d23))
+* **core:** okf_extra passthrough with reserved raw/generated slots (spec §B8) ([97dc830](https://github.com/equationalapplications/expo-llm-wiki/commit/97dc83022caf920dfdc3c41355b10906afd53a7f))
+* **core:** okf_parse_report and v0.3 type-less skip (spec §B13, §B6) ([e4f0a52](https://github.com/equationalapplications/expo-llm-wiki/commit/e4f0a52b89f393577b248c8266cecbeccf22fe38))
+* **core:** scalar tags and single-item sources; citations fallback gated to ≤0.2 (spec §B5) ([cbe9282](https://github.com/equationalapplications/expo-llm-wiki/commit/cbe9282163634c18a45a5cb190fd3c582311d54f))
+* **core:** stale_after epoch/raw pair with writer exclusivity (spec §B3) ([1b73bfd](https://github.com/equationalapplications/expo-llm-wiki/commit/1b73bfd0cafd6ef65398d782b01fc93547180079))
+* **core:** store unknown OKF status values verbatim (spec §B4, refinement 34) ([1328b1e](https://github.com/equationalapplications/expo-llm-wiki/commit/1328b1e8336c8d90f1416ade6522e2d0a4933fd8))
+* **core:** superseded_by path form and reversible wire status projection (spec §B9) ([6cbb8ad](https://github.com/equationalapplications/expo-llm-wiki/commit/6cbb8ad52f82e9ae073956dcbfb12185228b3264))
+* **okf:** deriveTrustTier currency window (spec §A2, ruling R2) ([91f4c40](https://github.com/equationalapplications/expo-llm-wiki/commit/91f4c4064c118a8ed2b84b0b3bb8c392f6ca641b))
+* **okf:** hand-rolled frontmatter comment/indentation rules with raw+issues hand-back (spec §A3) ([96cf3de](https://github.com/equationalapplications/expo-llm-wiki/commit/96cf3de286c625343e3d724d79752cb88c1cd17b)), references [#7](https://github.com/equationalapplications/expo-llm-wiki/issues/7)
+* **okf:** one-level block structure in frontmatter parser; rawBlocks emission (spec §A3c, §A7) ([11ce051](https://github.com/equationalapplications/expo-llm-wiki/commit/11ce0515e17566bbf4d884eac5981549bb349271))
+* **okf:** parseOkfTimestamp helper and §5.5-conformant isStaleAfter (spec §A1) ([a0f467c](https://github.com/equationalapplications/expo-llm-wiki/commit/a0f467c2139be92f126a4430fa58a1542d5ca316))
+* **okf:** parseSourcesFlexible and v0.3 surface exports (spec §A4, §A6) ([3bc58c1](https://github.com/equationalapplications/expo-llm-wiki/commit/3bc58c17fdd7eaa4ad47c940b24604be1350a4f5))
+* **okf:** root-index frontmatter metadata round-trip (spec §A5, §B7; owner note 1) ([119db94](https://github.com/equationalapplications/expo-llm-wiki/commit/119db94842ea8c1f053c461ead20e3d3f83b045d))
+
+### Bug Fixes
+
+* **core,okf:** CodeRabbit round-2 folds — raw-block validator aligned to the parser grammar; root-index once-only keys; version comment strip; offset bounds; stale-pair edge cases; heal-prompt test hygiene ([8d5fce3](https://github.com/equationalapplications/expo-llm-wiki/commit/8d5fce3ad8b30ffd780ede50eb60932ee979fab8))
+* **core,okf:** T3-tail folds — no duplicate extras/raw emission keys; parseable stale_after_raw promotes to the epoch column; §F upgrade-tier note; parser comment + import debris cleanup ([ad0835b](https://github.com/equationalapplications/expo-llm-wiki/commit/ad0835b8336b32edc6f144700c09a83ebb2682b5))
+* **core,okf:** T3-tail5 folds — duplicate-guard own-key test; __proto__ screened at emission and in the generated slot; whitespace stale_after absent on the bundle route; non-string wire cutoffs ride raw; heal task strip narrowed to §B12 metadata ([9dbbd6b](https://github.com/equationalapplications/expo-llm-wiki/commit/9dbbd6bee26cf24e84888d56c26b4464d23407d1)), references [#6](https://github.com/equationalapplications/expo-llm-wiki/issues/6)
+* **core:** §A3f inexact-scalar extras ride the raw slot, never rounded (review) ([0e90225](https://github.com/equationalapplications/expo-llm-wiki/commit/0e9022532684194c13098420397d5e26f75afd54))
+* **core:** 3-3 review cycle T3-R1 folds — §C4 outbox actor mirrors, raw-block delimiter check, librarian write instant, tolerant bundle-metadata export, okf_extra mapped-key drop ([24468d8](https://github.com/equationalapplications/expo-llm-wiki/commit/24468d85f7a99fdf795074861b14d4bc08294c48))
+* **core:** raw-slot key check must use the parser key grammar (review round 2) ([af0ad71](https://github.com/equationalapplications/expo-llm-wiki/commit/af0ad7121222dd2299f5b3b1763d6cef2556851c))
+* **core:** raw-slot keys must match the parser-derived first-colon key (review) ([6e16fb3](https://github.com/equationalapplications/expo-llm-wiki/commit/6e16fb3e2c5045aa660532d4322b1d622a803936))
+* **core:** review round — task status string-and-membership guards; outbox payloads mirror stored (NULL) okf metadata in both repositories ([57b30a9](https://github.com/equationalapplications/expo-llm-wiki/commit/57b30a947da0e4e2e0066c4f755575328b08bbf3))
+* **core:** T3-tail2 folds — unparseable wire stale_after kept verbatim (regression of the promotion fold); §C2 tombstone caller note; Rust divergence marker ([#506](https://github.com/equationalapplications/expo-llm-wiki/issues/506)); upsert clock type fix ([90011ca](https://github.com/equationalapplications/expo-llm-wiki/commit/90011ca20a0c8abea82b520d5c413f84b189128e)), references [#5](https://github.com/equationalapplications/expo-llm-wiki/issues/5)
+* **core:** T3-tail3 folds — raw-block validator no longer stricter than the parser on key: separators; graphrag-core divergence README note; task priority mirror Number()-normalized ([597d179](https://github.com/equationalapplications/expo-llm-wiki/commit/597d179ac65d34564dc0300ba55dcd0eb0d5a917)), references [#506](https://github.com/equationalapplications/expo-llm-wiki/issues/506)
+* **core:** T3-tail4 folds — heal prompts strip okf_extra/stale_after_raw; task prompt shape moves to an explicit allowlist ([b7a424b](https://github.com/equationalapplications/expo-llm-wiki/commit/b7a424b2ee19c155574b8cd83a62c250fbe52497))
+* **core:** T3-tail6 folds — whitespace-only lifecycle status is stable; priority mirror Object.is; §F gains the search-drop upgrade note ([793c72c](https://github.com/equationalapplications/expo-llm-wiki/commit/793c72c6d8af5374c475227f8989d86b2f7c2cd1))
+* **core:** T4-R2 folds — lifecycle_status column clip; raw-entry bound-check before probe parse; builder-owned bundle-metadata keys dropped at import; writeOkfTrust behaviors documented ([96b0e7c](https://github.com/equationalapplications/expo-llm-wiki/commit/96b0e7cae34db831b6a52b81c06c3eb7fb017d79))
+* **okf,core:** CodeRabbit round-3 folds — node-start dash rule, escape-aware handback keys, parser-decoded raw claims, once-only raw blocks, raw-carrier emission, stale-pair edge parity ([378351c](https://github.com/equationalapplications/expo-llm-wiki/commit/378351c8c46d9c96cfa3ba8db50ebda884e98c6c))
+* **okf,core:** T3-tail7 folds — shave only on an actual clip; RFC 3339 offset component bounds; writeOkfTrust comment corrected; priority mirror compares stored forms ([9cfa94c](https://github.com/equationalapplications/expo-llm-wiki/commit/9cfa94c9f2db0f24f359c7921a34256beb961a92)), references [#5](https://github.com/equationalapplications/expo-llm-wiki/issues/5)
+* **okf,core:** T4-R1 folds — §A3e anchors never ride raw handbacks; root raw-metadata ownership; verbatim okf_version; empty stale_after_raw is absent; single-quote escape parity; deterministic RFC 3339 parsing ([63f631b](https://github.com/equationalapplications/expo-llm-wiki/commit/63f631b3bd6f47e88bbfa15bf46c392887fb8193))
+* **okf,core:** T4-R3 folds — §A3e anchor scan node-start quote gating; shared raw-block validation at emission; __proto__ sinks closed; verbatim okf_version metadata shape check ([dad54bf](https://github.com/equationalapplications/expo-llm-wiki/commit/dad54bf39633f480d87fee1bf7b38d8af7065894))
+* **okf:** CodeQL js/polynomial-redos — handback key-tail scan walks instead of backtracking ([1d1e28b](https://github.com/equationalapplications/expo-llm-wiki/commit/1d1e28bd4941fc21734f72323c4a738aa4ce6337))
+* **okf:** deriveTrustTier returns unverified when no verification is current ([9800827](https://github.com/equationalapplications/expo-llm-wiki/commit/980082788530d6d326d6bf9b3964682416ce8ddd))
+* **okf:** review round — block capture transparent to full-line comments; array items parse at the serializer's depth; builder-owned keys excluded from root raw metadata ([0a3be15](https://github.com/equationalapplications/expo-llm-wiki/commit/0a3be15dd13452e04c379f6df58c9a876db4d4a7)), references [#505](https://github.com/equationalapplications/expo-llm-wiki/issues/505)
+* **release,wiki-demo,docs:** cycle-2 folds — Node-24 install/build with 26 only at semantic-release; pin wiki-demo types; remaining initSqlJs snippets; citation order ([8e4c3c7](https://github.com/equationalapplications/expo-llm-wiki/commit/8e4c3c77858641d0bc4b4f3ad92a757b4680fbec))
+* **scopelab:** satisfy @types/sql.js@1.16 required useOldExtensionFunctions; declare the types dep ([7ada2bf](https://github.com/equationalapplications/expo-llm-wiki/commit/7ada2bfba6936139b72121221013608d0a778c0a)), references [#504](https://github.com/equationalapplications/expo-llm-wiki/issues/504)
+* **wiki-demo,docs:** same initSqlJs required-property fix for wiki-demo + the quickstart snippet ([4da26ea](https://github.com/equationalapplications/expo-llm-wiki/commit/4da26ea00c64b55526203babbfc11daf83625e98))
+
+### Documentation
+
+* **core:** trustTier JSDoc gains the §5.3 currency rule (spec §A2) ([5677172](https://github.com/equationalapplications/expo-llm-wiki/commit/5677172744071185672da5f92b197f70d72b45d4))
+* OKF v0.3 conformance — profile §13/§14, parser grammar, docs site, READMEs (spec §E) ([3f1920f](https://github.com/equationalapplications/expo-llm-wiki/commit/3f1920f1c5c29acd18c0b619b5bf155b49d38f75))
+* **okf-profile:** name the actor-less-fact exception in the currency qualifiers (§13.8) ([2200dd4](https://github.com/equationalapplications/expo-llm-wiki/commit/2200dd4cc6a5d0eeabe949cf26a96ccb77e2c828))
+* **okf-profile:** qualify the §11.2/§12 sticky trust-tier notes as the v0.2-era rule ([f8f6f8e](https://github.com/equationalapplications/expo-llm-wiki/commit/f8f6f8ee397593fa39ba37e8e3c43f22d2c0b64a))
+* **specs:** add OKF v0.2 → v0.3 adoption spec (llm-wiki/3) ([da03f95](https://github.com/equationalapplications/expo-llm-wiki/commit/da03f955b218c07d36baab18d8592126eb0db2cd))
+* **specs:** okf-v03 — Reviewed flip; implementation plan and ledger ([7fbd628](https://github.com/equationalapplications/expo-llm-wiki/commit/7fbd6289acb1d3c7414296c9131301e4c97b061d))
+* **specs:** okf-v03 — Status flips to Implemented; ledger records whole-branch review clean ([748901d](https://github.com/equationalapplications/expo-llm-wiki/commit/748901d451f2b93bab1027e097045392d3465918))
+* **specs:** okf-v03 ledger — set T23 in flight ([649a2d0](https://github.com/equationalapplications/expo-llm-wiki/commit/649a2d09f4319bcf76300c0e1d9fb388648a53f3))
+* **specs:** okf-v03 ledger — T10 tick (status vocabulary storage) ([5d5b80a](https://github.com/equationalapplications/expo-llm-wiki/commit/5d5b80a638825e2393e28953b9d8441895a31b53))
+* **specs:** okf-v03 ledger — T11 tick (stale_after pair) ([92dd749](https://github.com/equationalapplications/expo-llm-wiki/commit/92dd749364984230cf9bd2e3b2fef49fd53d3fd3))
+* **specs:** okf-v03 ledger — T12 tick (tags/sources/citations gate) ([abcdce6](https://github.com/equationalapplications/expo-llm-wiki/commit/abcdce657bc1c1a1f9c43bf70f2e1e68f7ad817d))
+* **specs:** okf-v03 ledger — T13/T14 ticks ([4545b83](https://github.com/equationalapplications/expo-llm-wiki/commit/4545b832af929eb837c05cd1e8bddba7ebfa14b9))
+* **specs:** okf-v03 ledger — T15 tick (§A3f raw-slot fix clean) ([65ebb42](https://github.com/equationalapplications/expo-llm-wiki/commit/65ebb42a5ea7b7f5cece8be819135101f1c1e1a8))
+* **specs:** okf-v03 ledger — T16 tick (injection guard closed after 2 rounds) ([e740aba](https://github.com/equationalapplications/expo-llm-wiki/commit/e740ababd5aafe29db3f1c84b01bd8d519dd19a4))
+* **specs:** okf-v03 ledger — T17 tick ([964a972](https://github.com/equationalapplications/expo-llm-wiki/commit/964a972ad364c0406f35fb4d2f8d802a6181d411))
+* **specs:** okf-v03 ledger — T18 tick ([3a12ef7](https://github.com/equationalapplications/expo-llm-wiki/commit/3a12ef7aa7e2d40a1a28eb7b75ee45dfbea96559))
+* **specs:** okf-v03 ledger — T19 review evidence appended ([9d27f6f](https://github.com/equationalapplications/expo-llm-wiki/commit/9d27f6f24d5a68f3093867db286dff5b4ab70cda))
+* **specs:** okf-v03 ledger — T19 tick ([46949f5](https://github.com/equationalapplications/expo-llm-wiki/commit/46949f5ec6ec5920d57fb3a4276d4dfb8c5891fb))
+* **specs:** okf-v03 ledger — T2 owner amendment recorded ([7c12d66](https://github.com/equationalapplications/expo-llm-wiki/commit/7c12d661166fce4e1a210b32828afd1ffc1c6f7a))
+* **specs:** okf-v03 ledger — T20 tick ([376f791](https://github.com/equationalapplications/expo-llm-wiki/commit/376f7916fbd9ce6aea6646f3e56c8c18da88ed0d))
+* **specs:** okf-v03 ledger — T21 tick ([e34d8f6](https://github.com/equationalapplications/expo-llm-wiki/commit/e34d8f668b722246fbdc72327fd0b95da3caad36))
+* **specs:** okf-v03 ledger — T22 tick ([2ae62ac](https://github.com/equationalapplications/expo-llm-wiki/commit/2ae62ac26a67ed4cfa058ba789cd74742a1f5ffc))
+* **specs:** okf-v03 ledger — T23 tick ([1f2a039](https://github.com/equationalapplications/expo-llm-wiki/commit/1f2a039468c8a7f8fae5e588ca6a10896cc6565f))
+* **specs:** okf-v03 ledger — T24 tick ([4148aa1](https://github.com/equationalapplications/expo-llm-wiki/commit/4148aa19767b5cbcf26a20170d8c73d3c0d5e59a))
+* **specs:** okf-v03 ledger — T25 tick ([4f3bfcc](https://github.com/equationalapplications/expo-llm-wiki/commit/4f3bfcc4c3c97b9f5a6b66711374ef4ab9fa2ce0))
+* **specs:** okf-v03 ledger — T26 tick ([1855b4d](https://github.com/equationalapplications/expo-llm-wiki/commit/1855b4d8a69e38664b78311b371821b526cb2aa6))
+* **specs:** okf-v03 ledger — T27 tick ([3ce5230](https://github.com/equationalapplications/expo-llm-wiki/commit/3ce5230efa0ea8a9eb28e764b88b11fa9e40d2df))
+* **specs:** okf-v03 ledger — T3 tick (okf gate green, interim core red ruled) ([e609c1d](https://github.com/equationalapplications/expo-llm-wiki/commit/e609c1dcb1f331d83f493698a9ef40f1481c48dc))
+* **specs:** okf-v03 ledger — T4 tick (core healed, full suites green) ([9a532b9](https://github.com/equationalapplications/expo-llm-wiki/commit/9a532b96c0743a9a845f4d7de0fd8628e46cc82b))
+* **specs:** okf-v03 ledger — T5 tick ([3c81d35](https://github.com/equationalapplications/expo-llm-wiki/commit/3c81d352eced5b3c5d17b01e8c4f21ec9378f9f7))
+* **specs:** okf-v03 ledger — T6 tick ([7b70ccd](https://github.com/equationalapplications/expo-llm-wiki/commit/7b70ccdbdba98a656f42c9a7f5fe2d475a13b8fd))
+* **specs:** okf-v03 ledger — T7 tick (phase 1 okf primitives complete) ([a2f578a](https://github.com/equationalapplications/expo-llm-wiki/commit/a2f578a005233660f2ff80f47dddd8e0a08267eb))
+* **specs:** okf-v03 ledger — T8 tick (migration v20 + rust pin 20) ([45f2b9a](https://github.com/equationalapplications/expo-llm-wiki/commit/45f2b9a622f5bb23002114352c06ae87de44caa0))
+* **specs:** okf-v03 ledger — T9 tick (detection branches + isV3Bundle boolean) ([6a0bc26](https://github.com/equationalapplications/expo-llm-wiki/commit/6a0bc268623d43295dd7b4032d32759d368b355e))
+* **specs:** okf-v03 owner review — narrow unchanged set, meta-table erasure, heal downgrades, code-survey folds ([db08d72](https://github.com/equationalapplications/expo-llm-wiki/commit/db08d7269fc04d1a625680a6b6bbf6f086f21688))
+* **specs:** okf-v03 plan — Task N heading shape for SDD tooling ([e270f1b](https://github.com/equationalapplications/expo-llm-wiki/commit/e270f1baa338c36fef8a7006ce831ff3a60baab5))
+* **specs:** okf-v03 plan tweaks — rawBlocks filter on mapped-key constant, T27 verify gate; ledger ticks T1-T2 ([785d8db](https://github.com/equationalapplications/expo-llm-wiki/commit/785d8db9d4923e8f99db839832a8742de64521db))
+* **specs:** okf-v03 third review — parser widening, status reads, wire status projection, re-check corrections ([872ac07](https://github.com/equationalapplications/expo-llm-wiki/commit/872ac071566d08c15fe074b526c916c9faba7cc0))
+* trim incident round-tags from code comments (cycle-3 hygiene) ([dcd51b5](https://github.com/equationalapplications/expo-llm-wiki/commit/dcd51b5be644cf141146fd2c5be056e439d95c9b))
+
+### Miscellaneous Chores
+
+* **deps:** bump the npm-all group across 1 directory with 17 updates ([1939c5f](https://github.com/equationalapplications/expo-llm-wiki/commit/1939c5f833e6ac5227598741c3361edfead2ec02))
+
+### Tests
+
+* **core:** erase coverage for okf_extra, stale_after_raw, bundle metadata (spec §D) ([3df0871](https://github.com/equationalapplications/expo-llm-wiki/commit/3df08710346c89fe4ac988db655bfcff91dfff47))
+* **okf:** golden-v3 and edited-v3 fixtures with SHA guard; README to v0.3 (spec §B10) ([22a13b5](https://github.com/equationalapplications/expo-llm-wiki/commit/22a13b59150f59791fbf5434d723806bc00cae83))
+
+### Continuous Integration
+
+* **release:** run the semantic-release job on Node 26.13 ([a71b9b4](https://github.com/equationalapplications/expo-llm-wiki/commit/a71b9b43be1b626f71079e062f9174335e052aa9)), references [#504](https://github.com/equationalapplications/expo-llm-wiki/issues/504)
+
 ## [9.20.2](https://github.com/equationalapplications/expo-llm-wiki/compare/v9.20.1...v9.20.2) (2026-12-03)
 
 ### Bug Fixes
