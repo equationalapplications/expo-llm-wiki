@@ -40,7 +40,9 @@ const ENTRIES_DDL: &str = "CREATE TABLE IF NOT EXISTS llm_wiki_entries (
       okf_usage_window TEXT,
       embedding_failed_at INTEGER,
       embedding_failure_kind TEXT,
-      embedding_attempts INTEGER NOT NULL DEFAULT 0
+      embedding_attempts INTEGER NOT NULL DEFAULT 0,
+      stale_after_raw TEXT,
+      okf_extra TEXT
     );";
 
 /// Verbatim `llm_wiki_edges` DDL from packages/core/src/db/schema.ts.

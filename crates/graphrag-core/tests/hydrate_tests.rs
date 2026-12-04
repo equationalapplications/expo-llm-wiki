@@ -48,7 +48,9 @@ const ENTRIES_DDL: &str = "CREATE TABLE IF NOT EXISTS llm_wiki_entries (
       okf_usage_window TEXT,
       embedding_failed_at INTEGER,
       embedding_failure_kind TEXT,
-      embedding_attempts INTEGER NOT NULL DEFAULT 0
+      embedding_attempts INTEGER NOT NULL DEFAULT 0,
+      stale_after_raw TEXT,
+      okf_extra TEXT
     );";
 
 fn create_db(conn: &Connection) {
@@ -296,7 +298,9 @@ fn nullability_coercions_match_maprowtofact() {
            access_count INTEGER, deleted_at INTEGER, okf_type TEXT,
            lifecycle_status TEXT, stale_after INTEGER, generated_by TEXT,
            last_verified_at INTEGER, last_verified_by TEXT, okf_sources TEXT,
-           okf_verified TEXT, okf_usage_window TEXT
+           okf_verified TEXT, okf_usage_window TEXT,
+           stale_after_raw TEXT,
+           okf_extra TEXT
          );",
     )
     .unwrap();
