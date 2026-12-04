@@ -34,15 +34,17 @@ describe('WikiDraftNotFound', () => {
 });
 
 describe('EntryRepository draft queries', () => {
-  it('findDraftIdsByEntityIds returns live drafts of the named entities only', async () => {
+  it('findNotCurrentIdsByEntityIds returns live facts outside {stable, deprecated} of the named entities only', async () => {
     const { db, repo } = await makeRepo();
     await seed(db, 'd1', { status: 'draft' });
+    await seed(db, 'w1', { status: 'wip' });
     await seed(db, 'd2', { status: 'draft', entity: 'e2' });
     await seed(db, 'd3', { status: 'draft', deleted: 5 });
+    await seed(db, 'dep', { status: 'deprecated' });
     await seed(db, 's1');
-    expect([...(await repo.findDraftIdsByEntityIds(['e1']))]).toEqual(['d1']);
-    expect([...(await repo.findDraftIdsByEntityIds(['e1', 'e2']))].sort()).toEqual(['d1', 'd2']);
-    expect((await repo.findDraftIdsByEntityIds([])).size).toBe(0);
+    expect([...(await repo.findNotCurrentIdsByEntityIds(['e1']))]).toEqual(['d1', 'w1']);
+    expect([...(await repo.findNotCurrentIdsByEntityIds(['e1', 'e2']))].sort()).toEqual(['d1', 'd2', 'w1']);
+    expect((await repo.findNotCurrentIdsByEntityIds([])).size).toBe(0);
   });
 
   it('listDraftsByEntityId orders created_at DESC, id DESC and pages with a keyset', async () => {
@@ -70,11 +72,17 @@ describe('EntryRepository draft queries', () => {
     expect(await repo.isLiveDraft('missing', 'e1')).toBe(false);
   });
 
-  it('findRecentByEntityIds excludes drafts only when asked', async () => {
+  it('findRecentByEntityIds excludes drafts and unknown statuses only when asked; deprecated still passes', async () => {
     const { db, repo } = await makeRepo();
-    await seed(db, 'd1', { status: 'draft', created: 30 });
-    await seed(db, 's1', { created: 20 });
-    expect((await repo.findRecentByEntityIds(['e1'], 10)).map((f) => f.id)).toEqual(['d1', 's1']);
-    expect((await repo.findRecentByEntityIds(['e1'], 10, undefined, { excludeDrafts: true })).map((f) => f.id)).toEqual(['s1']);
+    await seed(db, 'd1', { status: 'draft', created: 40 });
+    await seed(db, 'w1', { status: 'wip', created: 30 });
+    await seed(db, 'dep', { status: 'deprecated', created: 20 });
+    await seed(db, 's1', { created: 10 });
+    // Default read: everything live, and an unknown status keeps its raw value.
+    const dflt = await repo.findRecentByEntityIds(['e1'], 10);
+    expect(dflt.map((f) => f.id)).toEqual(['d1', 'w1', 'dep', 's1']);
+    expect(dflt.find((f) => f.id === 'w1')?.lifecycle_status).toBe('wip');
+    // excludeDrafts passes only `stable` and `deprecated` (spec §B4).
+    expect((await repo.findRecentByEntityIds(['e1'], 10, undefined, { excludeDrafts: true })).map((f) => f.id)).toEqual(['dep', 's1']);
   });
 });

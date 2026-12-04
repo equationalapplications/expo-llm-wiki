@@ -11,6 +11,7 @@ import type { LibrarianDeps, LibrarianPassContext } from '../types';
 import type { GatedCandidate } from './gate';
 import type { ResolvedOp } from './resolve';
 import { normalizeForWrite, type TypingCounters, type TypingOutcome } from '../../typing/typeOnWrite';
+import { ENGINE_ACTOR } from '../../../utils/engineDefaults';
 
 export interface ApplyInput {
   gated: GatedCandidate[];
@@ -172,13 +173,19 @@ export async function applyOps(
         created_at: now, updated_at: now, last_accessed_at: null, access_count: 0, deleted_at: null,
         okf_type: normalized.okf_type,
         source_pointer: pointer,
+        // §C1 (specs/okf-v03): the engine authored this text (ADD, the
+        // supersede replacement and the contradicts draft all land here), so a
+        // NULL row actor is stamped; the upsert's COALESCE never overwrites a
+        // stored actor. §C5: the pass's clock read is shared with the
+        // grounding event (§C5 currency, `>=`).
+        generated_by: ENGINE_ACTOR,
         // §2: only an UPDATE converted to SUPERSEDE inherits (the merged text
         // rests on the target); ADD and plain SUPERSEDE carry no list.
         ...(inheritedDerivedEvents(inheritFrom, pointer?.event_id ?? null)),
         ...g2?.trust,
         ...(draft ? { lifecycle_status: 'draft' as const } : {}),
       };
-      await deps.entryRepo.upsert(row, tx);
+      await deps.entryRepo.upsert(row, tx, now);
       await deps.entryRepo.setTemporal(id, entityId, { valid_from: validFrom }, tx);
       // Rule 6 fix (spec §Ops path + §Diagnostics): a fact that landed without
       // its pointer is reported, not swallowed. Candidates the gate rejects or
@@ -264,7 +271,18 @@ export async function applyOps(
             title: newTitle,
             body: op.body ?? g.candidate.fact.body,
             updated_at: now,
+            // §C1: the engine authored the merged text, so a NULL stored actor
+            // is filled; the upsert's COALESCE keeps a stored (foreign)
+            // actor. The §C2 gate stamps only on a real content change.
+            generated_by: existing.generated_by ?? ENGINE_ACTOR,
             ...(derived ? { derived_events: derived } : {}),
+          // No shared `at`: this in-place rewrite carries no same-pass
+          // verification, so §C5's shared-instant rationale does not apply —
+          // the repo stamps its own instant inside the transaction (the heal
+          // writeNow discipline). The pass-start read could predate a
+          // concurrent verification commit (the rewritten row would then
+          // out-stay its own replacement, §5.3) or move updated_at backwards
+          // (review 2026-12-04).
           }, tx);
           // Keep the pass-local index in step with the row (as insert() does),
           // so later candidates' edges resolve the new title, not the old one.
@@ -325,9 +343,11 @@ export async function applyOps(
     }
 
     for (const task of input.tasks) {
+      // §C1: engine-authored task text is stamped like a fact.
       const taskObj: WikiTask = {
         id: generateId('task_'), entity_id: entityId, description: task.description, status: 'pending', priority: task.priority,
         created_at: now, updated_at: now, resolved_at: null, deleted_at: null,
+        generated_by: ENGINE_ACTOR,
       };
       await deps.taskRepo.upsert(taskObj, tx);
     }

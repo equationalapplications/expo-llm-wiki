@@ -39,7 +39,9 @@ export async function setupDatabase(db: SQLiteAdapter, prefix: string) {
       superseded_at INTEGER,
       prior_valid_to INTEGER,
       source_pointer TEXT,
-      derived_events TEXT
+      derived_events TEXT,
+      stale_after_raw TEXT,
+      okf_extra TEXT
     );
 
     CREATE INDEX IF NOT EXISTS ${prefix}entries_entity_idx ON ${prefix}entries(entity_id);
@@ -106,7 +108,9 @@ export async function setupDatabase(db: SQLiteAdapter, prefix: string) {
       last_verified_by TEXT,
       okf_sources TEXT,
       okf_verified TEXT,
-      okf_usage_window TEXT
+      okf_usage_window TEXT,
+      stale_after_raw TEXT,
+      okf_extra TEXT
     );
 
     CREATE INDEX IF NOT EXISTS ${prefix}tasks_entity_idx ON ${prefix}tasks(entity_id, status);

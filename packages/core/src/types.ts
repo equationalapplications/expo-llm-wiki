@@ -1,5 +1,6 @@
 import { extractSqliteCode } from './db/sqliteCodes';
 import type {
+  OkfFrontmatterValue,
   OkfSource,
   OkfSourceUsageWindow,
   OkfVerifiedEntry,
@@ -486,6 +487,8 @@ export interface WikiConfig {
   /**
    * Engine default for `ReadOptions.excludeDrafts` and
    * `GraphTraversalOptions.excludeDrafts`. Default false (drafts visible).
+   * A fact passes the filter when its `lifecycle_status` is `'stable'` or
+   * `'deprecated'` — an unknown status is excluded too (spec okf-v03 §B4).
    */
   excludeDrafts?: boolean;
   /** Evidence check for LLM-authored facts (spec §6). Default off. */
@@ -575,8 +578,13 @@ export interface ReadOptions {
    */
   tierFloors?: Record<string, number>;
   /**
-   * When true, facts whose `lifecycle_status` is `'draft'` are excluded before
-   * `maxResults`, `tierFloors` and every other cut, on every read path.
+   * When true, facts whose `lifecycle_status` is `'draft'` — and facts with an
+   * unknown status, i.e. any value that is neither `'stable'` nor
+   * `'deprecated'` (spec okf-v03 §B4) — are excluded before `maxResults`,
+   * `tierFloors` and every other cut, on every read path. A fact passes when
+   * its `lifecycle_status` is `'stable'` or `'deprecated'`. Unknown statuses
+   * stay visible on default reads and are counted by `lint()`'s
+   * `unknownStatus`; the way out is `setLifecycleStatus(id, entityId, 'stable')`.
    * Resolves call → `WikiConfig.excludeDrafts` → false.
    */
   excludeDrafts?: boolean;
@@ -653,9 +661,14 @@ export interface WikiFact {
    */
   okf_type?: string | null;
   // --- OKF v0.2 surface (additive; see spec §4.6) ---
-  /** OKF v0.2 lifecycle state. Defaults to 'stable' on the SQL side. */
-  lifecycle_status?: 'draft' | 'stable' | 'deprecated';
-  /** Absolute YYYY-MM-DD cutoff for staleness. NULL = never stale. */
+  /**
+   * Lifecycle state. Defaults to 'stable' on the SQL side. v0.3 (specs/okf-v03
+   * §B4): reads may return a stored raw string outside the vocabulary (an
+   * unknown wire `status` is kept, not coerced); the write APIs
+   * (`setLifecycleStatus`/`setLifecycleStatusTask`) keep the three-value union.
+   */
+  lifecycle_status?: 'draft' | 'stable' | 'deprecated' | (string & {});
+  /** Absolute cutoff for staleness (epoch ms). NULL = never stale. */
   stale_after?: number | null;
   /** Actor string per OKF v0.2 §7 (`<producer>/<version>`, `human:<id>`, `process:<id>`). */
   generated_by?: string | null;
@@ -665,6 +678,18 @@ export interface WikiFact {
   okf_verified?: OkfVerifiedEntry[];
   /** Sibling-of-sources usage window object. */
   okf_usage_window?: OkfSourceUsageWindow | null;
+  /**
+   * Verbatim `stale_after` wire value when it did not parse to a cutoff
+   * (specs/okf-v03 §B3; v20 column). Unparseable is never fresh (§5.5).
+   * Present on mapped facts only when non-null; NULL = absent/parsed.
+   */
+  stale_after_raw?: string | null;
+  /**
+   * Every unmapped OKF frontmatter key, verbatim (specs/okf-v03 §B8; v20
+   * column, JSON object). Present on mapped facts only when non-null;
+   * NULL = nothing to preserve.
+   */
+  okf_extra?: Record<string, unknown> | null;
   /** Convenience: epoch ms of the latest verifier. Derived; mirrored for query speed. */
   last_verified_at?: number | null;
   /** Convenience: actor string of the latest verifier. Derived; mirrored for query speed. */
@@ -672,17 +697,28 @@ export interface WikiFact {
   /**
    * Hydrated at read time: `isStaleAfter(stale_after, now)`. `true` once the
    * absolute stale_after cutoff has passed; `false` otherwise (including when
-   * stale_after is null). Surfaced per spec §2.7 + §5.3 so hosts can render
-   * staleness without recomputing. Always present on read paths that go
-   * through `mapRowToFact` / `mapRowToTask`.
+   * stale_after is null). §B3 read rule (specs/okf-v03, refinement 37): a
+   * non-null `stale_after_raw` also reads `true` — a value the importer could
+   * not parse is never fresh (§5.5). Surfaced per spec §2.7 + §5.3 so hosts
+   * can render staleness without recomputing. Always present on read paths
+   * that go through `mapRowToFact` / `mapRowToTask`.
    */
   isStale?: boolean;
   /**
-   * Hydrated at read time: `deriveTrustTier(okf_verified)`. `'human-reviewed'`
-   * when any entry has `by: 'human:...'`, `'machine-confirmed'` when entries
-   * exist without a human verifier, `'unverified'` when okf_verified is empty.
-   * Surfaced per spec §2.7 + §5.3. Always present on read paths that go through
-   * `mapRowToFact` / `mapRowToTask`.
+   * Hydrated at read time: `deriveTrustTier(okf_verified, generatedAt)`.
+   * `'human-reviewed'` when a current entry has `by: 'human:...'`,
+   * `'machine-confirmed'` when current entries exist without a human verifier,
+   * `'unverified'` when okf_verified is empty. Surfaced per spec §2.7 + §5.3.
+   * Always present on read paths that go through `mapRowToFact` /
+   * `mapRowToTask`.
+   *
+   * §5.3 currency: `generatedAt = generated_by != null ? updated_at : null`.
+   * A row last rewritten by an actor (`generated_by` set) counts only
+   * verifications whose `at` is `>= updated_at` as current; a row without one
+   * counts every event (v0.2 sticky rule). The unverified floor (owner
+   * amendment 2026-12-03): the tier derives from current events only — zero
+   * current events (all `at`s stale or unparseable) ⇒ `'unverified'`, never
+   * `'machine-confirmed'`.
    */
   trustTier?: 'unverified' | 'machine-confirmed' | 'human-reviewed';
   // --- Temporal (spec 2026-09-29 §4). Present on mapped facts only when non-null. ---
@@ -723,19 +759,25 @@ export interface WikiTask {
   /** Verbatim OKF `type:` frontmatter value when this task originated from an OKF bundle. */
   okf_type?: string | null;
   // --- OKF v0.2 surface (additive; see spec §4.6) ---
-  lifecycle_status?: 'draft' | 'stable' | 'deprecated';
+  /** Mirrors {@link WikiFact.lifecycle_status}; write APIs keep the three-value union (specs/okf-v03 §B4). */
+  lifecycle_status?: 'draft' | 'stable' | 'deprecated' | (string & {});
   stale_after?: number | null;
   generated_by?: string | null;
   okf_sources?: OkfSource[];
   okf_verified?: OkfVerifiedEntry[];
   okf_usage_window?: OkfSourceUsageWindow | null;
+  /** Mirrors {@link WikiFact.stale_after_raw} (specs/okf-v03 §B3). */
+  stale_after_raw?: string | null;
+  /** Mirrors {@link WikiFact.okf_extra} (specs/okf-v03 §B8). */
+  okf_extra?: Record<string, unknown> | null;
   last_verified_at?: number | null;
   last_verified_by?: string | null;
   /**
-   * Hydrated at read time: `isStaleAfter(stale_after, now)`. Mirrors
-   * {@link WikiFact.isStale} (spec §2.5 + §5.3 treat stale_after symmetrically
-   * for tasks and facts). Always present on read paths that go through
-   * `mapRowToTask`.
+   * Hydrated at read time: `isStaleAfter(stale_after, now)`, plus the §B3
+   * read rule — non-null `stale_after_raw` ⇒ `true` (never fresh, §5.5).
+   * Mirrors {@link WikiFact.isStale} (spec §2.5 + §5.3 treat stale_after
+   * symmetrically for tasks and facts). Always present on read paths that go
+   * through `mapRowToTask`.
    */
   isStale?: boolean;
   /**
@@ -793,7 +835,9 @@ export interface GraphTraversalOptions {
   excludeSourceTypes?: Array<WikiFact['source_type']>;
   /**
    * When true, draft facts are dead ends for *discovered* nodes (not
-   * discovered, not traversed through). Does not gate the anchor.
+   * discovered, not traversed through), as are facts with an unknown status —
+   * a fact passes when its `lifecycle_status` is `'stable'` or `'deprecated'`
+   * (spec okf-v03 §B4). Does not gate the anchor.
    * Resolves call → `WikiConfig.excludeDrafts` → false.
    */
   excludeDrafts?: boolean;
@@ -1035,6 +1079,8 @@ export type WikiDiagnosticCode =
   | 'source_pointer_invalid'
   | 'source_event_gone'
   | 'derived_events_invalid'
+  | 'okf_extra_invalid'
+  | 'okf_bundle_metadata_invalid'
   | 'source_store_source_too_large'
   | 'source_store_budget_exceeded'
   | 'source_store_hash_mismatch'
@@ -1047,7 +1093,7 @@ export type WikiDiagnosticCode =
 
 /** The service run that emitted the diagnostic. */
 export type WikiDiagnosticOperation =
-  | 'ingest' | 'upsertGraph' | 'librarian' | 'heal' | 'ontologyBackfill' | 'reembed' | 'importDump' | 'write' | 'supersede' | 'remember' | 'read' | 'prune' | 'externalDeletion' | 'sourceStore' | 'erase';
+  | 'ingest' | 'upsertGraph' | 'librarian' | 'heal' | 'ontologyBackfill' | 'reembed' | 'importDump' | 'exportDump' | 'write' | 'supersede' | 'remember' | 'read' | 'prune' | 'externalDeletion' | 'sourceStore' | 'erase';
 
 /** `'auto'` when a write threshold started the run (auto-librarian / auto-heal); `'call'` when the host did. */
 export type WikiDiagnosticTrigger = 'call' | 'auto';
@@ -1057,6 +1103,8 @@ export interface WikiDiagnosticDetail {
   /** The FTS5 surface the diagnostic names. */
   table?: string;
   factId?: string;
+  /** The task a diagnostic concerns (`okf_extra_invalid` on a task row). */
+  taskId?: string;
   sourceRef?: string;
   chunkIndex?: number;
   edgeType?: string;
@@ -1262,6 +1310,15 @@ export interface MemoryBundle {
   /** Entity summary prose for OKF profile ≥ 1 round-trip. Omitted = no summary (Clanker default). */
   summary?: string;
   /**
+   * Root-index metadata record of this entity's OKF bundle (§B7): every
+   * root-index frontmatter key except the builder-owned `okf_version`/
+   * `profile`, verbatim (a root key handed back unparsed rides the reserved
+   * `x-llm-wiki-raw` slot). Omitted = the entity carries none. Rides the
+   * dump's entity object through `exportDump`/`importDump` and persists per
+   * entity in `{prefix}meta` under `okf_bundle_metadata:${entityId}`.
+   */
+  bundleMetadata?: Record<string, OkfFrontmatterValue>;
+  /**
    * The exporting database's librarian position. Set by export only; the
    * importer trusts events at or before it as consolidated at the exporting
    * database. (Not the source text store; spec source-store §8 naming note.)
@@ -1336,6 +1393,36 @@ export interface ImportDumpResult {
 /** A dump entity: the bundle plus its stored sources (dump-only; `MemoryBundle` stays the read shape). */
 export type MemoryDumpEntity = MemoryBundle & { storedSources?: StoredSourceDump[] };
 
+/**
+ * OKF parse report (spec okf-v03 §B13): the files `parseOkfBundle` skipped and
+ * the values it dropped at parse — bundle paths, key names and reason slugs,
+ * never a value. Present only when it has entries.
+ */
+export interface OkfParseReport {
+  /**
+   * Files the importer skipped: a type-less/empty-`type` `.md` under
+   * `facts/`/`tasks/` in a v0.3 bundle (`no_type`, §B6) and a file outside
+   * the path allow-list (`path_not_allowed`). Capped at 100 entries;
+   * `skippedFilesOmitted` holds the rest as a count.
+   */
+  skippedFiles?: Array<{ path: string; reason: string }>;
+  /** How many skipped files beyond the cap are not listed. */
+  skippedFilesOmitted?: number;
+  /**
+   * Values dropped at parse, keyed by bundle path (covers the root
+   * `index.md`): an unreadable mapped key or a key dropped for an anchor or
+   * alias (reason from the parser's `issues`), the reserved `x-llm-wiki-raw`
+   * wire key (`reserved_key`), a non-scalar `status` (`not_scalar`, §B4),
+   * `sources` entries ignored for a missing `resource`
+   * (`sources_entry_invalid:<n>`, §B5), a mapped key with a wrong-typed
+   * value (`wrong_type`), `verified` entries without `by`/`at`
+   * (`verified_entry_invalid:<n>`), a `generated` with no `by`
+   * (`generated_without_by`), and `x-llm-wiki-lifecycle` on a bundle where
+   * it is not restored (`not_applicable`, §B9).
+   */
+  droppedValues?: Array<{ path: string; key: string; reason: string }>;
+}
+
 export interface MemoryDump {
   generatedAt: number;
   entities: Record<string, MemoryDumpEntity>;
@@ -1348,6 +1435,20 @@ export interface MemoryDump {
    * `importDump` ignores it.
    */
   dropped_pointer_values?: Array<{ factId: string; reason: string }>;
+  /**
+   * OKF parse report (spec okf-v03 §B13): the files and values the importer
+   * skipped or dropped at parse — see {@link OkfParseReport}. Present ONLY
+   * when it has entries. Export-only metadata; `importDump` ignores it.
+   */
+  okf_parse_report?: OkfParseReport;
+  /**
+   * Programmatic emission override (§B7): when set on a dump handed to
+   * `formatOkfBundle`, this record is emitted on the bundle-root index in
+   * place of any entity's (a multi-entity dump otherwise emits none).
+   * Export never sets it; `importDump` ignores it — only the entity-level
+   * field is read.
+   */
+  bundleMetadata?: Record<string, OkfFrontmatterValue>;
 }
 
 export interface FormattedMemoryDump {
@@ -1875,6 +1976,14 @@ export interface WikiLintReport {
   nodeTypeViolations: number;
   /** Live facts with `lifecycle_status = 'draft'`. */
   drafts: number;
+  /**
+   * Live facts whose `lifecycle_status` is none of `'stable'`, `'draft'`,
+   * `'deprecated'` (spec okf-v03 §B4). Default reads return them with the raw
+   * value, but `excludeDrafts` filters exclude them. The way out is
+   * `setLifecycleStatus(id, entityId, 'stable')`; `promoteDraft` does not
+   * apply (it matches `'draft'` only).
+   */
+  unknownStatus: number;
   /** Live `librarian_inferred` facts with an empty `okf_verified`. */
   unverifiedInferred: number;
   /** Up to 20 ids each, ascending. */

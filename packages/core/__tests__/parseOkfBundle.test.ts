@@ -257,6 +257,131 @@ describe('parseOkfBundle — field mapping', () => {
   });
 });
 
+// specs/okf-v03 §B4 (refinement 34, storage side): the wire `status` is no
+// longer coerced to `stable` when it is outside `draft|stable|deprecated` —
+// facts and tasks store the raw value. Empty string / `null` / absent are
+// "absent" ⇒ `stable`; a non-string scalar stores its string form; a list or
+// mapping is not a status and stores as its compact JSON text (reported by
+// the parse report once T18 lands).
+describe('parseOkfBundle — §B4 status vocabulary (storage)', () => {
+  beforeEach(() => {
+    vi.spyOn(Date, 'now').mockReturnValue(FIXED_NOW);
+    vi.spyOn(ids, 'generateId').mockImplementation((prefix = '') => `${prefix}generated`);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function factWithStatus(status: unknown): WikiFact {
+    const files: OkfFile[] = [
+      conceptFile('entities/alice/facts/x.md', {
+        type: 'fact',
+        title: 'S',
+        id: 'fact_x',
+        status,
+      } as OkfFrontmatter),
+    ];
+    return parseOkfBundle('alice', files).entities.alice.facts[0]!;
+  }
+
+  function taskWithStatus(
+    rootIndex: string | null,
+    status: unknown,
+    extraFm: Record<string, unknown> = {},
+  ): WikiTask {
+    const files: OkfFile[] = [];
+    if (rootIndex !== null) files.push({ path: 'index.md', content: rootIndex });
+    files.push({
+      path: 'entities/alice/tasks/t.md',
+      content: buildConceptDocument(
+        {
+          type: 'task',
+          title: 'T',
+          id: 'task_t',
+          status,
+          priority: 1,
+          ...extraFm,
+        } as OkfFrontmatter,
+        '',
+      ),
+    });
+    return parseOkfBundle('alice', files).entities.alice.tasks[0]!;
+  }
+
+  it('a wire `status: wip` fact imports with lifecycle_status "wip" (verbatim, not coerced)', () => {
+    const files: OkfFile[] = [
+      {
+        path: 'entities/alice/facts/wip.md',
+        content: '---\ntype: fact\ntitle: W\nid: fact_wip\nstatus: wip\n---\n\nBody.\n',
+      },
+    ];
+    const fact = parseOkfBundle('alice', files).entities.alice.facts[0]!;
+    expect(fact.lifecycle_status).toBe('wip');
+  });
+
+  it('an in-vocabulary status still stores that value', () => {
+    expect(factWithStatus('draft').lifecycle_status).toBe('draft');
+    expect(factWithStatus('deprecated').lifecycle_status).toBe('deprecated');
+  });
+
+  it('an empty-string status is absent ⇒ stable', () => {
+    expect(factWithStatus('').lifecycle_status).toBe('stable');
+  });
+
+  it('a null status is absent ⇒ stable', () => {
+    expect(factWithStatus(null).lifecycle_status).toBe('stable');
+  });
+
+  it('an absent status is stable', () => {
+    const files: OkfFile[] = [
+      conceptFile('entities/alice/facts/x.md', { type: 'fact', title: 'S', id: 'fact_x' }),
+    ];
+    expect(parseOkfBundle('alice', files).entities.alice.facts[0]!.lifecycle_status).toBe('stable');
+  });
+
+  it('a non-string scalar status stores its string form', () => {
+    expect(factWithStatus(3).lifecycle_status).toBe('3');
+  });
+
+  it('a list status stores its compact JSON text', () => {
+    expect(factWithStatus(['wip']).lifecycle_status).toBe('["wip"]');
+  });
+
+  it('a mapping status stores its compact JSON text', () => {
+    expect(factWithStatus({ a: 1 }).lifecycle_status).toBe('{"a":1}');
+  });
+
+  // §B4 tasks under the v0.1 rule (refinement 34): the wire `status` is the
+  // execution state and NOTHING from that key is stored as a lifecycle —
+  // the lifecycle is `stable`.
+  it('golden-v1 (llm-wiki/1) task with status: pending ⇒ lifecycle stable, execution pending', () => {
+    const t = taskWithStatus('---\nokf_version: 0.1\nprofile: llm-wiki/1\n---\n', 'pending');
+    expect(t.lifecycle_status).toBe('stable');
+    expect(t.status).toBe('pending');
+  });
+
+  it('profile-0 (version-only 0.1) task with status: pending ⇒ lifecycle stable, execution pending', () => {
+    const t = taskWithStatus('---\nokf_version: 0.1\n---\n', 'pending');
+    expect(t.lifecycle_status).toBe('stable');
+    expect(t.status).toBe('pending');
+  });
+
+  it('a v0.1 task never stores wire status as a lifecycle (status: draft ⇒ stable)', () => {
+    // Refinement 34: a v0.1 task's wire `status` is never a lifecycle value —
+    // today `draft` leaks into lifecycle_status; under §B4 it must not.
+    const t = taskWithStatus('---\nokf_version: 0.1\nprofile: llm-wiki/1\n---\n', 'draft');
+    expect(t.lifecycle_status).toBe('stable');
+    expect(t.status).toBe('pending'); // `draft` is not an execution value
+  });
+
+  it('no version and no profile keeps the v0.1 rule (execution read from status)', () => {
+    const t = taskWithStatus(null, 'in_progress');
+    expect(t.lifecycle_status).toBe('stable');
+    expect(t.status).toBe('in_progress');
+  });
+});
+
 describe('parseOkfBundle — edge extraction', () => {
   beforeEach(() => {
     vi.spyOn(Date, 'now').mockReturnValue(FIXED_NOW);
@@ -689,5 +814,28 @@ describe('parseOkfBundle — derived event ids', () => {
 
   it('a plain line with no backslashes parses as before', () => {
     expect(log('## 2023-11-14\n\n- (observation) see [docs] here\n')[0].summary).toBe('see [docs] here');
+  });
+});
+
+// §B11 (refinement 24): `generated.at` parses through §5's
+// `parseOkfTimestamp` on EVERY bundle — the rule is not gated to a detected
+// version (unlike the §B5 Citations gate). An offset-less date-time is not
+// used, so `Date.parse`'s local-TZ reading must not leak through.
+describe('generated.at on a version-less bundle (§B11)', () => {
+  const TIMESTAMP = 1_600_000_000_000;
+
+  it('an offset-less generated.at falls through to the legacy chain', () => {
+    const files: OkfFile[] = [
+      {
+        path: 'entities/alice/facts/f_g.md',
+        content:
+          '---\ntype: fact\ntitle: G\nid: fact_g\ncreated_at: 1500000000000\n'
+          + `timestamp: ${TIMESTAMP}\n`
+          + 'generated: { by: "engine/x", at: "2025-06-01T12:00:00" }\n---\n\nBody.\n',
+      },
+    ];
+    const fact = parseOkfBundle('alice', files).entities.alice.facts[0]!;
+    expect(fact.updated_at).toBe(TIMESTAMP);
+    expect(fact.generated_by).toBe('engine/x');
   });
 });

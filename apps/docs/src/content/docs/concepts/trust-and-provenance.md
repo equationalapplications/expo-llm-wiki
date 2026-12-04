@@ -14,9 +14,9 @@ trust it**, so your app can decide what to show and what to inject into prompts.
 |---|---|---|
 | `confidence` | `certain` · `inferred` · `tentative` | How sure the writer (model or user) was |
 | `source_type` | `immutable_document` · `librarian_inferred` · `user_stated` · `user_confirmed` | Where the fact came from ([details](/expo-llm-wiki/concepts/how-it-works/#where-facts-come-from-source_type)) |
-| `lifecycle_status` | `draft` · `stable` · `deprecated` | Review state |
+| `lifecycle_status` | `draft` · `stable` · `deprecated` — or any other imported `status` string, kept verbatim | Review state. Default reads return an unknown value with its raw text; `excludeDrafts` passes a fact only when the status is `stable` or `deprecated`, `lint().unknownStatus` counts the unknown ones, and `setLifecycleStatus(id, entityId, 'stable')` restores one. |
 | `source_ref` / `source_hash` | document identifier and SHA-256 hash | Which document the fact was extracted from |
-| `okf_verified` | list of `{ by, at }` | Who verified it. `human:*` verifiers give the `human-reviewed` trust tier. |
+| `okf_verified` | list of `{ by, at }` | Who verified it. The trust tier is derived from **current** events only: an event counts when its `at` is at or after the fact's `generated.at` (the last content write), so a human verification made before a later rewrite no longer confers `human-reviewed`. Among current events, any `human:*` verifier gives `human-reviewed`; events without one give `machine-confirmed`; no current events give `unverified`. |
 | `valid_from` / `valid_to` | epoch ms | When the fact was true ([temporal facts](/expo-llm-wiki/guides/temporal-facts/)) |
 
 ## Drafts
@@ -53,4 +53,5 @@ in a document can be quoted like any other text. See
 ## Lint
 
 `lint(entityId)` is a read-only health report. It counts dangling edges, manifest violations,
-untyped facts, drafts, and unverified inferences. It never repairs anything.
+untyped facts, drafts, statuses outside the vocabulary (`unknownStatus`), and unverified
+inferences. It never repairs anything.

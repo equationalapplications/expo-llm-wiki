@@ -6,6 +6,7 @@ import { parseJsonArray, parseJsonObject } from './rowMappers';
 import { reanchorRebuildFingerprint } from '../services/search/fts5Progress';
 import { liveAtSql, type LiveMode } from '../utils/temporal';
 import { isStaleAfter, deriveTrustTier } from '@equationalapplications/core-okf';
+import { ENGINE_ACTOR } from '../utils/engineDefaults';
 import { parseStoredSourcePointer, serializeSourcePointer } from '../utils/sourcePointer';
 import { parseStoredDerivedEvents, serializeDerivedEvents } from '../utils/derivedEvents';
 
@@ -71,8 +72,16 @@ function mapRowToFact(row: any): WikiFact {
   // read. Date.now() is cheap enough that per-row sampling is fine.
   const now = Date.now();
   const staleAfterRaw = row.stale_after != null ? Number(row.stale_after) : null;
+  // §B3: the pair's raw half, read before the isStale hydration below so the
+  // §B3 read rule can see it.
+  const staleAfterRawText = row.stale_after_raw != null ? String(row.stale_after_raw) : null;
   const sourcePointer = parseStoredSourcePointer(row.source_pointer);
   const derivedEvents = parseStoredDerivedEvents(row.derived_events);
+  // §B11 currency: with a generated_by on the row, only verifications at or
+  // after the row's last rewrite are current — sourced from the row itself,
+  // never Date.now(). Without one, every event counts (v0.2 sticky rule, R2).
+  const generatedAt = row.generated_by != null ? Number(row.updated_at) : null;
+  const okfExtra = parseJsonObject<Record<string, unknown>>(row.okf_extra);
 
   const mapped = {
     id: row.id,
@@ -101,9 +110,19 @@ function mapRowToFact(row: any): WikiFact {
     okf_usage_window: parseJsonObject<NonNullable<WikiFact['okf_usage_window']>>(row.okf_usage_window),
     last_verified_at: row.last_verified_at != null ? Number(row.last_verified_at) : null,
     last_verified_by: row.last_verified_by ?? null,
-    // Spec §2.7 + §5.3: hydrate so read() consumers don't re-call the helpers.
-    isStale: isStaleAfter(staleAfterRaw, now),
-    trustTier: deriveTrustTier(okf_verified),
+    // Spec §2.7 + §5.3: hydrate so read() consumers don't re-call the
+    // helpers. §B3 read rule (refinement 37): a stored raw value means the
+    // wire value never parsed, so it is stale — never fresh (§5.5) — even
+    // beside an epoch column the writers would not have paired with it.
+    isStale: staleAfterRawText != null ? true : isStaleAfter(staleAfterRaw, now),
+    trustTier: deriveTrustTier(okf_verified, generatedAt),
+    // v0.3 columns (specs/okf-v03 §F): keys appear only when set — same
+    // rationale as the temporal fields below (existing deep-equality
+    // assertions and host snapshots stay unchanged; NULL = nothing to
+    // preserve). A malformed stored okf_extra reads as absent without
+    // throwing (parseJsonObject).
+    ...(staleAfterRawText != null ? { stale_after_raw: staleAfterRawText } : {}),
+    ...(okfExtra ? { okf_extra: okfExtra } : {}),
     // Temporal (spec 2026-09-29 §4, §10.8): keys appear only when set so
     // existing deep-equality assertions and host snapshots are unchanged.
     ...(row.valid_from != null ? { valid_from: Number(row.valid_from) } : {}),
@@ -253,10 +272,34 @@ export class EntryRepository extends BaseRepository {
    * `WikiGraphNodeOwnershipConflict` (no owner, node ID, or stored content
    * is disclosed). Upserts that pass both gates retain existing same-entity
    * update + resurrection semantics.
+   *
+   * §C2 content gate (specs/okf-v03): the ON CONFLICT SET computes one
+   * `unchanged` predicate — null-safe `IS` over `title`, `body`, `tags`
+   * (serialized) and `confidence` — and gates `updated_at` and `generated_by`
+   * on it. A byte-identical re-upsert is a true no-op for exactly those two
+   * columns (refinement 27), so a resync or replay can never falsely
+   * de-current a human verification (§5.3); a real content change takes the
+   * new instant and fills a NULL row actor from the caller (COALESCE — a
+   * stored actor, foreign included, is never overwritten). Everything else
+   * in the SET still runs and the outbox event still publishes.
+   * Caller note (review T3-tail2 #2): `deleted_at` is NOT in the compared
+   * set — a tombstone or resurrection over otherwise identical content
+   * keeps the prior `updated_at`. Callers syncing by last-write-wins on
+   * `updated_at` must consult `deleted_at` too (the plan's `hasChanged`
+   * note says the same).
+   * `upsertGraph` replays still advance `updated_at` (refinement 10: it
+   * soft-deletes rows first; the DELETE-then-UPDATE outbox shape is kept).
+   * §C5: pass `at` to share one instant between the write and a same-pass
+   * verification event so the event reads current (`>=`, §A2).
    */
-  async upsert(fact: WikiFact, tx: SQLiteAdapter): Promise<{ changes: number; lastInsertRowId: number }> {
+  async upsert(fact: WikiFact, tx: SQLiteAdapter, at?: number): Promise<{ changes: number; lastInsertRowId: number }> {
     const executor = this.getExecutor(tx);
-    const now = Date.now();
+    // §C5 shared write instant (specs/okf-v03 refinement 32): a write that
+    // carries a same-pass verification reads the clock once at the write and
+    // passes it as `at`, so the row's `updated_at` equals the event's `at`
+    // and the `>=` currency test (§A2) reads the event current. Absent, the
+    // repo binds its own clock read, as before.
+    const now = typeof at === 'number' && Number.isFinite(at) ? at : Date.now();
     const tagsJson = JSON.stringify(fact.tags);
     const embeddingBlob = this.normalizeEmbeddingBlob(fact.embedding_blob);
 
@@ -269,14 +312,23 @@ export class EntryRepository extends BaseRepository {
       okf_sources: string | null;
       okf_verified: string | null;
       okf_usage_window: string | null;
+      stale_after_raw: string | null;
+      okf_extra: string | null;
       last_verified_at: number | null;
       last_verified_by: string | null;
       source_pointer: string | null;
       derived_events: string | null;
+      title: string | null;
+      body: string | null;
+      tags: string | null;
+      confidence: string | null;
+      updated_at: number | string;
     }>(
       `SELECT id, entity_id, lifecycle_status, stale_after, generated_by,
               okf_sources, okf_verified, okf_usage_window,
-              last_verified_at, last_verified_by, source_pointer, derived_events
+              stale_after_raw, okf_extra,
+              last_verified_at, last_verified_by, source_pointer, derived_events,
+              title, body, tags, confidence, updated_at
          FROM ${this.prefix}entries WHERE id = ?`,
       [fact.id],
     );
@@ -291,14 +343,44 @@ export class EntryRepository extends BaseRepository {
 
     const operation = fact.deleted_at ? 'DELETE' : (existingRow ? 'UPDATE' : 'INSERT');
 
+    // JS mirror of the SQL `unchanged` predicate in the ON CONFLICT SET below
+    // (§C2) — keep the two in exact sync. It decides which side of the gate
+    // persisted, so the outbox payload can report the true persisted
+    // `updated_at`/`generated_by` without a second query. The compared
+    // columns are TEXT and round-trip byte-identically, so `===` matches SQL
+    // `IS`; the `?? null` normalization matches IS's null-safety (a NULL
+    // column must not phantom-bump). All four are NOT NULL in the live
+    // schema today, so the null-safety is carried for the schema's sake.
+    const unchanged = existingRow != null &&
+      (existingRow.title ?? null) === (fact.title ?? null) &&
+      (existingRow.body ?? null) === (fact.body ?? null) &&
+      (existingRow.tags ?? null) === tagsJson &&
+      (existingRow.confidence ?? null) === (fact.confidence ?? null);
+
+    // §C2 content gate (specs/okf-v03): the SET computes one `unchanged`
+    // predicate — null-safe `IS` (never `=`) over title, body, tags in its
+    // serialized form, and confidence — and gates `updated_at` and
+    // `generated_by` on it. A byte-identical re-upsert is a true no-op for
+    // exactly those two columns (refinement 27), so a resync or replay can
+    // never falsely de-current a human verification (§5.3); everything else
+    // in the SET still runs and the outbox event still publishes. A real
+    // content change takes the new instant and fills a NULL row actor from
+    // the caller (COALESCE never overwrites a stored actor, foreign
+    // included). `okf_type` and the source columns still update; the
+    // compared set deliberately excludes them (refinement 9: provenance and
+    // trust class, not the content a verifier read). Scope (refinement 10):
+    // `upsertGraph` replays still advance `updated_at` — it soft-deletes its
+    // rows first (a write that sets `updated_at` itself), so the host
+    // DELETE-then-UPDATE outbox shape is unchanged, deliberately.
     const result = await executor.runAsync(
       `INSERT INTO ${this.prefix}entries (
         id, entity_id, title, body, tags, confidence, source_type,
         source_hash, source_ref, created_at, updated_at, last_accessed_at, access_count,
         deleted_at, embedding_blob, embedding, okf_type,
         lifecycle_status, stale_after, generated_by, last_verified_at, last_verified_by,
-        okf_sources, okf_verified, okf_usage_window, source_pointer, derived_events
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        okf_sources, okf_verified, okf_usage_window, stale_after_raw, okf_extra,
+        source_pointer, derived_events
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         title = excluded.title,
         body = excluded.body,
@@ -307,7 +389,8 @@ export class EntryRepository extends BaseRepository {
         source_type = excluded.source_type,
         source_hash = excluded.source_hash,
         source_ref = excluded.source_ref,
-        updated_at = excluded.updated_at,
+        updated_at = CASE WHEN title IS excluded.title AND body IS excluded.body AND tags IS excluded.tags AND confidence IS excluded.confidence
+                          THEN updated_at ELSE excluded.updated_at END,
         last_accessed_at = excluded.last_accessed_at,
         access_count = excluded.access_count,
         deleted_at = excluded.deleted_at,
@@ -317,6 +400,8 @@ export class EntryRepository extends BaseRepository {
         embedding_failure_kind = CASE WHEN excluded.embedding_blob IS NOT NULL THEN NULL ELSE embedding_failure_kind END,
         embedding_attempts = CASE WHEN excluded.embedding_blob IS NOT NULL THEN 0 ELSE embedding_attempts END,
         okf_type = excluded.okf_type,
+        generated_by = CASE WHEN title IS excluded.title AND body IS excluded.body AND tags IS excluded.tags AND confidence IS excluded.confidence
+                            THEN generated_by ELSE COALESCE(generated_by, excluded.generated_by) END,
         derived_events = CASE WHEN ? THEN excluded.derived_events ELSE derived_events END
       WHERE ${this.prefix}entries.entity_id = excluded.entity_id`,
       [
@@ -339,7 +424,10 @@ export class EntryRepository extends BaseRepository {
         fact.okf_type ?? null,
         // OKF v0.2 metadata — bound for INSERT only; ON CONFLICT UPDATE
         // preserves the existing row values (these columns are intentionally
-        // absent from the SET clause above).
+        // absent from the SET clause above) — with one exception:
+        // `generated_by` IS in the SET, gated by the §C2 CASE (a real
+        // content change fills a NULL row actor from this bind; a stored
+        // actor is never overwritten).
         fact.lifecycle_status ?? 'stable',
         fact.stale_after ?? null,
         fact.generated_by ?? null,
@@ -348,6 +436,11 @@ export class EntryRepository extends BaseRepository {
         fact.okf_sources ? JSON.stringify(fact.okf_sources) : null,
         fact.okf_verified ? JSON.stringify(fact.okf_verified) : null,
         fact.okf_usage_window ? JSON.stringify(fact.okf_usage_window) : null,
+        // v0.3 columns (specs/okf-v03 §B8, §C3) — same INSERT-only policy:
+        // an in-place engine write preserves both; only upsertForImport
+        // overwrites them.
+        fact.stale_after_raw ?? null,
+        fact.okf_extra ? JSON.stringify(fact.okf_extra) : null,
         serializeSourcePointer(fact.source_pointer),
         serializeDerivedEvents(fact.derived_events),
         // derived_events is writable on conflict (the librarian's in-place
@@ -390,6 +483,12 @@ export class EntryRepository extends BaseRepository {
           okf_sources: parseJsonArray<NonNullable<WikiFact['okf_sources']>[number]>(existingRow.okf_sources, []),
           okf_verified: parseJsonArray<NonNullable<WikiFact['okf_verified']>[number]>(existingRow.okf_verified, []),
           okf_usage_window: parseJsonObject<NonNullable<WikiFact['okf_usage_window']>>(existingRow.okf_usage_window),
+          // Always report the stored values, null when the column is NULL
+          // (review 2026-12-04) — same rule as TaskRepository's overlay: a
+          // conditional spread leaves the caller's value in the payload when
+          // the stored column is NULL, publishing state the row does not hold.
+          stale_after_raw: existingRow.stale_after_raw,
+          okf_extra: parseJsonObject<Record<string, unknown>>(existingRow.okf_extra),
           last_verified_at: existingRow.last_verified_at != null ? Number(existingRow.last_verified_at) : null,
           last_verified_by: existingRow.last_verified_by ?? null,
           source_pointer: parseStoredSourcePointer(existingRow.source_pointer),
@@ -401,12 +500,22 @@ export class EntryRepository extends BaseRepository {
             : {}),
         }
       : null;
+    // §C2: the payload reports the PERSISTED `updated_at`/`generated_by` —
+    // the values the gate wrote, not the caller's (the caller's
+    // `fact.updated_at` is never bound; the repo owns the instant, and on
+    // the unchanged branch the row kept its prior one). `unchanged` above is
+    // the JS mirror of the SQL CASE, so these are exactly the persisted
+    // values.
+    const persistedUpdatedAt = existingRow && unchanged ? Number(existingRow.updated_at) : now;
+    const persistedGeneratedBy = existingRow
+      ? (unchanged ? (existingRow.generated_by ?? null) : (existingRow.generated_by ?? fact.generated_by ?? null))
+      : (fact.generated_by ?? null);
     await this.outbox.push({
       entityId: fact.entity_id,
       tableName: 'entries',
       recordId: fact.id,
       operation,
-      payload: persistedOkf ? { ...fact, ...persistedOkf } : fact,
+      payload: { ...fact, ...(persistedOkf ?? {}), updated_at: persistedUpdatedAt, generated_by: persistedGeneratedBy },
     }, tx);
 
     return result;
@@ -513,8 +622,9 @@ export class EntryRepository extends BaseRepository {
         source_hash, source_ref, created_at, updated_at, last_accessed_at, access_count,
         deleted_at, embedding_blob, embedding, okf_type,
         lifecycle_status, stale_after, generated_by, last_verified_at, last_verified_by,
-        okf_sources, okf_verified, okf_usage_window, source_pointer, derived_events
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        okf_sources, okf_verified, okf_usage_window, stale_after_raw, okf_extra,
+        source_pointer, derived_events
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         entity_id = excluded.entity_id,
         title = excluded.title,
@@ -543,6 +653,8 @@ export class EntryRepository extends BaseRepository {
         okf_sources = excluded.okf_sources,
         okf_verified = excluded.okf_verified,
         okf_usage_window = excluded.okf_usage_window,
+        stale_after_raw = excluded.stale_after_raw,
+        okf_extra = excluded.okf_extra,
         source_pointer = CASE WHEN ? THEN excluded.source_pointer ELSE source_pointer END,
         derived_events = CASE WHEN ? THEN excluded.derived_events ELSE derived_events END`,
       [
@@ -572,6 +684,12 @@ export class EntryRepository extends BaseRepository {
         fact.okf_sources ? JSON.stringify(fact.okf_sources) : null,
         fact.okf_verified ? JSON.stringify(fact.okf_verified) : null,
         fact.okf_usage_window ? JSON.stringify(fact.okf_usage_window) : null,
+        // v0.3 columns (specs/okf-v03 §B8): bound for INSERT and overwritten
+        // on conflict — the dump is authoritative here, same replace
+        // semantics as the okf columns above. The engine's in-place `upsert`
+        // keeps its INSERT-only policy for both (§C3).
+        fact.stale_after_raw ?? null,
+        fact.okf_extra ? JSON.stringify(fact.okf_extra) : null,
         serializeSourcePointer(fact.source_pointer),
         serializeDerivedEvents(fact.derived_events),
         // The presence flag binds to the SET clause's CASE, AFTER the INSERT
@@ -1065,27 +1183,37 @@ export class EntryRepository extends BaseRepository {
   ): Promise<string[]> {
     const executor = this.getExecutor(tx);
     const now = Date.now();
-    const eligibleRows = await executor.getAllAsync<{ id: string }>(
-      `SELECT id FROM ${this.prefix}entries
+    const eligibleRows = await executor.getAllAsync<{ id: string; generated_by: string | null }>(
+      `SELECT id, generated_by FROM ${this.prefix}entries
        WHERE entity_id = ? AND confidence = 'inferred'
          AND (last_accessed_at <= ? OR (last_accessed_at IS NULL AND created_at <= ?))
          AND source_type != 'immutable_document' AND deleted_at IS NULL`,
       [entityId, staleThreshold, staleThreshold],
     );
     if (eligibleRows.length === 0) return [];
+    // §C4 (specs/okf-v03, refinement 12): a downgrade changes content
+    // (confidence is in the §C2 compared set) outside `upsert`, so it fills a
+    // NULL row actor beside the `updated_at` bump — the same COALESCE rule as
+    // §C1. A stored actor (explicit or imported foreign) is never overwritten.
     await executor.runAsync(
       `UPDATE ${this.prefix}entries
-       SET confidence = 'tentative', updated_at = ?
+       SET confidence = 'tentative', updated_at = ?, generated_by = COALESCE(generated_by, ?)
        WHERE entity_id = ? AND confidence = 'inferred' AND (last_accessed_at <= ? OR (last_accessed_at IS NULL AND created_at <= ?)) AND source_type != 'immutable_document' AND deleted_at IS NULL`,
-      [now, entityId, staleThreshold, staleThreshold],
+      [now, ENGINE_ACTOR, entityId, staleThreshold, staleThreshold],
     );
+    // §C4 mirror completeness (review 2026-12-04): the payload reports the
+    // post-write actor — the COALESCE result (prior value or ENGINE_ACTOR),
+    // matching what the UPDATE above persisted — so a host mirroring rows
+    // from the outbox sees the row GAINED an actor. Without it the mirror
+    // keeps reading the row by its old (absent) actor, the §5.3 back door
+    // refinement 12 closed in the engine.
     for (const row of eligibleRows) {
       await this.outbox.push({
         entityId,
         tableName: 'entries',
         recordId: row.id,
         operation: 'UPDATE',
-        payload: { id: row.id, entity_id: entityId, confidence: 'tentative', updated_at: now },
+        payload: { id: row.id, entity_id: entityId, confidence: 'tentative', updated_at: now, generated_by: row.generated_by ?? ENGINE_ACTOR },
       }, tx);
     }
     return eligibleRows.map(r => r.id);
@@ -1094,30 +1222,45 @@ export class EntryRepository extends BaseRepository {
   /**
    * Downgrade specific entries to 'tentative' by IDs.
    * Used by MaintenanceService.doRunHeal().
+   *
+   * §C4 (specs/okf-v03, refinement 12): the same COALESCE stamp rule as
+   * {@link downgradeStaleInferred}, and only rows whose confidence is not
+   * already 'tentative' change — `RETURNING` scopes the staged outbox UPDATEs
+   * to the rows actually written, so a repeated verdict against an
+   * already-downgraded fact publishes nothing. The row write and its outbox
+   * event are skipped; heal's `heal_downgraded` receipt still fires (the
+   * model's verdict was applied — MaintenanceService owns the receipt).
+   * Returns the ids that changed.
    */
   async downgradeByIds(
     ids: string[],
     entityId: string,
     tx: SQLiteAdapter,
-  ): Promise<void> {
-    if (ids.length === 0) return;
+  ): Promise<string[]> {
+    if (ids.length === 0) return [];
     const executor = this.getExecutor(tx);
     const now = Date.now();
     const placeholders = ids.map(() => '?').join(',');
-    await executor.runAsync(
-      `UPDATE ${this.prefix}entries SET confidence = 'tentative', updated_at = ? WHERE id IN (${placeholders}) AND entity_id = ?`,
-      [now, ...ids, entityId],
+    const changedRows = await executor.getAllAsync<{ id: string; generated_by: string | null }>(
+      `UPDATE ${this.prefix}entries
+       SET confidence = 'tentative', updated_at = ?, generated_by = COALESCE(generated_by, ?)
+       WHERE id IN (${placeholders}) AND entity_id = ? AND confidence != 'tentative'
+       RETURNING id, generated_by`,
+      [now, ENGINE_ACTOR, ...ids, entityId],
     );
-    // Stage outbox entries for downgraded records
-    for (const id of ids) {
+    // §C4 mirror completeness (review 2026-12-04): RETURNING gives the
+    // post-UPDATE values, so the payload reports the COALESCE'd actor the
+    // row actually carries now — same rule as {@link downgradeStaleInferred}.
+    for (const row of changedRows) {
       await this.outbox.push({
         entityId,
         tableName: 'entries',
-        recordId: id,
+        recordId: row.id,
         operation: 'UPDATE',
-        payload: { id, entity_id: entityId, confidence: 'tentative', updated_at: now },
+        payload: { id: row.id, entity_id: entityId, confidence: 'tentative', updated_at: now, generated_by: row.generated_by ?? ENGINE_ACTOR },
       }, tx);
     }
+    return changedRows.map((r) => r.id);
   }
 
   /**
@@ -1477,6 +1620,13 @@ export class EntryRepository extends BaseRepository {
    * come from the exact row that wins MAX(updated_at). The `id ASC` tie-break
    * keeps selection deterministic when two live rows share `updated_at`.
    *
+   * §C2 dependency (specs/okf-v03 refinement 27): the content gate lets an
+   * `upsert` change `source_hash` on a row whose `updated_at` stays put, so
+   * "most recently updated" is no longer guaranteed to mean "most recently
+   * content-written". No shipped caller re-hashes a row in place through
+   * `upsert` today; any future caller that does must be checked against
+   * this ordering.
+   *
    * Source refs are de-duplicated and processed in chunks so the per-query bind
    * parameter count stays under SQLite's `SQLITE_MAX_VARIABLE_NUMBER` (default
    * 999, leaving one slot for `entity_id`).
@@ -1787,7 +1937,9 @@ export class EntryRepository extends BaseRepository {
     if (entityIds.length === 0) return [];
     const executor = this.getExecutor(tx);
     const placeholders = entityIds.map(() => '?').join(',');
-    const draftClause = opts?.excludeDrafts === true ? ` AND lifecycle_status != 'draft'` : '';
+    // Spec §B4 reads: a fact passes excludeDrafts only when its lifecycle_status
+    // is `stable` or `deprecated` — an unknown status is not current knowledge.
+    const draftClause = opts?.excludeDrafts === true ? ` AND lifecycle_status IN ('stable','deprecated')` : '';
     const liveClause = opts?.live ? ` AND ${liveAtSql(opts.live.mode)}` : '';
     const liveArgs = opts?.live ? [opts.live.t, opts.live.t] : [];
     const rows = await executor.getAllAsync<any>(
@@ -1797,14 +1949,21 @@ export class EntryRepository extends BaseRepository {
     return rows.map(mapRowToFact);
   }
 
-  /** IDs of live draft facts for the given entities (spec §5.1). Callers pass ≤ 100 entity ids. */
-  async findDraftIdsByEntityIds(entityIds: readonly string[], tx?: SQLiteAdapter): Promise<Set<string>> {
+  /**
+   * IDs of live facts that are NOT current knowledge for the given entities
+   * (spec §5.1 drafts, §B4 reads): `lifecycle_status` outside
+   * `('stable','deprecated')` — drafts and unknown statuses. This is the
+   * exclusion set scored search subtracts; `lint().unknownStatus` counts the
+   * non-draft strays and `setLifecycleStatus(id, entityId, 'stable')` clears
+   * them. Callers pass ≤ 100 entity ids.
+   */
+  async findNotCurrentIdsByEntityIds(entityIds: readonly string[], tx?: SQLiteAdapter): Promise<Set<string>> {
     if (entityIds.length === 0) return new Set();
     const executor = this.getExecutor(tx);
     const placeholders = entityIds.map(() => '?').join(',');
     const rows = await executor.getAllAsync<{ id: string }>(
       `SELECT id FROM ${this.prefix}entries
-       WHERE entity_id IN (${placeholders}) AND deleted_at IS NULL AND lifecycle_status = 'draft'`,
+       WHERE entity_id IN (${placeholders}) AND deleted_at IS NULL AND lifecycle_status NOT IN ('stable','deprecated')`,
       [...entityIds],
     );
     return new Set(rows.map((r) => r.id));

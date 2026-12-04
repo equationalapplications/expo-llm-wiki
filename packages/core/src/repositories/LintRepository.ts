@@ -2,11 +2,12 @@ import { BaseRepository } from './BaseRepository';
 
 /** Read-only queries for `lint` (spec §8.1). Every statement is entity-scoped. */
 export class LintRepository extends BaseRepository {
-  async countFactHealth(entityId: string): Promise<{ untypedFacts: number; drafts: number; unverifiedInferred: number }> {
-    const row = await this.db.getFirstAsync<{ untyped: number | null; drafts: number | null; unverified: number | null }>(
+  async countFactHealth(entityId: string): Promise<{ untypedFacts: number; drafts: number; unknownStatus: number; unverifiedInferred: number }> {
+    const row = await this.db.getFirstAsync<{ untyped: number | null; drafts: number | null; unknown_status: number | null; unverified: number | null }>(
       `SELECT
          SUM(CASE WHEN okf_type IS NULL THEN 1 ELSE 0 END) AS untyped,
          SUM(CASE WHEN lifecycle_status = 'draft' THEN 1 ELSE 0 END) AS drafts,
+         SUM(CASE WHEN lifecycle_status NOT IN ('stable','draft','deprecated') THEN 1 ELSE 0 END) AS unknown_status,
          SUM(CASE WHEN source_type = 'librarian_inferred'
                    AND COALESCE(json_array_length(CASE WHEN json_valid(okf_verified) THEN okf_verified END), 0) = 0
                   THEN 1 ELSE 0 END) AS unverified
@@ -17,6 +18,7 @@ export class LintRepository extends BaseRepository {
     return {
       untypedFacts: Number(row?.untyped ?? 0),
       drafts: Number(row?.drafts ?? 0),
+      unknownStatus: Number(row?.unknown_status ?? 0),
       unverifiedInferred: Number(row?.unverified ?? 0),
     };
   }

@@ -49,7 +49,7 @@ const fact = await wiki.remember('user-123', {
 fact.id; // 'fact_…'
 ```
 
-Stores one mutable fact in one transaction, with no text-generation (LLM) call, and returns the stored row (`WikiFact`, with timestamps, defaults, `isStale` and `trustTier`). Use it when the host already knows the fact. To replace a fact, use [`supersede()`](/expo-llm-wiki/guides/temporal-facts/) so history is kept.
+Stores one mutable fact in one transaction, with no text-generation (LLM) call, and returns the stored row (`WikiFact`, with timestamps, defaults, `isStale` and `trustTier` — derived from current verification events, i.e. those at or after the fact's `generated.at`). Use it when the host already knows the fact. To replace a fact, use [`supersede()`](/expo-llm-wiki/guides/temporal-facts/) so history is kept.
 
 | Field | Type | Default |
 |---|---|---|
@@ -142,10 +142,10 @@ with a matching hash (`{ charCount }`), text stored under a stale hash
 | Method | Notes |
 |---|---|
 | `listDrafts(entityId, { limit?, cursor? }?)` | Returns `Promise<{ facts, nextCursor }>` |
-| `promoteDraft(entryId, entityId, { by })` | Makes the fact `stable`. `by: 'human:*'` gives the human-reviewed trust tier. |
-| `setLifecycleStatus(entryId, entityId, 'draft' \| 'stable' \| 'deprecated')` | |
-| `writeOkfTrust`, `writeOkfSources`, `setStaleAfter`, `setGeneratedBy` | OKF v0.2 trust and provenance fields. Each has a `…Task` variant. |
-| `lint(entityId)` | `Promise<{ danglingEdges, manifestViolations, untypedFacts, drafts, unverifiedInferred, sample }>` |
+| `promoteDraft(entryId, entityId, { by })` | Makes the fact `stable`. `by: 'human:*'` gives the human-reviewed trust tier — the verification is stamped with the write instant, so it is current until the next content write. |
+| `setLifecycleStatus(entryId, entityId, 'draft' \| 'stable' \| 'deprecated')` | Three-value input even for rows imported with a status outside the vocabulary — this is the documented way to clear one. |
+| `writeOkfTrust`, `writeOkfSources`, `setStaleAfter`, `setGeneratedBy` | OKF trust and provenance fields. Each has a `…Task` variant. |
+| `lint(entityId)` | `Promise<{ danglingEdges, manifestViolations, untypedFacts, nodeTypeViolations, drafts, unknownStatus, unverifiedInferred, sample }>` — `unknownStatus` counts live facts whose status is none of the three (hidden by `excludeDrafts`; see [Trust & provenance](/expo-llm-wiki/concepts/trust-and-provenance/)) |
 | `getInstructions(entityId)` | `Promise<{ ingest, librarian, heal, ontologyBackfill }>` effective system prompts |
 
 ## Outbox

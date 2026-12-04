@@ -3,6 +3,7 @@ import {
   deriveTrustTier,
   isStaleAfter,
   parseVerifiedFlexible,
+  parseSourcesFlexible,
   formatSourcesJson,
   formatVerifiedJson,
   latestVerified,
@@ -29,6 +30,50 @@ describe('deriveTrustTier', () => {
       ]),
     ).toBe('human-reviewed');
   });
+  // --- OKF v0.3 §5.3 currency window (spec okf-v03 §A2, ruling R2) ---
+  it('1-arg calls keep the sticky rule exactly (R2 regression)', () => {
+    expect(
+      deriveTrustTier([
+        { by: 'human:ahormati', at: '2026-01-01T00:00:00Z' },
+        { by: 'process:librarian', at: '2026-06-01T00:00:00Z' },
+      ]),
+    ).toBe('human-reviewed');
+    expect(deriveTrustTier([{ by: 'human:x' } as never])).toBe('human-reviewed'); // no at — sticky rule never read it
+  });
+  it('a human event current at/after generatedAt confers human-reviewed (>= comparison)', () => {
+    const gen = new Date('2026-06-01T00:00:00Z').getTime();
+    expect(deriveTrustTier([{ by: 'human:x', at: '2026-06-01T00:00:00Z' }], gen)).toBe('human-reviewed');
+    expect(deriveTrustTier([{ by: 'human:x', at: '2026-06-02T00:00:00Z' }], gen)).toBe('human-reviewed');
+  });
+  it('a human event before generatedAt stops counting after an agent rewrite (the §5.3 example)', () => {
+    const gen = new Date('2026-06-01T12:00:00Z').getTime(); // librarian rewrote at 12:00
+    expect(
+      deriveTrustTier(
+        [
+          { by: 'human:ahormati', at: '2026-06-01T10:00:00Z' }, // verified the old text
+          { by: 'process:llm-wiki', at: '2026-06-01T14:00:00Z' },
+        ],
+        gen,
+      ),
+    ).toBe('machine-confirmed');
+  });
+  it('an event whose at does not parse is ignored for tiering — unverified when nothing is current', () => {
+    const gen = new Date('2026-06-01T00:00:00Z').getTime();
+    expect(deriveTrustTier([{ by: 'human:x', at: 'not-a-date' }], gen)).toBe('unverified');
+    expect(deriveTrustTier([{ by: 'human:x', at: '2026-01-01T00:00:00' }, { by: 'process:y', at: '2026-06-02T00:00:00Z' }], gen)).toBe('machine-confirmed'); // offset-less
+  });
+  it('an unreadable generatedAt string means no event is current — the tier goes down to unverified', () => {
+    expect(deriveTrustTier([{ by: 'human:x', at: '2026-06-02T00:00:00Z' }], 'garbage')).toBe('unverified');
+    expect(deriveTrustTier([{ by: 'human:x', at: '2026-06-02T00:00:00Z' }], '2026-06-02T00:00:00')).toBe('unverified'); // offset-less
+  });
+  it('accepts a bare mapping for verified (§11.2 rule 2)', () => {
+    expect(deriveTrustTier({ by: 'human:x', at: '2026-01-01T00:00:00Z' })).toBe('human-reviewed');
+    expect(deriveTrustTier({ by: 'agent/a', at: '2026-01-01T00:00:00Z' })).toBe('machine-confirmed');
+  });
+  it('accepts a parseable generatedAt string', () => {
+    expect(deriveTrustTier([{ by: 'human:x', at: '2026-06-02T00:00:00Z' }], '2026-06-01T00:00:00Z')).toBe('human-reviewed');
+    expect(deriveTrustTier([{ by: 'human:x', at: '2026-05-02T00:00:00Z' }], '2026-06-01T00:00:00Z')).toBe('unverified');
+  });
 });
 
 describe('isStaleAfter', () => {
@@ -48,8 +93,31 @@ describe('isStaleAfter', () => {
     expect(isStaleAfter(t, t + 86_400_000)).toBe(true);
     expect(isStaleAfter(t, t - 1)).toBe(false);
   });
-  it('treats malformed string as never-stale (non-throwing)', () => {
-    expect(isStaleAfter('not-a-date', 1_700_000_000_000)).toBe(false);
+  it('empty and whitespace-only strings are absent — not stale (§11.2 rule 1)', () => {
+    expect(isStaleAfter('', 1_700_000_000_000)).toBe(false);
+    expect(isStaleAfter('  ', 1_700_000_000_000)).toBe(false);
+  });
+  it('an RFC 3339 date-time with offset compares as now >= cutoff (§5.5)', () => {
+    const cutoff = new Date('2026-01-01T12:00:00+05:30').getTime();
+    expect(isStaleAfter('2026-01-01T12:00:00+05:30', cutoff)).toBe(true);
+    expect(isStaleAfter('2026-01-01T12:00:00+05:30', cutoff - 1)).toBe(false);
+  });
+  it('a present-but-unparseable value is STALE — never fresh (§5.5)', () => {
+    expect(isStaleAfter('not-a-date', 1_700_000_000_000)).toBe(true);
+    expect(isStaleAfter('2026-01-01T00:00:00', 1_700_000_000_000)).toBe(true); // offset-less is invalid
+    expect(isStaleAfter(NaN, 1_700_000_000_000)).toBe(true);
+    expect(isStaleAfter(undefined as unknown as string, 1_700_000_000_000)).toBe(false); // absent
+  });
+  it('latestVerified ignores an offset-less at (never "latest")', () => {
+    expect(
+      latestVerified(
+        [
+          { by: 'a', at: '2026-01-01T00:00:00' }, // offset-less — invalid
+          { by: 'b', at: '2025-01-01T00:00:00Z' },
+        ],
+        0,
+      )?.by,
+    ).toBe('b');
   });
 });
 
@@ -67,6 +135,53 @@ describe('parseVerifiedFlexible', () => {
   });
   it('returns empty list for unrecognized shape', () => {
     expect(parseVerifiedFlexible('not-a-shape' as any)).toEqual([]);
+  });
+});
+
+// --- OKF v0.3 §A4: parseSourcesFlexible (spec okf-v03 §A4, refinement 26) ---
+describe('parseSourcesFlexible', () => {
+  it('wraps a bare mapping into a one-source list (§11.2 rule 2)', () => {
+    const mapping = { resource: 'https://example.com/a', title: 'Example' };
+    expect(parseSourcesFlexible(mapping)).toEqual({ sources: [mapping], ignored: 0 });
+  });
+  it('keeps list entries that are mappings with a non-empty string resource, in order', () => {
+    const a = { resource: 'https://example.com/a' };
+    const b = { resource: './facts/b.md', usage_count: 3 };
+    expect(parseSourcesFlexible([a, b])).toEqual({ sources: [a, b], ignored: 0 });
+  });
+  it('ignores and counts a string entry (§11.2 rule 3)', () => {
+    expect(parseSourcesFlexible(['https://example.com/a'])).toEqual({ sources: [], ignored: 1 });
+  });
+  it('ignores and counts an entry without resource (§5.1 REQUIRED)', () => {
+    expect(parseSourcesFlexible([{ title: 'no resource' }])).toEqual({ sources: [], ignored: 1 });
+  });
+  it('ignores and counts an entry whose resource is empty or not a string', () => {
+    expect(parseSourcesFlexible([{ resource: '' }])).toEqual({ sources: [], ignored: 1 });
+    expect(parseSourcesFlexible([{ resource: 42 }])).toEqual({ sources: [], ignored: 1 });
+  });
+  it('counts every ignored entry in a mixed list', () => {
+    const good = { resource: 'https://example.com/a' };
+    expect(parseSourcesFlexible(['x', good, { title: 'n' }, null, good])).toEqual({
+      sources: [good, good],
+      ignored: 3,
+    });
+  });
+  it('a bare mapping without a valid resource is the one item — ignored and counted', () => {
+    expect(parseSourcesFlexible({ title: 'no resource' })).toEqual({ sources: [], ignored: 1 });
+  });
+  it('keeps the full entry object — extras are not stripped (refinement 47)', () => {
+    const entry = { resource: 'https://example.com/a', x_custom: 'kept' };
+    const { sources } = parseSourcesFlexible([entry]);
+    expect(sources[0]).toBe(entry);
+  });
+  it('[] stays empty', () => {
+    expect(parseSourcesFlexible([])).toEqual({ sources: [], ignored: 0 });
+  });
+  it('null / undefined / non-object shapes are absent — nothing ignored', () => {
+    expect(parseSourcesFlexible(null)).toEqual({ sources: [], ignored: 0 });
+    expect(parseSourcesFlexible(undefined)).toEqual({ sources: [], ignored: 0 });
+    expect(parseSourcesFlexible('junk' as any)).toEqual({ sources: [], ignored: 0 });
+    expect(parseSourcesFlexible(42 as any)).toEqual({ sources: [], ignored: 0 });
   });
 });
 

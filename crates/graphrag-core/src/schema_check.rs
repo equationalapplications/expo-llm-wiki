@@ -14,10 +14,17 @@ use crate::error::GraphragError;
 use rusqlite::Transaction;
 
 /// packages/core `CURRENT_SCHEMA_VERSION` (packages/core/src/db/migrations.ts,
-/// derived there from the last migration; core 9.14.x ran schema 17; v18 adds the entries_deleted_idx index and the prior_valid_to and derived_events columns; v19 adds events.forgotten_at and events_forgotten_idx).
+/// derived there from the last migration; core 9.14.x ran schema 17; v18 adds the entries_deleted_idx index and the prior_valid_to and derived_events columns; v19 adds events.forgotten_at and events_forgotten_idx; v20 adds the stale_after_raw and okf_extra columns on entries and tasks — specs/okf-v03 §F).
 /// Kept in lockstep by the parity test (tests/schema_parity.rs), which parses
 /// the migrations file and fails if this pin ever falls behind or ahead.
-pub const REQUIRED_SCHEMA_VERSION: i64 = 19;
+pub const REQUIRED_SCHEMA_VERSION: i64 = 20;
+
+// Diverges from core v0.3 read rules (specs/okf-v03): `hydrate` ignores
+// `stale_after_raw` (raw-stale reads fresh here, never-fresh in core §13.2)
+// and derives trust tiers without the `generated_by`/`updated_at` currency
+// check (§A2/§B11). Scoped out by the spec ("unused experiment… noted for a
+// future cleanup"); tracked in #506 — do not trust this crate's tier/stale
+// projections against v20 stores until that lands.
 
 /// Required columns of `{prefix}entries` (schema.ts, verbatim names).
 const REQUIRED_ENTRIES_COLUMNS: &[&str] = &[

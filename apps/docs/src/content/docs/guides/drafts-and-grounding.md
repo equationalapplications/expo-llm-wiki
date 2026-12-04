@@ -9,6 +9,11 @@ sidebar:
 
 A fact with `lifecycle_status: 'draft'` is unreviewed. Drafts are **visible by default**.
 
+`excludeDrafts` has one definition: a fact passes when its `lifecycle_status` is `stable` or
+`deprecated`. That covers imported bundles too — a bundle can carry a `status` outside the
+vocabulary (the raw value is stored verbatim, not coerced), and under `excludeDrafts` such a fact
+is hidden along with drafts, though default reads return it with its raw value.
+
 ```ts
 // Hide drafts for one call…
 await wiki.read('user-1', 'deploy process', { excludeDrafts: true });
@@ -18,10 +23,13 @@ await wiki.traverseGraph('user-1', { sourceId, excludeDrafts: true });
 createWiki(db, { llmProvider, config: { excludeDrafts: true } });
 ```
 
-- Drafts are removed **before** the `maxResults`, `tierFloors`, and pre-filter cuts, so they
-  never take a slot from a reviewed fact.
+- Drafts (and unknown statuses) are removed **before** the `maxResults`, `tierFloors`, and
+  pre-filter cuts, so they never take a slot from a reviewed fact.
 - In traversal, a draft is a dead end. The anchor fact is always returned.
 - Status is read from SQLite on every call, so a promotion takes effect immediately.
+- An excluded row is never invisible: `lint(entityId).unknownStatus` counts live facts whose
+  status is none of the three, and `setLifecycleStatus(id, entityId, 'stable')` restores one.
+  `promoteDraft` does not apply — it matches `draft` only.
 
 ### Review workflow
 

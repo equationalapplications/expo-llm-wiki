@@ -185,6 +185,35 @@ describe('TaskRepository', () => {
       expect(outboxRows[0].operation).toBe('UPDATE');
     });
 
+    it('an existing-row update reports the stored (NULL) okf metadata in the payload, never caller values (review 2026-12-04)', async () => {
+      const task = makeTask({ id: 'task_meta' });
+      await db.withTransactionAsync(async () => {
+        await repo.upsert(task, db);
+      });
+      await db.runAsync(`DELETE FROM ${PREFIX}outbox`);
+
+      // The caller claims okf metadata the stored row does not carry (NULL columns).
+      const claimed = { ...task, description: 'Updated', okf_extra: { spoof: 'x' }, stale_after_raw: 'spoof' } as any;
+      await db.withTransactionAsync(async () => {
+        await repo.upsert(claimed, db);
+      });
+
+      const row = await db.getFirstAsync<any>(`SELECT payload FROM ${PREFIX}outbox WHERE operation = 'UPDATE'`);
+      const payload = JSON.parse(row!.payload) as Record<string, unknown>;
+      expect(payload.okf_extra).toBeNull();
+      expect(payload.stale_after_raw).toBeNull();
+    });
+
+    it('upsert binds the updatedAt param as updated_at in place of its own clock read (§C5 shared write instant)', async () => {
+      const T = 1_700_000_000_000;
+      const task = makeTask({ id: 'task_shared_instant' });
+      await db.withTransactionAsync(async () => {
+        await repo.upsert(task, db, T);
+      });
+      const rows = await db.getAllAsync(`SELECT updated_at FROM ${PREFIX}tasks WHERE id = ?`, [task.id]);
+      expect(Number(rows[0].updated_at)).toBe(T);
+    });
+
     it('updates existing task using ON CONFLICT without changing created_at', async () => {
       const task = makeTask({ id: 'task_conflict', description: 'Original' });
       await db.withTransactionAsync(async () => {
@@ -353,5 +382,69 @@ describe('TaskRepository', () => {
       const found = await repo.findById('task_no_okf');
       expect(found?.okf_type).toBeNull();
     });
+  });
+});
+
+// T8 added the v20 columns and the INSERT bindings; T15 owns the SET-clause
+// policy and wires the §B3 read rule into hydration. These tests pin the
+// task-side round-trip (T8 review carry-over) and the import/engine split:
+// import replaces both columns (dump authoritative), the engine's in-place
+// `upsert` preserves them (§C3).
+describe('TaskRepository OKF v0.3 columns (specs/okf-v03 §B8, §B3, §C3)', () => {
+  let db: ReturnType<typeof openTestDatabase>;
+  let outbox: OutboxRepository;
+  let repo: TaskRepository;
+
+  beforeEach(async () => {
+    db = openTestDatabase();
+    await setupTaskDatabase(db);
+    outbox = new OutboxRepository(db, PREFIX, true);
+    repo = new TaskRepository(db, PREFIX, outbox);
+  });
+
+  it('upsertForImport round-trips stale_after_raw and okf_extra', async () => {
+    const task = makeTask({ id: 'task_v03', stale_after_raw: 'garbage', okf_extra: { 'x-note': 'keep' } });
+    await db.withTransactionAsync(async (tx) => {
+      await repo.upsertForImport(task, tx);
+    });
+
+    const [found] = await repo.findAllByEntityId('entity1');
+    expect(found.stale_after_raw).toBe('garbage');
+    expect(found.okf_extra).toEqual({ 'x-note': 'keep' });
+  });
+
+  it('upsertForImport overwrites both columns on conflict; engine upsert preserves them', async () => {
+    await db.withTransactionAsync(async (tx) => {
+      await repo.upsertForImport(makeTask({ id: 'task_set', stale_after_raw: 'old-raw', okf_extra: { old: 1 } }), tx);
+    });
+    await db.withTransactionAsync(async (tx) => {
+      await repo.upsertForImport(makeTask({ id: 'task_set', stale_after_raw: null, okf_extra: { fresh: 2 } }), tx);
+    });
+
+    let stored = await db.getFirstAsync<{ stale_after_raw: string | null; okf_extra: string | null }>(
+      `SELECT stale_after_raw, okf_extra FROM ${PREFIX}tasks WHERE id = 'task_set'`,
+    );
+    expect(stored?.stale_after_raw).toBeNull();
+    expect(JSON.parse(stored?.okf_extra ?? 'null')).toEqual({ fresh: 2 });
+
+    // §C3: an in-place engine write that carries neither column leaves both
+    // as import stored them.
+    await db.withTransactionAsync(async () => {
+      await repo.upsert({ ...makeTask({ id: 'task_set', description: 'Rewritten' }) }, db);
+    });
+    stored = await db.getFirstAsync<{ stale_after_raw: string | null; okf_extra: string | null }>(
+      `SELECT stale_after_raw, okf_extra FROM ${PREFIX}tasks WHERE id = 'task_set'`,
+    );
+    expect(stored?.stale_after_raw).toBeNull();
+    expect(JSON.parse(stored?.okf_extra ?? 'null')).toEqual({ fresh: 2 });
+  });
+
+  it('§B3 read rule: a non-null stale_after_raw hydrates isStale true (never fresh, §5.5)', async () => {
+    await db.withTransactionAsync(async () => {
+      await repo.upsert(makeTask({ id: 'task_raw', stale_after_raw: 'unreadable' }), db);
+    });
+
+    const found = await repo.findById('task_raw');
+    expect(found?.isStale).toBe(true);
   });
 });

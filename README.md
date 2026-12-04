@@ -19,7 +19,7 @@
 
 Core LLM Wiki is a family of cross-platform TypeScript packages for long-term LLM memory, built on SQLite. It turns raw conversation logs and documents into a structured knowledge base of facts, tasks and graph edges, with fact extraction, semantic search and memory pruning. It runs wherever your app runs: Expo, React Native, the browser, or Node.js.
 
-> Inspired by [Andrej Karpathy's LLM Wiki memory spec](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f). Supports [Open Knowledge Format (OKF) v0.2](https://github.com/GoogleCloudPlatform/knowledge-catalog/tree/main/okf) import and export.
+> Inspired by [Andrej Karpathy's LLM Wiki memory spec](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f). Supports [Open Knowledge Format (OKF) v0.1–v0.3](https://github.com/open-knowledge-format/open-knowledge-format) import and export.
 
 **📖 Full documentation: [equationalapplications.github.io/expo-llm-wiki](https://equationalapplications.github.io/expo-llm-wiki/)**. It has quickstarts, guides, recipes and the complete API reference.
 
@@ -71,7 +71,7 @@ Follow the quickstart for your platform to create `wiki`: [Expo](https://equatio
 | [`@equationalapplications/expo-llm-wiki`](packages/expo) | Core plus `expo-sqlite`, `expo-crypto` and React hooks | [expo](https://equationalapplications.github.io/expo-llm-wiki/packages/expo/) |
 | [`@equationalapplications/react-llm-wiki`](packages/react) | React hooks and provider for web apps | [react](https://equationalapplications.github.io/expo-llm-wiki/packages/react/) |
 | [`@equationalapplications/core-llm-tools`](packages/core-llm-tools) | Gemini tool schemas and a capability-scoped injector | [core-llm-tools](https://equationalapplications.github.io/expo-llm-wiki/packages/core-llm-tools/) |
-| [`@equationalapplications/core-okf`](packages/okf) | Zero-dependency OKF v0.1 and v0.2 primitives | [core-okf](https://equationalapplications.github.io/expo-llm-wiki/packages/core-okf/) |
+| [`@equationalapplications/core-okf`](packages/okf) | Zero-dependency OKF v0.1–v0.3 primitives | [core-okf](https://equationalapplications.github.io/expo-llm-wiki/packages/core-okf/) |
 | [`@equationalapplications/schema-org-llm-wiki`](packages/schema-org) | Curated schema.org ontology manifest (data only) | [ontologies](https://equationalapplications.github.io/expo-llm-wiki/packages/ontologies/) |
 | [`@equationalapplications/schema-software-org`](packages/schema-software-org) | Software-organization ontology manifest (data only) | [ontologies](https://equationalapplications.github.io/expo-llm-wiki/packages/ontologies/) |
 | [`@equationalapplications/prisma-outbox`](packages/prisma-outbox) | Sync SQLite outbox events to a Prisma database | [guide](https://equationalapplications.github.io/expo-llm-wiki/guides/prisma-outbox/) |

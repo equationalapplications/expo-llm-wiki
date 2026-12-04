@@ -44,12 +44,15 @@ describe('parseFrontmatter: flow mappings', () => {
     const fm = parseFrontmatter(yaml).frontmatter;
     expect(fm.executor).toEqual({ resource: 'bq://x', receipt: ['job_id', 'executed_sql', 'result'] });
   });
-  it('preserves the key with a null value when an unquoted anchor/alias appears inside a flow mapping (does not throw, never expands)', () => {
-    // Anchor inside the flow value: must be rejected as opaque — never expand.
+  it('rejects an anchor inside a flow mapping to issues only — never raw, never frontmatter (does not throw, never expands)', () => {
+    // Anchor inside the flow value: must be rejected as opaque — never expand,
+    // and never re-emitted (spec §A3e replaces the old key-with-null contract).
     const yaml = `---\ntype: fact\nbad: { ref: &anchor "x" }\n---\n`;
     expect(() => parseFrontmatter(yaml)).not.toThrow();
-    const fm = parseFrontmatter(yaml).frontmatter;
-    expect(fm.bad).toBeNull();
+    const { frontmatter, raw, issues } = parseFrontmatter(yaml);
+    expect('bad' in frontmatter).toBe(false);
+    expect('bad' in raw).toBe(false);
+    expect(issues).toEqual([{ key: 'bad', reason: 'anchor_or_alias' }]);
   });
   it('does NOT reject a value merely because a quoted string contains & or *', () => {
     // A resource URL's query string is not an anchor/alias. The anchor/alias scan
@@ -58,12 +61,13 @@ describe('parseFrontmatter: flow mappings', () => {
     const fm = parseFrontmatter(yaml).frontmatter;
     expect(fm.sources).toEqual([{ resource: 'https://example.com/a?p=1&q=2*x' }]);
   });
-  it('preserves the key with a null value on two-or-more-level nesting (beyond the one-level rule)', () => {
+  it('hands a flow mapping nested past the one-level rule back as raw with a malformed issue (no key-with-null)', () => {
     const yaml = `---\ntype: fact\nnested: { a: { b: { c: 1 } } }\n---\n`;
     expect(() => parseFrontmatter(yaml)).not.toThrow();
-    const fm = parseFrontmatter(yaml).frontmatter;
-    expect('nested' in fm).toBe(true);
-    expect(fm.nested).toBeNull();
+    const { frontmatter, raw, issues } = parseFrontmatter(yaml);
+    expect('nested' in frontmatter).toBe(false);
+    expect(raw.nested).toBe('nested: { a: { b: { c: 1 } } }');
+    expect(issues).toEqual([{ key: 'nested', reason: 'malformed' }]);
   });
 });
 

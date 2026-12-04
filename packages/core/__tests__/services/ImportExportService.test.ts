@@ -306,6 +306,37 @@ describe('ImportExportService', () => {
         }),
       );
     });
+
+    it('imports a plain ≤0.2-style dump unchanged: no okf diagnostics, NULL new columns', async () => {
+      const onDiagnostic = vi.fn();
+      const service = new ImportExportService(
+        mockDb,
+        mockEntryRepo,
+        mockTaskRepo,
+        mockEventRepo,
+        mockEdgeRepo,
+        mockMetadataRepo,
+        mockSearchService,
+        mockJobManager,
+        mockEmbeddingService,
+        { onDiagnostic },
+      );
+
+      // §B12 (spec okf-v03): a dump carrying none of the v0.3 fields stores
+      // NULL in both new columns — replace semantics — and emits nothing.
+      await service.importDump(mockDump);
+
+      const upserted = mockEntryRepo.upsertForImport.mock.calls[0][0];
+      expect(upserted.okf_extra).toBeNull();
+      expect(upserted.stale_after_raw).toBeNull();
+      expect(upserted.lifecycle_status).toBe('stable');
+      expect(onDiagnostic).not.toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'okf_extra_invalid' }),
+      );
+      expect(onDiagnostic).not.toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'okf_bundle_metadata_invalid' }),
+      );
+    });
   });
 
   describe('Importing: Blobs and Vectors', () => {

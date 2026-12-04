@@ -464,6 +464,31 @@ export const MIGRATIONS: Migration[] = [
       await createEventsForgottenIndex(db, prefix);
     },
   },
+  {
+    version: 20,
+    description: 'OKF v0.3: nullable stale_after_raw (unparseable wire stale_after, verbatim) and okf_extra (unmapped frontmatter keys, JSON) on entries and tasks (specs/okf-v03 §F)',
+    run: async (db, prefix) => {
+      // ALTER TABLE ADD COLUMN must run outside any explicit transaction —
+      // same constraint as v2/v3/v5/v7/v8/v10/v11/v13/v16. Idempotent PRAGMA
+      // guard (v10 pattern), both tables. No indexes: verbatim/JSON columns
+      // with no filter queries (spec §F). No backfill: NULL = nothing to
+      // preserve — facts stored before this release carry no raw leftover and
+      // no unmapped keys.
+      for (const table of ['entries', 'tasks'] as const) {
+        const cols = await db.getAllAsync<{ name: string }>(
+          `PRAGMA table_info(${prefix}${table})`
+        );
+        const existing = new Set(cols.map((c) => c.name));
+        const adds: Array<[string, string]> = [
+          ['stale_after_raw', `ALTER TABLE ${prefix}${table} ADD COLUMN stale_after_raw TEXT`],
+          ['okf_extra', `ALTER TABLE ${prefix}${table} ADD COLUMN okf_extra TEXT`],
+        ];
+        for (const [name, sql] of adds) {
+          if (!existing.has(name)) await db.execAsync(sql);
+        }
+      }
+    },
+  },
 ];
 
 /**

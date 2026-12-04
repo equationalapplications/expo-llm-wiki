@@ -11,6 +11,18 @@ import type { SystemOneConfig } from '../config/systemOne';
 export const DEFAULT_LIBRARIAN_STRATEGY = 'ops' as const;
 export const DEFAULT_MAINTENANCE_MODE = 'deferred' as const;
 
+/**
+ * The actor the engine stamps on content it authors itself (specs/okf-v03
+ * §C1, refinement 14g). Engine-authored write sites set this beside the write
+ * when the row would otherwise carry no actor; a stored actor — explicit or
+ * imported foreign — is never overwritten (the upserts' COALESCE keeps it,
+ * and the §C4 downgrades bind the same COALESCE). Host-authored paths
+ * (`remember()`, host `supersede()` replacement, `WriteService`, host
+ * `upsertGraph`) never stamp: stamping them would falsely assert engine
+ * authorship of host text.
+ */
+export const ENGINE_ACTOR = 'process:llm-wiki' as const;
+
 export function resolveLibrarianStrategy(config: WikiConfig | undefined): 'legacy' | 'ops' {
   return config?.librarian?.strategy ?? DEFAULT_LIBRARIAN_STRATEGY;
 }

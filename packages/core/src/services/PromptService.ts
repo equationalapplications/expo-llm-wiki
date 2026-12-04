@@ -330,7 +330,10 @@ export class PromptService {
     // clipped body, and the corpus is built from exactly what this prompt
     // shows (spec §6.3, rev 7). A placeholder template shows a source only
     // when it places that source's placeholder. lifecycle_status decides
-    // corpus membership but is never shown to the model.
+    // corpus membership but is never shown to the model: an anchor whose
+    // status is present and neither `stable` nor `deprecated` is left out
+    // (spec §B4 reads); a status absent from the row (the anchor read
+    // without the column) is treated as today.
     const healGrounding = this.groundingFor('heal');
     const promptAnchors = healGrounding ? effectiveAnchors.map(toGroundingAnchor) : effectiveAnchors;
     const eventsShown = !usesPlaceholders || hasRecentEvents;
@@ -341,7 +344,7 @@ export class PromptService {
           ...(anchorsShown
             ? effectiveAnchors
                 .map((a, i) => ({ status: (a as { lifecycle_status?: unknown } | null)?.lifecycle_status, shown: promptAnchors[i] }))
-                .filter((x) => x.status !== 'draft')
+                .filter((x) => x.status === undefined || x.status === 'stable' || x.status === 'deprecated')
                 .map((x) => (x.shown as { body?: unknown } | null)?.body)
             : []),
         ])

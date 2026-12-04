@@ -2,9 +2,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { OkfFile } from '@equationalapplications/core-okf';
+import { parseRootIndexMd, type OkfFile } from '@equationalapplications/core-okf';
 import { formatOkfBundle } from '../src/utils/formatOkfBundle';
 import { parseOkfBundle } from '../src/utils/parseOkfBundle';
+import type { MemoryDump } from '../src/types';
 
 const FIXTURES_ROOT = path.resolve(__dirname, '../../okf/fixtures');
 
@@ -17,7 +18,7 @@ function walkMd(dir: string, prefix = ''): string[] {
   });
 }
 
-function loadFixture(name: 'golden-v1' | 'golden-v2' | 'legacy-profile-0'): OkfFile[] {
+function loadFixture(name: 'golden-v1' | 'golden-v2' | 'golden-v3' | 'edited-v3' | 'legacy-profile-0'): OkfFile[] {
   const root = path.join(FIXTURES_ROOT, name);
   return walkMd(root).map(rel => ({
     path: rel,
@@ -135,12 +136,18 @@ describe('OKF profile conformance — golden-v2', () => {
     const attested = bundle.facts.find((f) => f.id === 'f_attested')!;
     expect(attested.okf_type).toBe('Attested Computation');
     expect(attested.source_type).toBe('immutable_document');
-    // `runtime`, `parameters`, `computation`, `executor`, `attester` are NOT
-    // preserved (spec §2.9 — `WikiFact` has no opaque-passthrough column for
-    // unrecognized frontmatter keys; this is a known, accepted v0.2 limitation,
-    // not something the round-trip test below verifies or should be expected
-    // to pass). Only the fields `WikiFact` actually has columns for — status,
-    // generated, verified, stale_after, sources, usage_window — round-trip.
+    // §B8 (refinement 14b): the §10.2 Attested Computation keys have no
+    // dedicated column, so they pass through `okf_extra` — the formerly
+    // accepted v0.2 §2.9 loss is fixed, on every bundle version. `generated`
+    // carries only `by`/`at`, so the reserved `generated` slot stays empty
+    // and the extras object is exactly the five §10.2 keys.
+    expect(attested.okf_extra).toEqual({
+      runtime: 'bigquery',
+      parameters: [{ name: 'month', type: 'string', required: true }],
+      computation: './queries/monthly_revenue.sql',
+      executor: { resource: 'bq://finance-prod', receipt: ['job_id', 'executed_sql', 'result'] },
+      attester: { resource: 'human:controller@finance.example.com' },
+    });
 
     const stale = bundle.facts.find((f) => f.id === 'f_stale')!;
     expect(stale.stale_after).toBe(new Date('2025-01-01T00:00:00Z').getTime());
@@ -215,5 +222,197 @@ describe('OKF profile conformance — golden-v2', () => {
       expect(/^\s*&[\w-]+|[^\s]&[\w-]+/.test(f.content), `anchor in ${f.path}`).toBe(false);
       expect(/(^|[^\s])\*[\w-]+/.test(f.content), `alias in ${f.path}`).toBe(false);
     }
+  });
+});
+
+describe('OKF bundle metadata round-trip (§B7)', () => {
+  /** A single-entity bundle whose root index carries two scalar metadata keys and one raw handback. */
+  const metaFiles = (): OkfFile[] => [
+    {
+      path: 'index.md',
+      content: [
+        '---',
+        'okf_version: 0.2',
+        'profile: llm-wiki/2',
+        'team: alpha',
+        'x-generator: hand',
+        'description: >',
+        '  A folded description',
+        '  continued here.',
+        '---',
+        '',
+        '## Entities',
+        '',
+        '* [demo](entities/demo/index.md)',
+        '',
+      ].join('\n'),
+    },
+    { path: 'entities/demo/index.md', content: 'Demo entity summary prose.\n' },
+  ];
+
+  const rootIndexOf = (files: OkfFile[]): string =>
+    files.find((f) => f.path === 'index.md')!.content;
+
+  it('parse copies root-index metadata onto the entity beside summary, raw slot included', () => {
+    const dump = parseOkfBundle('demo', metaFiles());
+    const bundle = dump.entities.demo;
+    expect(bundle.summary).toBe('Demo entity summary prose.');
+    expect(bundle.bundleMetadata).toEqual({
+      team: 'alpha',
+      'x-generator': 'hand',
+      'x-llm-wiki-raw': {
+        description: 'description: >\n  A folded description\n  continued here.',
+      },
+    });
+  });
+
+  it('format emits the record on the bundle-root index for every profile (MUST is not version-gated)', () => {
+    for (const profile of ['llm-wiki/1', 'llm-wiki/2'] as const) {
+      const { files } = formatOkfBundle(parseOkfBundle('demo', metaFiles()), { profile });
+      const root = parseRootIndexMd(rootIndexOf(files));
+      expect(root.metadata).toEqual({ team: 'alpha', 'x-generator': 'hand' });
+    }
+  });
+
+  it('strips the reserved raw slot on /1 and /2 export (owner note 1) while scalar keys ride', () => {
+    const { files } = formatOkfBundle(parseOkfBundle('demo', metaFiles()), { profile: 'llm-wiki/2' });
+    const content = rootIndexOf(files);
+    expect(content).toContain('team: alpha');
+    expect(content).not.toContain('x-llm-wiki-raw');
+    expect(content).not.toContain('A folded description');
+  });
+
+  it('a record left empty emits no frontmatter keys (golden fixtures carry only builder-owned keys)', () => {
+    const dump = parseOkfBundle('demo', loadFixture('golden-v2'));
+    expect(dump.entities.demo.bundleMetadata).toEqual({});
+    const { files } = formatOkfBundle(dump);
+    expect(parseRootIndexMd(rootIndexOf(files)).metadata).toEqual({});
+  });
+
+  it('a multi-entity dump without an override emits none', () => {
+    const dump: MemoryDump = {
+      generatedAt: 0,
+      entities: {
+        a: { facts: [], tasks: [], events: [], edges: [], bundleMetadata: { team: 'a' } },
+        b: { facts: [], tasks: [], events: [], edges: [], bundleMetadata: { team: 'b' } },
+      },
+    };
+    const { files } = formatOkfBundle(dump);
+    expect(parseRootIndexMd(rootIndexOf(files)).metadata).toEqual({});
+  });
+
+  it('the top-level dump.bundleMetadata override wins over entity records', () => {
+    const dump: MemoryDump = {
+      generatedAt: 0,
+      bundleMetadata: { override: 'yes' },
+      entities: {
+        a: { facts: [], tasks: [], events: [], edges: [], bundleMetadata: { team: 'a' } },
+        b: { facts: [], tasks: [], events: [], edges: [] },
+      },
+    };
+    const { files } = formatOkfBundle(dump);
+    expect(parseRootIndexMd(rootIndexOf(files)).metadata).toEqual({ override: 'yes' });
+  });
+});
+
+describe('OKF profile conformance — golden-v3 (§B8/§B3 export round-trip, plan T19 scope)', () => {
+  /** The fidelity projection this task owns; the §B9 wire-projection rows land with T20. */
+  const rowProjection = (f: {
+    id: string;
+    okf_type?: string | null;
+    title?: string;
+    lifecycle_status?: unknown;
+    stale_after?: number | null;
+    stale_after_raw?: string | null;
+    generated_by?: string | null;
+    okf_extra?: Record<string, unknown> | null;
+    okf_verified?: unknown;
+    okf_sources?: unknown;
+    superseded_by?: string | null;
+  }) => ({
+    id: f.id,
+    okf_type: f.okf_type,
+    title: f.title,
+    lifecycle_status: f.lifecycle_status,
+    stale_after: f.stale_after,
+    stale_after_raw: f.stale_after_raw,
+    generated_by: f.generated_by,
+    okf_extra: f.okf_extra,
+    okf_verified: f.okf_verified,
+    okf_sources: f.okf_sources,
+    superseded_by: f.superseded_by,
+  });
+
+  it('round-trips losslessly across the fidelity table', () => {
+    const imported = parseOkfBundle('demo', loadFixture('golden-v3'));
+    const a = imported.entities.demo;
+
+    // The fixture's own import covers the fidelity rows this task emits.
+    const extrasFact = a.facts.find((f) => f.id === 'f_extra')!;
+    expect(extrasFact.okf_extra).toEqual({ description: 'Financial reporting domain notes from the close process.', 'x-review-cycle': 14 });
+    expect(extrasFact.okf_verified?.[1]).toEqual({ by: 'process:close-check', at: '2026-11-21T02:00:00Z', 'x-run': 'close-2026-11' });
+    expect(extrasFact.okf_sources?.[0]).toEqual({ resource: 'https://example.com/methodology', 'x-checked': '2026-11-01' });
+
+    const teamFact = a.facts.find((f) => f.id === 'f_team')!;
+    expect(teamFact.okf_verified?.[0]?.by).toBe('team:finance');
+
+    const freshness = a.facts.find((f) => f.id === 'f_freshness')!;
+    expect(freshness.stale_after).toBe(new Date('2026-09-23T18:00:00Z').getTime());
+    expect(freshness.stale_after_raw).toBeNull();
+
+    const wip = a.facts.find((f) => f.id === 'f_wip')!;
+    expect(wip.lifecycle_status).toBe('wip');
+    expect(wip.stale_after).toBeNull();
+    expect(wip.stale_after_raw).toBe('2026-13-45');
+
+    expect(a.bundleMetadata).toEqual({
+      title: 'Demo v0.3 conformance bundle',
+      description: 'Serializer-output conformance bundle for the llm-wiki/3 profile.',
+    });
+
+    // The default profile is llm-wiki/3 now (plan T19's flip).
+    const { files } = formatOkfBundle(imported);
+    const rootIndex = parseRootIndexMd(files.find((f) => f.path === 'index.md')!.content);
+    expect(rootIndex.okf_version).toBe('0.3');
+    expect(rootIndex.profile).toBe('llm-wiki/3');
+    expect(rootIndex.metadata).toEqual(a.bundleMetadata);
+
+    const reimported = parseOkfBundle('demo', files);
+    const b = reimported.entities.demo;
+
+    expect(b.facts.map(rowProjection)).toEqual(a.facts.map(rowProjection));
+    expect(b.tasks.map((t) => ({ id: t.id, lifecycle_status: t.lifecycle_status, status: t.status, generated_by: t.generated_by })))
+      .toEqual(a.tasks.map((t) => ({ id: t.id, lifecycle_status: t.lifecycle_status, status: t.status, generated_by: t.generated_by })));
+    // `/`-rooted (f_successor's Related link) and relative links produce identical edges.
+    expect(b.edges.map((e) => [e.source_id, e.target_id, e.edge_type].sort().join('|')).sort())
+      .toEqual(a.edges.map((e) => [e.source_id, e.target_id, e.edge_type].sort().join('|')).sort());
+    expect(b.summary).toBe(a.summary);
+    expect(b.bundleMetadata).toEqual(a.bundleMetadata);
+    expect(b.events.map((e) => ({ id: e.id, event_type: e.event_type, summary: e.summary, related_entry_id: e.related_entry_id })))
+      .toEqual(a.events.map((e) => ({ id: e.id, event_type: e.event_type, summary: e.summary, related_entry_id: e.related_entry_id })));
+
+    // §B9 rows (f_superseded, f_expired): the wire pair restores the stored
+    // lifecycle (`stable`) and the path-form `superseded_by` resolves to the
+    // successor's entry id. This describe runs on the real clock and the
+    // fixture ends are fixed 2026 dates — already past — so the re-export
+    // projects the pair again (`status: deprecated` +
+    // `x-llm-wiki-lifecycle: stable`), and the re-import restores `stable`
+    // once more: the fidelity line above proves the full reversibility on
+    // fixture data. The expired archive carries no `superseded_by`.
+    const superseded = b.facts.find((f) => f.id === 'f_superseded')!;
+    expect(superseded.lifecycle_status).toBe('stable');
+    expect(superseded.superseded_by).toBe('f_successor');
+    expect(superseded.okf_extra).toBeUndefined();
+    const exportedSuperseded = files.find((f) => f.path.endsWith('f_superseded.md'))!.content;
+    expect(exportedSuperseded).toContain('superseded_by: /entities/demo/facts/f_successor.md');
+    expect(exportedSuperseded).toContain('status: deprecated');
+    expect(exportedSuperseded).toContain('x-llm-wiki-lifecycle: stable');
+    const expired = b.facts.find((f) => f.id === 'f_expired')!;
+    expect(expired.lifecycle_status).toBe('stable');
+    const exportedExpired = files.find((f) => f.path.endsWith('f_expired.md'))!.content;
+    expect(exportedExpired).toContain('status: deprecated');
+    expect(exportedExpired).toContain('x-llm-wiki-lifecycle: stable');
+    // No supersession key in the frontmatter (the fixture body names it).
+    expect(exportedExpired).not.toMatch(/^superseded_by:/m);
   });
 });

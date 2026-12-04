@@ -8,6 +8,15 @@ export function entitySummaryMetaKey(entityId: string): string {
 }
 
 /**
+ * Meta-table key for an entity's OKF bundle-metadata record (§B7): the
+ * root-index frontmatter round-trip, persisted beside
+ * `entity_summary:${entityId}` and wiped with it (§D).
+ */
+export function bundleMetadataMetaKey(entityId: string): string {
+  return `okf_bundle_metadata:${entityId}`;
+}
+
+/**
  * The op-based librarian's high-water mark on the `events` table. Stored
  * alongside `memory_checkpoint` / `heal_checkpoint` so an entity's
  * maintenance state stays in one row. See spec 2026-09-29 §4.1.

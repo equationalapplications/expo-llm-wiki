@@ -33,4 +33,15 @@ describe('parseConcept', () => {
     const { body } = parseConcept(doc);
     expect(body).toBe('line one\nline two\nline three');
   });
+
+  it('passes raw and issues through from parseFrontmatter (§A3d)', () => {
+    const { frontmatter, body, raw, issues } = parseConcept(
+      '---\ntype: fact\ndesc: |\n  line one\nstatus: kept\n---\n\nBody text',
+    );
+    expect(frontmatter.status).toBe('kept');
+    expect(frontmatter.desc).toBeUndefined();
+    expect(raw.desc).toBe('desc: |\n  line one');
+    expect(issues).toEqual([{ key: 'desc', reason: 'block_scalar' }]);
+    expect(body).toBe('Body text');
+  });
 });

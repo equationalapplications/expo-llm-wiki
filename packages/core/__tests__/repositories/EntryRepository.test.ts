@@ -96,6 +96,21 @@ describe('EntryRepository', () => {
     expect(Number(rows[0].updated_at)).toBeGreaterThanOrEqual(before);
   });
 
+  it('upsert binds the internal at as updated_at in place of its own clock read (§C5 shared write instant)', async () => {
+    const T = 1_700_000_000_000;
+    const fact = makeFact({
+      generated_by: 'process:llm-wiki',
+      okf_verified: [{ by: 'machine:grounding', at: new Date(T).toISOString() }],
+      last_verified_at: T,
+      last_verified_by: 'machine:grounding',
+    });
+    await db.withTransactionAsync(async () => {
+      await repo.upsert(fact, db, T);
+    });
+    const rows = await db.getAllAsync(`SELECT updated_at FROM llm_wiki_entries WHERE id = ?`, [fact.id]);
+    expect(Number(rows[0].updated_at)).toBe(T);
+  });
+
   it('softDelete sets deleted_at and updated_at', async () => {
     const fact = makeFact();
     await db.withTransactionAsync(async () => {
@@ -311,5 +326,154 @@ describe('EntryRepository with OutboxRepository', () => {
       expect(spy).not.toHaveBeenCalled();
       spy.mockRestore();
     });
+  });
+});
+
+describe('EntryRepository OKF v0.3 columns (specs/okf-v03 §F, §B11)', () => {
+  let db: ReturnType<typeof openTestDatabase>;
+  let repo: EntryRepository;
+  let outbox: OutboxRepository;
+
+  beforeEach(async () => {
+    db = openTestDatabase();
+    await setupDatabase(db, 'llm_wiki_');
+    const migration = MIGRATIONS.find(m => m.version === 4);
+    if (migration) {
+      await migration.run(db, 'llm_wiki_');
+    }
+    outbox = new OutboxRepository(db, 'llm_wiki_', true);
+    repo = new EntryRepository(db, 'llm_wiki_', outbox);
+  });
+
+  it('upsert binds stale_after_raw and okf_extra on INSERT; hydration round-trips both', async () => {
+    const fact = makeFact({
+      id: 'f_v03',
+      stale_after_raw: 'not-a-date',
+      okf_extra: { 'x-custom': 'keep me', nested: { a: 1 } },
+    });
+    await db.withTransactionAsync(async () => {
+      await repo.upsert(fact, db);
+    });
+
+    const stored = await db.getFirstAsync<{ stale_after_raw: string | null; okf_extra: string | null }>(
+      `SELECT stale_after_raw, okf_extra FROM llm_wiki_entries WHERE id = 'f_v03'`,
+    );
+    expect(stored?.stale_after_raw).toBe('not-a-date');
+    expect(JSON.parse(stored?.okf_extra ?? 'null')).toEqual({ 'x-custom': 'keep me', nested: { a: 1 } });
+
+    const [found] = await repo.findByIds(['f_v03']);
+    expect(found.stale_after_raw).toBe('not-a-date');
+    expect(found.okf_extra).toEqual({ 'x-custom': 'keep me', nested: { a: 1 } });
+  });
+
+  it('a content-write upsert (conflict path) leaves the stored v0.3 columns untouched', async () => {
+    const fact = makeFact({ id: 'f_keep', stale_after_raw: 'someday', okf_extra: { a: 1 } });
+    await db.withTransactionAsync(async () => {
+      await repo.upsert(fact, db);
+    });
+    fact.title = 'Rewritten';
+    delete (fact as Partial<WikiFact>).stale_after_raw;
+    delete (fact as Partial<WikiFact>).okf_extra;
+    await db.withTransactionAsync(async () => {
+      await repo.upsert(fact, db);
+    });
+
+    const stored = await db.getFirstAsync<{ stale_after_raw: string | null; okf_extra: string | null }>(
+      `SELECT stale_after_raw, okf_extra FROM llm_wiki_entries WHERE id = 'f_keep'`,
+    );
+    expect(stored?.stale_after_raw).toBe('someday');
+    expect(JSON.parse(stored?.okf_extra ?? 'null')).toEqual({ a: 1 });
+  });
+
+  it('the UPDATE outbox payload carries the stored v0.3 columns, not the caller-supplied ones', async () => {
+    const fact = makeFact({ id: 'f_outbox', okf_extra: { original: true } });
+    await db.withTransactionAsync(async () => {
+      await repo.upsert(fact, db);
+    });
+    await db.runAsync('DELETE FROM llm_wiki_outbox');
+    await db.withTransactionAsync(async () => {
+      await repo.upsert({ ...fact, title: 'Rewritten', okf_extra: { caller: true } }, db);
+    });
+
+    const pending = await outbox.fetchPending();
+    expect(pending).toHaveLength(1);
+    const payload = JSON.parse(pending[0].payload) as WikiFact;
+    expect(payload.okf_extra).toEqual({ original: true });
+  });
+
+  it('upsertForImport binds the two new columns on INSERT', async () => {
+    const fact = makeFact({ id: 'f_import', stale_after_raw: '2026-13-45', okf_extra: { k: 'v' } });
+    await db.withTransactionAsync(async (tx) => {
+      await repo.upsertForImport(fact, tx);
+    });
+
+    const [found] = await repo.findByIds(['f_import']);
+    expect(found.stale_after_raw).toBe('2026-13-45');
+    expect(found.okf_extra).toEqual({ k: 'v' });
+  });
+
+  it('upsertForImport overwrites stale_after_raw and okf_extra on conflict (dump is authoritative)', async () => {
+    await db.withTransactionAsync(async (tx) => {
+      await repo.upsertForImport(makeFact({ id: 'f_imp_set', stale_after_raw: 'old-raw', okf_extra: { old: true } }), tx);
+    });
+    await db.withTransactionAsync(async (tx) => {
+      await repo.upsertForImport(makeFact({ id: 'f_imp_set', stale_after_raw: null, okf_extra: { fresh: 1 } }), tx);
+    });
+
+    const stored = await db.getFirstAsync<{ stale_after_raw: string | null; okf_extra: string | null }>(
+      `SELECT stale_after_raw, okf_extra FROM llm_wiki_entries WHERE id = 'f_imp_set'`,
+    );
+    expect(stored?.stale_after_raw).toBeNull();
+    expect(JSON.parse(stored?.okf_extra ?? 'null')).toEqual({ fresh: 1 });
+  });
+
+  it('§B3 read rule: a non-null stale_after_raw hydrates isStale true (never fresh, §5.5)', async () => {
+    // The importer stores a raw value only when the wire value never parsed,
+    // so the read rule is unconditional: raw non-null ⇒ stale — even beside a
+    // future epoch column (a pair the writers never produce together, but the
+    // read side must not depend on that discipline).
+    const future = Date.now() + 86_400_000;
+    const past = Date.now() - 86_400_000;
+    const base = `INSERT INTO llm_wiki_entries (id, entity_id, title, body, tags, confidence, source_type, created_at, updated_at, access_count, stale_after, stale_after_raw)
+      VALUES (?, 'e_r', 'T', 'B', '[]', 'certain', 'user_stated', 1, 1, 0, ?, ?)`;
+    await db.runAsync(base, ['r_raw', future, '2026-13-45']);
+    await db.runAsync(base, ['r_future', future, null]);
+    await db.runAsync(base, ['r_past', past, null]);
+
+    const byId = new Map(
+      (await repo.findByIds(['r_raw', 'r_future', 'r_past'])).map((f) => [f.id, f]),
+    );
+    expect(byId.get('r_raw')?.isStale).toBe(true);
+    expect(byId.get('r_future')?.isStale).toBe(false);
+    expect(byId.get('r_past')?.isStale).toBe(true);
+  });
+
+  it('absent v0.3 columns read as absent keys (NULL = nothing to preserve)', async () => {
+    const fact = makeFact({ id: 'f_null' });
+    await db.withTransactionAsync(async () => {
+      await repo.upsert(fact, db);
+    });
+    const [found] = await repo.findByIds(['f_null']);
+    expect('stale_after_raw' in found).toBe(false);
+    expect('okf_extra' in found).toBe(false);
+  });
+
+  it('hydration passes generatedAt = generated_by != null ? updated_at : null to deriveTrustTier (§B11)', async () => {
+    // updated_at = 2000 (epoch ms) on every row. With generated_by set, a human
+    // verification strictly before that instant is no longer current, so the
+    // tier reads unverified; one at the instant stays current (human-reviewed).
+    // Without generated_by every event counts (v0.2 sticky rule, R2), so the
+    // same early human verification still reads human-reviewed.
+    const base = `INSERT INTO llm_wiki_entries (id, entity_id, title, body, tags, confidence, source_type, created_at, updated_at, access_count, generated_by, okf_verified)
+      VALUES (?, 'e_g', 'T', 'B', '[]', 'certain', 'user_stated', 1000, 2000, 0, ?, ?)`;
+    await db.runAsync(base, ['g_old', 'librarian/1.0', JSON.stringify([{ by: 'human:alice', at: '1970-01-01T00:00:01.999Z' }])]);
+    await db.runAsync(base, ['g_cur', 'librarian/1.0', JSON.stringify([{ by: 'human:bob', at: '1970-01-01T00:00:02.000Z' }])]);
+    await db.runAsync(base, ['g_sticky', null, JSON.stringify([{ by: 'human:carol', at: '1970-01-01T00:00:01.999Z' }])]);
+
+    const facts = await repo.findByIds(['g_old', 'g_cur', 'g_sticky']);
+    const byId = new Map(facts.map((f) => [f.id, f]));
+    expect(byId.get('g_old')?.trustTier).toBe('unverified');
+    expect(byId.get('g_cur')?.trustTier).toBe('human-reviewed');
+    expect(byId.get('g_sticky')?.trustTier).toBe('human-reviewed');
   });
 });

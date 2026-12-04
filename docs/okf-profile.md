@@ -187,11 +187,17 @@ The reference implementation is `deriveEventId` in `@equationalapplications/core
 
 ## 8. Consumer Robustness Requirements
 
-**Frontmatter YAML subset.** The frontmatter grammar is the subset emitted by `serializeFrontmatter`: scalar string/number/boolean/null values, double- or single-quoted strings with the documented escapes, and block-style string lists (`- item`). It is NOT general YAML.
+**Frontmatter YAML subset.** The frontmatter grammar is the subset `serializeFrontmatter` emits, widened on 2026-12-03 (OKF v0.3, §13.4 below) to read the block forms other tools write. It is NOT general YAML. The reference parser (`parseFrontmatter` in `@equationalapplications/core-okf`) is hand-rolled, and the grammar is the same for every profile — YAML does not change meaning with `okf_version`:
 
-- For profile `llm-wiki/1` (this section's normative scope), producers MUST NOT emit flow collections (`[...]`, `{...}` — except the literal empty list `[]`), block scalars (`|`, `>`), anchors, aliases, or tags (`&`, `*`, `!!`). Anchor/alias expansion is the vector for billion-laughs payload amplification and remains forbidden in every profile. Profile `llm-wiki/2` §11.4 widens the flow-collection rule for the small set of v0.2 canonical shapes it requires (`generated`, `verified`, `sources`, `usage_window`, per-source objects), still bounded and still anchor/alias-free.
-- Consumers MUST NOT run frontmatter through a general-purpose YAML parser with anchor/alias expansion enabled. A conforming consumer either uses the subset parser (which treats unrecognized shapes as skipped lines or opaque scalars — the reference `parseFrontmatter` behavior) or a general parser hardened to reject the constructs above.
-- Unrecognized lines MUST be skipped, not thrown on: a foreign bundle degrades in fidelity, never crashes the import.
+- **Values.** Scalar string/number/boolean/null values, double- or single-quoted strings with the documented escapes, block-style string lists (`- item`), and single-line flow collections (`{ k: v, k: v }`, `[ a, b, c ]`) at one level of mapping-value nesting.
+- **Comments.** A line whose first non-blank character is `#` is skipped. In a value, a `#` that follows whitespace and sits outside quotes starts a comment running to end of line, removed before the value is parsed. A `#` with no whitespace before it (`https://x/y#frag`, `a#b`) and a `#` inside quotes are data.
+- **Indentation.** A line starting with whitespace is never a top-level key. It belongs to the nearest preceding top-level key — as part of that key's block when one is open; beside an inline value it makes the key unrepresentable (below).
+- **One bounded level of block structure.** A top-level key with no inline value opens a block, which is either a **block mapping** (indented `k: v` lines at one indentation) or a **block list** (`- ` items that are scalars, single-line flow collections, or `- k: v` mappings whose remaining `k: v` lines align with the item's first key). A value inside a block is a scalar or a single-line flow collection; inside a block a key is separated from its value by a colon followed by a space or the end of line (so `- http://x/y` is a scalar). A key with no inline value and no block after it is an empty list. The bound: the value a block denotes must be one `serializeFrontmatter` can write — one nested collection level inside a mapping, with a list of mappings not consuming it. So `executor:` with `receipt: [a, b]` reads, and a block line `x: { a: { b: 1 } }` does not.
+- **Unrepresentable lines are handed back, not silently shaped.** A block nested past the bound (`nested_too_deep`), a block scalar — a value starting with `|` or `>` (`block_scalar`) — a scalar continued on indented lines (`multiline_scalar`), and a flow collection that does not close on its own line or fails the depth or syntax check (`malformed`) are not parsed. `parseFrontmatter`'s result carries `raw` — each such key's lines verbatim, key line included, trailing blanks excluded — and `issues` (`{ key, reason }` entries); the key is absent from `frontmatter` and no key is ever stored as `null`. What a consumer does with the hand-back is §13.4's business: this profile's reference consumer keeps an unmapped key's raw lines verbatim and drops a mapped one with a report.
+- **Inexact plain scalars keep their line.** A plain scalar whose parsed form would re-serialize differently (`1.10`, `1234567890123456789`, `True`, `~`) parses as the 1.2 core schema would AND its verbatim line is kept, so an unknown key is never re-exported rounded.
+- **Anchors, aliases and tags stay banned in every profile.** An anchor or alias is `&` or `*` at the start of a node — after `key: `, `- `, `[`, `{` or `,` — outside quotes; the same characters inside a plain scalar (`FP&A`, `R&D notes`, `a*b`) are data and are read. A value rejected for an anchor or alias is never kept as raw lines and never parsed (reason `anchor_or_alias`): re-emitting it would make the consumer an emitter of anchors. Anchor/alias expansion is the vector for billion-laughs payload amplification and remains forbidden in every profile. Producers on this profile MUST NOT emit flow collections or block structure deeper than the bound above, block scalars, anchors, aliases, or tags (`&`, `*`, `!!`).
+- Consumers MUST NOT run frontmatter through a general-purpose YAML parser with anchor/alias expansion enabled. A conforming consumer either uses the subset parser (the reference `parseFrontmatter` behavior, with the `raw`/`issues` hand-back above) or a general parser hardened to reject the constructs above.
+- Unrecognized input MUST NOT fail the parse: a foreign bundle degrades in fidelity, never crashes the import.
 
 **Path allow-list.** Before routing any file to concept parsing, consumers MUST filter to the exact layout of §1. This structurally excludes bundle-root `README.md` and any other stray markdown, which default concept-routing would otherwise mis-parse as a fact.
 
@@ -201,7 +207,7 @@ The reference implementation is `deriveEventId` in `@equationalapplications/core
 
 **Producer checklist:** emits only §1 paths (plus optional root README) · filenames in §2 grammar · root index with `okf_version` + `profile` · raw ids in frontmatter · required fields of §5 · `## Related` per edge with dangling-skip · event lines with id comments · summary prose only in the §4 position · no YAML constructs outside the §8 subset.
 
-**Consumer checklist:** path allow-list before parsing · ids from frontmatter, never filenames · unknown keys preserved, unknown lines skipped · `## Related` parsed into edges and stripped from body · event id dedup with tuple fallback · summary block parsed or carried through, using the first-`##`-or-EOF boundary · profile-0 fallbacks when the root `profile` key is absent · link paths percent-decoded defensively before resolution · subset-safe YAML handling.
+**Consumer checklist:** path allow-list before parsing · ids from frontmatter, never filenames · unknown keys preserved, unknown lines never fail the parse (§8) · `## Related` parsed into edges and stripped from body · event id dedup with tuple fallback · summary block parsed or carried through, using the first-`##`-or-EOF boundary · profile-0 fallbacks when the root `profile` key is absent · link paths percent-decoded defensively before resolution · subset-safe YAML handling.
 
 **Round-trip fidelity table:**
 
@@ -214,9 +220,12 @@ The reference implementation is `deriveEventId` in `@equationalapplications/core
 | Event identity | Yes with id comment (profile ≥ 1); derived from the line otherwise (§7) |
 | Intra-day event ordering | No — date granularity only |
 | access_count / last_accessed_at | Carried, consumer MAY ignore |
+| Unknown frontmatter keys | Yes (§13.4: stored verbatim as `okf_extra`, re-exported on `llm-wiki/3`; dropped by `/1` and `/2` exports) |
+| Root-index bundle metadata | Yes (§13.4: stored per entity, re-emitted on the root index in every profile) |
+| Raw lines of keys the parser cannot represent | Yes on `llm-wiki/3` (verbatim re-emission before the closing `---`); reported and dropped on `/1` and `/2` |
 | Ontology / entity manifests | Not serialized in profile 1 |
 
-**Golden fixtures.** The canonical conformance bundles live at `packages/okf/fixtures/golden-v1/` (profile 1: one entity, facts with intra- and cross-type edges, tasks, events with id comments, summary prose) and `packages/okf/fixtures/legacy-profile-0/` (no profile key, no `## Related` sections, no event id comments, no summary prose). A conforming implementation round-trips `golden-v1` losslessly per the table above and imports `legacy-profile-0` using every fallback path. Non-TypeScript implementations (Curated Thoughts' Rust backend) vendor checksummed copies of these fixtures.
+**Golden fixtures.** The canonical conformance bundles live at `packages/okf/fixtures/`: `golden-v1/` (profile 1: one entity, facts with intra- and cross-type edges, tasks, events with id comments, summary prose), `legacy-profile-0/` (no profile key, no `## Related` sections, no event id comments, no summary prose), `golden-v2/` (profile 2: the §11.1 families, footnotes, an Attested Computation concept as a generic fact), `golden-v3/` (profile 3 — serializer output: extras top-level and nested, bundle metadata on the root index, `/`-rooted and relative links, an unknown `status`, unparseable and RFC 3339 `stale_after`, a `/`-rooted `superseded_by` path, a `team:` verifier, and an ended supersession and an `expire()` archive projected as `status: deprecated` + `x-llm-wiki-lifecycle`), and `edited-v3/` (one of our bundles as another tool would leave it: comments, indented keys, block-form `generated`/`verified`/`sources`, folded scalars, an anchor, a type-less file — an import fixture with pinned expected rows and parse report). A conforming implementation round-trips `golden-v1`, `golden-v2` and `golden-v3` losslessly per the table above and imports `legacy-profile-0` and `edited-v3` using the fallback and hand-back paths. `SHA256SUMS` checksums both v0.3 trees; non-TypeScript implementations (Curated Thoughts' Rust backend) vendor checksummed copies of these fixtures.
 
 ## 10. Known Limitations and Deferred Work
 
@@ -272,21 +281,23 @@ Profile-1 §5.2 requires `status` on tasks for **execution** state. OKF v0.2 wan
 - **Wire (v0.1 / profile 0) — tasks:** `status` = execution (imported into `tasks.status`); lifecycle is implicit `'stable'`.
 - **Wire (v0.2) — facts:** `status` = lifecycle (no execution state on facts). The `facts.status` column does not exist; only `lifecycle_status`.
 
-### 11.4 YAML flow collections (at most one level of nesting)
+### 11.4 YAML flow collections and block structure (at most one level of nesting)
 
-The `core-okf` subset parser recognizes flow mappings (`{ k: v, k: v }`) and flow sequences (`[ a, b, c ]`) needed for v0.2 canonical shapes (`generated`, `verified`, `usage_window`, per-source objects, `executor.receipt`). Strict guard rails:
+The `core-okf` subset parser recognizes flow mappings (`{ k: v, k: v }`) and flow sequences (`[ a, b, c ]`) needed for v0.2 canonical shapes (`generated`, `verified`, `usage_window`, per-source objects, `executor.receipt`). Widened on 2026-12-03 (OKF v0.3 §A3; the grammar is §8) to read what other tools write — full-line comments, `#`-comments after values outside quotes, indented keys, and one bounded level of block structure: a top-level key with no inline value opens a block mapping (indented `k: v` at one indentation) or a block list whose items are scalars, single-line flow collections, or `- k: v` mappings with aligned continuation lines. Strict guard rails:
 
-- **No anchor or alias expansion.** `&name` and `*name` are never recognized outside quoted strings (a quoted value like a URL query string, `"https://x/a?p=1&q=2"`, is not an anchor). Any unquoted `&`/`*` inside a flow value is rejected outright. This preserves the billion-laughs safety that motivated profile-1 §8.
-- **At most one level of nesting inside a flow mapping value.** `{ a: { b: 1 } }` parses; `{ a: { b: { c: 1 } } }` does not (the key is preserved with a `null` value rather than silently dropped). This is what makes `sources[].usage_window` and `executor.receipt` parse — v0.2's own canonical shapes need exactly one level. A flow *sequence's* items being mappings (`sources: [ {...}, {...} ]`, the base "array of objects" shape) does not consume this budget by itself.
-- **`sources`, `verified` (list form), and `parameters` are always emitted as a single-line flow sequence.** Never as a legacy block-list whose items happen to be flow mappings (`key:\n  - { ... }`) — that shape cannot round-trip through the block-sequence parser, which predates flow-collection support and has no way to flow-parse a `- ...` line's contents.
+- **No anchor or alias expansion.** `&name` and `*name` are never recognized outside quoted strings (a quoted value like a URL query string, `"https://x/a?p=1&q=2"`, is not an anchor). An unquoted `&`/`*` at the start of a node — after `key: `, `- `, `[`, `{` or `,` — is rejected to the parser's `issues` (`anchor_or_alias`), never kept as raw lines and never stored as key-with-`null`. The same characters inside a plain scalar (`FP&A`, `R&D notes`, `a*b`) are data and are read. This preserves the billion-laughs safety that motivated profile-1 §8.
+- **At most one level of nesting.** Inside a flow mapping value, `{ a: { b: 1 } }` parses; `{ a: { b: { c: 1 } } }` does not — the whole key is handed back unparsed with an `issues` entry (`nested_too_deep`), not silently dropped. This is what makes `sources[].usage_window` and `executor.receipt` parse — v0.2's own canonical shapes need exactly one level. A flow *sequence's* items being mappings (`sources: [ {...}, {...} ]`, the base "array of objects" shape) does not consume this budget by itself. The block forms are bounded the same way: a block is representable only when the value it denotes is one `serializeFrontmatter` can write, so a block line `x: { a: { b: 1 } }` sends its whole key to the hand-back.
+- **`sources`, `verified` (list form), and `parameters` are always emitted as a single-line flow sequence.** A legacy block-list whose items happen to be flow mappings (`key:\n  - { ... }`) is read since 2026-12-03 — each `- { … }` item parses under the one-level block grammar, so such a bundle imports with the same values — and export still writes the single-line flow form.
 
 ### 11.5 Footnotes
 
 Bodies MAY carry footnote attribution via `[^id]` markers whose label joins to `sources[].id`. Bodies are preserved verbatim on round-trip. Producers MUST NOT synthesize footnote markers on export.
 
-### 11.6 Attested Computation (deferred to a future profile)
+### 11.6 Attested Computation (passthrough deferral closed by `llm-wiki/3`)
 
-A concept of `type: Attested Computation` is imported as a generic `okf_type` fact. Its `status`/`generated`/`verified`/`stale_after`/`sources`/`usage_window` round-trip exactly like any other v0.2 concept. Its runtime-specific contract fields — `runtime`, `parameters`, `computation`, `executor`, `attester` — do **not** round-trip: `core-llm-wiki` has no generic column for arbitrary unrecognized frontmatter keys, so these are silently dropped on import, the same as any other unrecognized key on any concept type. (§5's blanket "unknown frontmatter keys MUST be preserved on round-trip" is a pre-existing profile-1 contract that `core-llm-wiki` does not fully implement today; `llm-wiki/2` does not close that gap, only documents it against this specific concept type where it's most visible.) No executor, no attester, no receipt runtime is implemented in `llm-wiki/2`. A future profile (`llm-wiki/3`?) takes both on.
+A concept of `type: Attested Computation` is imported as a generic `okf_type` fact. Its `status`/`generated`/`verified`/`stale_after`/`sources`/`usage_window` round-trip exactly like any other v0.2 concept. Its runtime-specific contract fields — `runtime`, `parameters`, `computation`, `executor`, `attester` — have no dedicated column in `core-llm-wiki`; on `llm-wiki/2` they were silently dropped on import, the same as any other unrecognized key on any concept type. (§5's blanket "unknown frontmatter keys MUST be preserved on round-trip" was a pre-existing profile-1 contract that `core-llm-wiki` did not implement; `llm-wiki/2` only documented the gap against this specific concept type, where it was most visible.) No executor, no attester, no receipt runtime is implemented in `llm-wiki/2`.
+
+**Closed by `llm-wiki/3` (2026-12-03).** The passthrough deferral this entry recorded is closed by §13.4's `okf_extra` contract: every unmapped frontmatter key — these five included — is stored verbatim and re-emitted on a `llm-wiki/3` bundle, so an Attested Computation concept now round-trips its contract fields as opaque extras. No executor, attester or receipt *runtime* is computed (the fields are carried, not interpreted); `llm-wiki/1` and `/2` exports are unchanged and still drop them.
 
 ## 12. v0.1 → v0.2 Migration Cheat-Sheet
 
@@ -309,8 +320,125 @@ For consumers reading a v0.2 bundle:
 - Trust tier is derived: any `human:*` verifier → `human-reviewed` (sticky).
 - `isStale = (today >= stale_after)`. NULL `stale_after` → never stale.
 
+## 13. llm-wiki/3 — OKF v0.3 Conformance
+
+**Profile identifier:** `llm-wiki/3`
+**Builds on:** [Open Knowledge Format (OKF) v0.3](https://github.com/open-knowledge-format/open-knowledge-format) (upstream)
+**Default export:** yes — `formatOkfBundle()` emits `okf_version: 0.3` + `profile: llm-wiki/3` unless the caller passes `{ profile: 'llm-wiki/1' }` or `{ profile: 'llm-wiki/2' }`.
+**Reference implementation:** [`@equationalapplications/core-okf`](../packages/okf) (primitives) and [`@equationalapplications/core-llm-wiki`](../packages/core) (`formatOkfBundle` / `parseOkfBundle`)
+**Design record:** `specs/okf-v03/spec.md`
+
+`llm-wiki/3` adds first-class passthrough and engine-stamping guarantees while staying round-trip compatible with `llm-wiki/1`, `llm-wiki/2` and profile-0 bundles. Nothing here changes the bytes of a `/1` or `/2` export; the §8 parser widening applies to reading only.
+
+### 13.1 What a v0.3 bundle gates
+
+Detection mirrors the v0.2 set (§0): explicit `profile: llm-wiki/3`; version-only (`profile` undefined, `okf_version: 0.3`); and unknown profile with version 0.3, read best-effort. Versions compare as `<major>.<minor>` integers; a declared version above 0.3 that a consumer does not know (e.g. `0.4`) is read as a v0.3 bundle, best-effort, and a non-conforming value counts as no version. Known profiles (`llm-wiki/1`, `llm-wiki/2`) keep their exact current paths. "A v0.3 bundle" below means any of the three 0.3 branches.
+
+Four consumer rules are gated to a v0.3 bundle:
+
+1. **Strict path resolution.** The only link forms are `/`-rooted (strip the slash, exact bundle-root lookup) and file-directory-relative — for `## Related` edges, body links, and `log.md` links alike. The legacy pre-matches (full-path, `./`-form, entity-relative aliases) and the bundle-root fallback that resolves an unmatched link from the bundle root run only on bundles declaring 0.2-or-earlier or no version, byte-identical there. `/facts/x.md` never names `entities/demo/facts/x.md`. URI-scheme targets stay excluded.
+2. **No `# Citations` fallback.** The v0.1 body-citations synthesis fires only when the `sources` key is absent *and* the bundle declares 0.2-or-earlier or no version. A `sources` the parser could not read counts as present.
+3. **Type-less skip.** A `.md` file under `facts/` or `tasks/` whose frontmatter has no `type` (or an empty one) is not a concept: the importer skips it in both the alias pass (no link resolves to it) and the row pass, and lists it in the parse report (§13.4, reason `no_type`). Older bundles keep today's behavior — the file imports with `okf_type: ''`. Export falls back to `type: fact`/`task` on an empty `okf_type` in every profile, so export never writes what import skips.
+4. **`x-llm-wiki-lifecycle` restore** (§13.6).
+
+Everything else in this section — the §8 parser, `stale_after`, unknown `status`, scalar `tags`, single-item `sources`, passthrough, bundle metadata — applies to every version, because each fixes a misread that no version intended.
+
+### 13.2 `stale_after` (v0.3 §5.5)
+
+Import accepts `YYYY-MM-DD` (start of that day, UTC) and offset-bearing RFC 3339 date-times: both parse to epoch ms into the existing `stale_after` column; a present-but-unparseable value is stored verbatim in the new `stale_after_raw` column with the epoch NULL. Absent — `null`, empty string, empty list — is never stale. Read: `isStale` is `now >= cutoff` when parseable, **true** when `stale_after_raw` is non-null (unparseable is never fresh), false when both are NULL. Export on `llm-wiki/3`: emit `stale_after_raw` verbatim when set, else the epoch at the precision it holds — `YYYY-MM-DD` when the instant is exactly UTC midnight, the full RFC 3339 UTC date-time otherwise. `llm-wiki/1` and `/2` keep the date-only form (an early cutoff is the safe direction). Every writer keeps the pair mutually exclusive: a valid cutoff clears the raw column, clearing freshness NULLs both, and import replaces the pair wholesale.
+
+### 13.3 `status` vocabulary (v0.3 §5.4)
+
+Stop coercing. Facts and tasks store the raw string when it is outside `draft|stable|deprecated`; an empty string or `null` is absent, which is `stable`; a non-string scalar is stored as its string form; a list or mapping is stored as its compact JSON text (outside the vocabulary, so not stable) and reported. Export emits the stored value. The write APIs (`setLifecycleStatus`/`setLifecycleStatusTask`) keep their three-value input, so a host can clear an unknown status but cannot mint one.
+
+Reads: by default nothing is filtered and an unknown value stays visible with its raw value. `excludeDrafts` gets one definition — **a fact passes when its `lifecycle_status` is `stable` or `deprecated`** — applied at recency reads, scored search, traversal and the heal grounding corpus. `lint().unknownStatus` counts live facts outside the vocabulary; the way out is `setLifecycleStatus(id, entityId, 'stable')` (`promoteDraft` matches `draft` only).
+
+Tasks keep the §11.3 rename rule: under the v0.1 rule (`llm-wiki/1`, profile 0) wire `status` is the execution state and the lifecycle is `stable`; on the v0.2/v0.3 task route, `execution_status` is the execution state, and a wire `status` holding a task execution value with no `execution_status` present still reads as the execution state with lifecycle `stable`. Any other out-of-vocabulary value is stored raw.
+
+### 13.4 Passthrough (v0.3 §4.1, §8.1)
+
+**`okf_extra`.** Every parsed top-level frontmatter key the consumer does not map to a dedicated column is stored verbatim as one JSON object on the row and re-emitted on `llm-wiki/3`. That includes spec-known OKF keys with no column — `description` and the Attested Computation contract keys (`runtime`, `parameters`, `computation`, `executor`, `attester`). The mapped set — the union of the keys export emits and the keys import reads, per route, so "unmapped" is decidable — is:
+
+- *fact route:* `type`, `title`, `tags`, `timestamp`, `resource`, `id`, `entity_id`, `confidence`, `source_type`, `source_hash`, `created_at`, `updated_at`, `access_count`, `last_accessed_at`, `deleted_at`, `status`, `stale_after`, `generated`, `verified`, `sources`, `usage_window`, `valid_from`, `valid_to`, `superseded_by`, `superseded_at`, `prior_valid_to`, `source_pointer`, `derived_events`, `x-llm-wiki-lifecycle`;
+- *task route:* `type`, `title`, `timestamp`, `id`, `entity_id`, `status`, `execution_status`, `priority`, `created_at`, `updated_at`, `resolved_at`, `deleted_at`, `stale_after`, `generated`, `verified`, `sources`, `usage_window`.
+
+A fact-only key on a task-route concept (`tags`, `confidence`, …) is unmapped there and is kept as an extra.
+
+**Reserved slots.** Two `okf_extra` keys are reserved by this profile and never spread as keys or accepted from the wire:
+
+- `okf_extra["x-llm-wiki-raw"]` — the verbatim lines (key line included) of unparsed **unmapped** keys, keyed by wire key; export passes them to the serializer as raw blocks after the builder's keys, skipping any whose key the route maps. A wire key literally named `x-llm-wiki-raw` is never stored as an extra; it is dropped and reported.
+- `okf_extra.generated` — unknown nested keys of the `generated` mapping (`by`/`at` excluded), because the actor column is a scalar with nowhere else to carry them; re-attached only inside a `generated` the builder emits (a row with an actor).
+
+**What does not survive** is listed, and reported, not silent: a value dropped for an anchor or alias (§8), and a mapped key whose value could not be read — dropped, with three exceptions where absent would assert something the wire did not: an unreadable `stale_after` stores `stale_after_raw = 'unreadable'` (never fresh), an unreadable `status` stores `lifecycle_status = 'unreadable'` (not `stable`), and an unreadable `sources` still counts as present for the Citations rule. A mapped key whose parsed value has the wrong type for its column is dropped and reported (`wrong_type`). Nested extras have two homes: `sources[]`, `verified[]` and `usage_window` extras ride inline in their JSON columns; `generated`'s extras ride the reserved slot. Extras and raw lines are emitted on `llm-wiki/3` only; `/1` and `/2` output is unchanged. On the JSON dump import path the stored record is checked (plain object, ≤ 16,000 serialized characters, every value serializable within §8's bound, each raw-block entry one a parse could have produced); a failure stores NULL and emits a content-free `warn` diagnostic (`okf_extra_invalid`, or `okf_bundle_metadata_invalid` for the root-index record).
+
+**Bundle metadata (§8.1).** Root-index frontmatter beyond `okf_version`/`profile` round-trips: parse copies it onto the entity object as `bundleMetadata`, import persists it per entity in the metadata key-value table (key `okf_bundle_metadata:${entityId}`, JSON object), and export re-emits it on the bundle-root index for **every** profile (the MUST is not version-gated), excluding `okf_version`/`profile`, which the builder re-derives. Emission order: a top-level `dump.bundleMetadata` override wins; otherwise the entity record is emitted only when the dump holds exactly one entity carrying one — a multi-entity dump without the override emits none rather than fabricate a merge. Re-import overwrites (the latest bundle wins); the set/delete/keep rule follows the entity summary's exactly (set when the dump carries metadata, delete when it does not and the import is replace-mode, keep otherwise).
+
+**The parse report.** `parseOkfBundle` reports what it skipped or dropped through its result, as `okf_parse_report` on the dump — present only when it has entries, export-only (`importDump` ignores it), carrying bundle paths, key names and reason slugs, never a value:
+
+- `skippedFiles` — a type-less file in a v0.3 bundle (`no_type`) and a file outside the path allow-list (`path_not_allowed`), capped at 100 entries with `skippedFilesOmitted` holding the rest as a count;
+- `droppedValues` — an unreadable mapped key (reason from the parser's `issues`), an anchor- or alias-rejected key, the reserved `x-llm-wiki-raw` wire key, a non-scalar `status`, `sources` entries ignored for a missing `resource` (`sources_entry_invalid:<n>`), `verified` entries without `by`/`at` (`verified_entry_invalid:<n>`), a mapped key with a wrong-typed value (`wrong_type`), a `generated` with no `by` (`generated_without_by`), and `x-llm-wiki-lifecycle` where it is not restored (`not_applicable`). Keyed by bundle path, so it covers the root `index.md` too.
+
+### 13.5 Engine write paths
+
+**Authorship stamping.** Every engine-authored content write sets `generated_by = COALESCE(generated_by, 'process:llm-wiki')` when it would be NULL: librarian facts and tasks (legacy and ops-apply, including engine-authored supersede replacements), heal's new facts and its confidence downgrades, and ingest extractions. Host-authored content is never stamped — `remember()`, a host-supplied `supersede()` replacement, `WriteService`, and host `upsertGraph` — because stamping would falsely assert engine authorship of host text. Callers that set an explicit actor, and rows already carrying a foreign actor (e.g. `reference_agent/gemini-2.5-pro` from an import), are never overwritten.
+
+**Content-gated upserts.** An in-place content write whose text, tags and confidence are byte-identical to what is stored leaves `updated_at` and `generated_by` untouched, so a resync or replayed write can never falsely de-current a human verification (v0.3 §5.3); a real content change bumps `updated_at` and stamps a NULL-actor row. An engine write and the verification recorded with it share one instant — the write's — so a grounded write reads `machine-confirmed` and stays current (`>=`). The outbox payload reports the persisted values.
+
+**DAO discipline.** Content-write upserts MAY fill `generated_by` when NULL (the one new row in the v0.2 discipline table); trust, provenance, lifecycle and freshness writes still never touch `updated_at`, and only `setGeneratedBy` — the host's explicit actor write — touches `generated_by`. Trust appends patch per element, so appending a `verified` entry never strips the `x-` extras of the entries already stored.
+
+**Extras outlive a rewrite.** In-place engine content writes preserve the row's `okf_extra` and `stale_after_raw` (v0.3 §4.1: the producer that modifies a file keeps the keys it does not know); bundle-import writes set them from the wire instead (the wire is the source of truth for a re-imported concept).
+
+### 13.6 `superseded_by` path form and the wire `status` projection (v0.3 §5.4, §6.2)
+
+Emission on `llm-wiki/3`: when the superseding entry is in the dump, `superseded_by` is written as a `/`-rooted bundle path (`/entities/<entity>/facts/<concept>.md`); otherwise the stored value is written verbatim (a successor outside the dump must survive the round trip as the id it is). Import resolves an in-bundle path back to the target concept's internal entry id after all concepts are mapped (forward references resolve); a value that resolves to no concept is stored verbatim. No edges are created from `superseded_by`, and reads do not follow it.
+
+**Wire status for ended validity.** v0.3 §5.4 gives `superseded_by` a meaning only beside `status: deprecated`, and a fact archived with `expire()` has no successor at all. So on `llm-wiki/3` the fact builder derives the wire status from validity: with `ended` = `valid_to != null && valid_to <= dump.generatedAt` (the dump's own instant, so the same dump always formats to the same bytes), a fact that has ended and is not stored `deprecated` exports `status: deprecated` **plus** `x-llm-wiki-lifecycle: <stored value>`; otherwise it exports its stored status and no key. Import on a v0.3 bundle restores: wire `deprecated` with a non-empty `x-llm-wiki-lifecycle` string means the row's lifecycle is that string; any other wire status wins and the key is ignored (someone edited the status after export). The key is mapped (never an extra), so a row's lifecycle is never changed by an export-and-import cycle. Tasks have no validity columns and no projection. `llm-wiki/1` and `/2` are unchanged.
+
+**Deviation note for `/1` and `/2`.** Upstream v0.3 §5.4 makes `superseded_by` a path. Our `llm-wiki/1` and `llm-wiki/2` profiles keep emitting the raw entry id verbatim: that value is *our* entry id, not a bundle path, and existing readers store and match it as such. The path form starts at profile 3, and a raw id carried by a `/1` or `/2` bundle matches no path alias on import and passes through unchanged — id-form and path-form both round-trip.
+
+### 13.7 Extension-key policy (v0.3 §4.1)
+
+Our profile-defined keys keep their names: renaming them to `x-llm-wiki-*` would break every `llm-wiki/1` and `/2` reader, which is a cost no key has paid for yet. A *new* custom key introduced by this profile uses the `x-llm-wiki-*` form — the producer's namespace under v0.3 §4.1 — and `x-llm-wiki-lifecycle` is the first, with `x-llm-wiki-raw` the reserved passthrough slot. Unknown keys a bundle carries are never renamed: they ride `okf_extra` verbatim (§13.4).
+
+### 13.8 Limits
+
+Each of these is deliberate; each names what a host can do about it.
+
+- *Actor-less host facts keep sticky trust.* The engine stamps only what it authors; a fact you write yourself and rewrite yourself still exports without `generated`, so its `human-reviewed` tier is not de-currented by your own edit. To give the row an actor — so a later rewrite de-currents older verifications — call `setGeneratedBy(entryId, entityId, actor)` once (§13.5).
+- *What `excludeDrafts` hides.* Any status other than `stable` or `deprecated`; `lint().unknownStatus` counts them and `setLifecycleStatus` clears one (§13.3).
+- *The parser's bound.* One level of block structure (§8); what lies past it is kept as raw lines for an unmapped key and dropped with a report for a mapped one; anchors and aliases are never kept.
+- *Extras outlive a rewrite.* An extra that described the old text stays after an in-place engine rewrite (§13.5) — the engine keeps the keys it does not know, and does not know what they say.
+- *A foreign `status: deprecated` does not end validity* (§13.6): the engine does not derive validity from a wire status, so such a concept imports `deprecated` and remains a live fact.
+- *Identical `upsertGraph` replays still advance `generated.at`* for rows that carry an actor (§13.5) — the host outbox feed keeps its DELETE-then-UPDATE shape, by design.
+- *A raw-only `stale_after` loses its freshness signal on `/2` export.* A fact whose cutoff is unparseable (kept verbatim in `stale_after_raw`, §13.2) exports `llm-wiki/2` with no `stale_after` key — the date-only `/2` wire has nowhere to put it — so an old reader reads it as never stale. On `llm-wiki/3` the same fact is never fresh. Mitigation: give old readers `llm-wiki/3`, or accept the loss knowingly; emitting an already-past cutoff on `/2` was considered and deferred (owner ruling owed).
+
+## 14. v0.2 → v0.3 Migration Cheat-Sheet
+
+For producers upgrading from `llm-wiki/2` to `llm-wiki/3`:
+
+| Concern | v0.2 wire | v0.3 wire | Where it lands |
+| --- | --- | --- | --- |
+| Link paths | relative, resolved with entity-relative aliases and a bundle-root fallback | `/`-rooted or file-directory-relative, strictly (§13.1) | `## Related`, body links, `log.md` links |
+| Trust currency | any `human:*` verifier ⇒ sticky `human-reviewed` | tier from **current** events only: an event counts when its `at` is at or after `generated.at` (§13.5) | `trustTier` on read |
+| `stale_after` | `YYYY-MM-DD` only | date or offset-bearing RFC 3339; an unparseable value kept verbatim and never fresh (§13.2) | `stale_after` + `stale_after_raw` |
+| `status` | `draft \| stable \| deprecated` | any string kept verbatim; `excludeDrafts` passes only `stable`/`deprecated` (§13.3) | `lifecycle_status` |
+| Unknown keys | dropped | stored verbatim, re-exported on `llm-wiki/3` (§13.4) | `okf_extra` |
+| Root-index frontmatter | not preserved | round-trips per entity (§13.4) | `okf_bundle_metadata:${entityId}` |
+| Extension keys | n/a | this profile's new custom keys use `x-llm-wiki-*`; existing keys keep their names (§13.7) | `x-llm-wiki-lifecycle` first |
+| Superseded concepts | `superseded_by` = raw entry id | `/`-rooted bundle path + reversible `status: deprecated` projection (§13.6) | `superseded_by`, `x-llm-wiki-lifecycle` |
+
+For consumers reading a v0.3 bundle:
+
+- Resolve links strictly: `/`-prefixed from the bundle root, bare from the file's directory; treat the legacy aliases as ≤0.2 forms.
+- Derive trust from current events, not from the mere presence of a `human:` verifier.
+- Accept any `status` string; filter nothing by default, and treat `excludeDrafts` as `stable`-or-`deprecated`.
+- Keep unknown keys and root-index metadata; report what you drop (§13.4) instead of failing.
+
+**Mixed fleets.** A core older than this release reading an `llm-wiki/3` bundle fails soft: it drops the entity summary, stores a path-form `superseded_by` as if it were an entry id, keeps a projected `status: deprecated` as the row's lifecycle with no restore, reads the indented lines of a raw block as top-level keys (last key wins), and drops a date-time `stale_after` to NULL — which reads as never stale. Nothing fails loudly. A host that exports for such a reader — one that pins an exact core version — passes `profile: 'llm-wiki/2'` until the reader is upgraded; the export default still flips, exactly as it did at the v0.2 flip.
+
 ## Changelog
 
+- **llm-wiki/3** (2026-12-03): v0.3 conformance; unknown-key and bundle-metadata passthrough; trust tiers from current events only; wider frontmatter parser.
 - **2026-11-11** (no profile change, `llm-wiki/2` stays): §7 adds derived ids for id-less event lines (SHOULD), with test vectors and a taken-id rule, says the derived id governs over the tuple rule where they differ, and states that consumers unescape plain summaries as well as linked ones.
 - **llm-wiki/2** (2026-08-14): OKF v0.2 conformance. New frontmatter families (`sources`, `generated`, `verified`, `status`, `stale_after`, `usage_window`). Hand-rolled flow-mapping parser (no anchor/alias expansion). Hybrid DB schema (discrete + JSON). `status` rename rule for tasks (`status` = lifecycle, `execution_status` = execution). `generated.at` mapped onto existing `updated_at` with strict DAO discipline. `Attested Computation` deferred. Footnotes verbatim on round-trip (no synthesis). `isStale` and trust tier surfaced on read, never auto-filtered.
 - **llm-wiki/1** (2026-07-05): first normative profile. Additions over the de-facto profile 0: `profile` root key; `## Related` moves from call-site convention to producer-MUST with consumer strip-on-parse; event id comments; entity summary prose block; explicit YAML-subset and robustness requirements.

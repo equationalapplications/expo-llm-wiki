@@ -65,6 +65,7 @@ describe('lint', () => {
       nodeTypeViolations: 0,
       untypedFacts: 1,
       drafts: 1,
+      unknownStatus: 0,
       unverifiedInferred: 2,
       sample: {
         danglingEdgeIds: ['e_foreign', 'e_ghost', 'e_gone'],
@@ -161,8 +162,28 @@ describe('lint', () => {
   it('returns zeros for an empty entity', async () => {
     const { wiki } = await makeDiagnosticWiki();
     expect(await wiki.lint('empty')).toEqual({
-      danglingEdges: 0, manifestViolations: 0, nodeTypeViolations: 0, untypedFacts: 0, drafts: 0, unverifiedInferred: 0,
+      danglingEdges: 0, manifestViolations: 0, nodeTypeViolations: 0, untypedFacts: 0, drafts: 0, unknownStatus: 0, unverifiedInferred: 0,
       sample: { danglingEdgeIds: [], manifestViolationEdgeIds: [], nodeTypeViolationIds: [] },
     });
+  });
+
+  it('counts an unknown lifecycle status: unknownStatus, not drafts; the typed-fact scan still sees it; setLifecycleStatus is the way out', async () => {
+    const { wiki, db } = await makeDiagnosticWiki();
+    await wiki.setOntologyManifest('e1', MANIFEST, { mode: 'strict' });
+    await fact(db, 'w1', { status: 'wip', type: 'robot' }); // 'robot' unresolvable — proves the typed-fact scan still includes the row
+
+    // Default read: the raw value stays visible.
+    expect((await wiki.read('e1', '')).facts.find((f) => f.id === 'w1')?.lifecycle_status).toBe('wip');
+
+    const report = await wiki.lint('e1');
+    expect(report.unknownStatus).toBe(1);
+    expect(report.drafts).toBe(0);
+    expect(report.nodeTypeViolations).toBe(1);
+    expect(report.sample.nodeTypeViolationIds).toEqual(['w1']);
+
+    // The documented way out (spec §B4): setLifecycleStatus to a known value.
+    await wiki.setLifecycleStatus('w1', 'e1', 'stable');
+    expect((await wiki.lint('e1')).unknownStatus).toBe(0);
+    expect((await wiki.read('e1', '', { excludeDrafts: true })).facts.map((f) => f.id)).toEqual(['w1']);
   });
 });

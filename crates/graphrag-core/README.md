@@ -4,6 +4,11 @@ Portable native GraphRAG engine (vertical slice). Owns graph algorithms, graph
 SQL, and typed results. No Tauri, windowing, Node, or React Native dependency.
 The host owns connections, credentials, and lifecycle (REQ-OWN-01).
 
+> **Read-rule divergence (schema v20):** this crate accepts v20 stores but
+> still hydrates by the v0.2 rules — `stale_after_raw` is ignored and trust
+> tiers skip the `generated_by`/`updated_at` currency check. Do not trust its
+> stale/tier projections against v0.3 stores until #506 lands.
+
 ## Headless proof
 
 ```sh
@@ -44,7 +49,7 @@ silent reinterpretation.
 
 `schema_check::validate_schema_conn` requires the `llm_wiki_entries`,
 `llm_wiki_edges`, and `llm_wiki_meta` tables and the
-`llm_wiki_meta.schema_version = 19` marker. Validation is read-only: the
+`llm_wiki_meta.schema_version = 20` marker. Validation is read-only: the
 engine never migrates or mutates the host schema. A wrong or missing version
 is an error.
 

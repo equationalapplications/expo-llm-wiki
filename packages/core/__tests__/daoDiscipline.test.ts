@@ -1,7 +1,12 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import { WikiMemory } from '../src/WikiMemory';
 import { openTestDatabase } from './helpers/sqliteAdapter';
-import type { SQLiteAdapter } from '../src/types';
+import { setupDatabase } from '../src/db/schema';
+import { MIGRATIONS } from '../src/db/migrations';
+import { EntryRepository } from '../src/repositories/EntryRepository';
+import { TaskRepository } from '../src/repositories/TaskRepository';
+import { OutboxRepository } from '../src/repositories/OutboxRepository';
+import type { SQLiteAdapter, WikiFact, WikiTask } from '../src/types';
 
 const stubOptions = { llmProvider: { generateText: async () => '{}' } } as const;
 const PREFIX = 'llm_wiki_';
@@ -203,5 +208,131 @@ describe('DAO discipline: task variants must mirror the entry variants (spec §2
     const updates = recorded.filter((r) => /UPDATE/i.test(r.sql));
     expect(updates.length).toBeGreaterThan(0);
     for (const u of updates) expect(updatedAtInSet(u.sql)).toBe(false);
+  });
+});
+
+describe('DAO discipline: content-write upserts gate the instant and stamp only on a real change (spec okf-v03 §C2)', () => {
+  const PREFIX = 'llm_wiki_';
+  const T0 = 1_700_000_000_000;
+  const T1 = 1_700_086_400_000;
+
+  let db: ReturnType<typeof openTestDatabase>;
+  let entries: EntryRepository;
+  let tasks: TaskRepository;
+
+  beforeEach(async () => {
+    db = openTestDatabase();
+    await setupDatabase(db, PREFIX);
+    const migration = MIGRATIONS.find(m => m.version === 4);
+    if (migration) {
+      await migration.run(db, PREFIX);
+    }
+    const outbox = new OutboxRepository(db, PREFIX, true);
+    entries = new EntryRepository(db, PREFIX, outbox);
+    tasks = new TaskRepository(db, PREFIX, outbox);
+  });
+
+  function makeFact(overrides?: Partial<WikiFact>): WikiFact {
+    return {
+      id: 'fact_' + Math.random().toString(36).slice(2),
+      entity_id: 'e',
+      title: 'T',
+      body: 'B',
+      tags: [],
+      confidence: 'certain',
+      source_type: 'user_stated',
+      source_hash: null,
+      source_ref: null,
+      created_at: T0,
+      updated_at: T0,
+      last_accessed_at: null,
+      deleted_at: null,
+      access_count: 0,
+      ...overrides,
+    };
+  }
+
+  function makeTask(overrides?: Partial<WikiTask>): WikiTask {
+    return {
+      id: 'task_' + Math.random().toString(36).slice(2),
+      entity_id: 'e',
+      description: 'D',
+      status: 'pending',
+      priority: 0,
+      created_at: T0,
+      updated_at: T0,
+      resolved_at: null,
+      deleted_at: null,
+      ...overrides,
+    };
+  }
+
+  it('entries: byte-identical re-upsert leaves updated_at and generated_by untouched and does not de-current trustTier', async () => {
+    const fact = makeFact({
+      generated_by: 'human:alice',
+      okf_verified: [{ by: 'human:alice', at: new Date(T0).toISOString() }],
+    });
+    await db.withTransactionAsync(async () => {
+      await entries.upsert(fact, db, T0);
+    });
+    await db.withTransactionAsync(async () => {
+      await entries.upsert({ ...fact }, db);
+    });
+    const row = await db.getFirstAsync<any>(
+      `SELECT updated_at, generated_by FROM ${PREFIX}entries WHERE id = ?`,
+      [fact.id],
+    );
+    expect(Number(row.updated_at)).toBe(T0);
+    expect(row.generated_by).toBe('human:alice');
+    const hydrated = await entries.findByIds([fact.id]);
+    expect(hydrated[0].trustTier).toBe('human-reviewed');
+  });
+
+  it('tasks: byte-identical re-upsert leaves updated_at and generated_by untouched', async () => {
+    const task = makeTask({
+      generated_by: 'human:alice',
+      okf_verified: [{ by: 'human:alice', at: new Date(T0).toISOString() }],
+    });
+    await db.withTransactionAsync(async () => {
+      await tasks.upsert(task, db, T0);
+    });
+    await db.withTransactionAsync(async () => {
+      await tasks.upsert({ ...task }, db);
+    });
+    const row = await db.getFirstAsync<any>(
+      `SELECT updated_at, generated_by FROM ${PREFIX}tasks WHERE id = ?`,
+      [task.id],
+    );
+    expect(Number(row.updated_at)).toBe(T0);
+    expect(row.generated_by).toBe('human:alice');
+  });
+
+  it('entries: stamp lands only from NULL and only on a real content change — a foreign actor is never overwritten', async () => {
+    const fact = makeFact({ generated_by: 'reference_agent/gemini-2.5-pro' }); // row already carries an actor
+    await db.withTransactionAsync(async () => {
+      await entries.upsert(fact, db, T0);
+    });
+    // Real content change with an incoming stamp: COALESCE keeps the stored actor.
+    await db.withTransactionAsync(async () => {
+      await entries.upsert({ ...fact, body: 'Changed body', generated_by: 'process:llm-wiki' }, db, T1);
+    });
+    const row = await db.getFirstAsync<any>(`SELECT generated_by FROM ${PREFIX}entries WHERE id = ?`, [fact.id]);
+    expect(row.generated_by).toBe('reference_agent/gemini-2.5-pro');
+  });
+
+  it('the upsert SET clause gates updated_at/generated_by behind the unchanged IS predicate (null-safe)', async () => {
+    const { wiki, recorded } = await makeWikiWithRecorder();
+    await wiki.remember('e', { title: 'T', body: 'B' });
+    const upserts = recorded.filter((r) => /INSERT INTO\s+\S*entries/.test(r.sql) && /ON CONFLICT/.test(r.sql));
+    expect(upserts.length).toBeGreaterThan(0);
+    const sql = upserts[upserts.length - 1].sql;
+    // Gated forms present…
+    expect(sql).toMatch(/updated_at\s*=\s*CASE WHEN/);
+    expect(sql).toMatch(/generated_by\s*=\s*CASE WHEN/);
+    // …null-safe predicate (§C2: never `=`, so a NULL column cannot phantom-bump)…
+    expect(sql).toMatch(/title\s+IS\s+excluded\.title/);
+    // …and no ungated forms.
+    expect(sql).not.toMatch(/updated_at\s*=\s*excluded\.updated_at/);
+    expect(sql).not.toMatch(/generated_by\s*=\s*excluded\.generated_by/);
   });
 });

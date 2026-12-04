@@ -12,6 +12,7 @@ export interface OkfFrontmatter {
   resource?: string;
   tags?: string[];
   timestamp?: string; // ISO 8601
+  superseded_by?: string; // v0.3 §5.4/§6.2 (doc-only): set beside `status: deprecated`; names the superseding document
   [key: string]: OkfFrontmatterValue | undefined; // custom keys; values must be serializable scalars or scalar arrays
 }
 

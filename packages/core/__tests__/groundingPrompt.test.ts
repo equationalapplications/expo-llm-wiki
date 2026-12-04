@@ -92,6 +92,21 @@ describe('heal grounding prompt and corpus', () => {
     expect(joinedCorpus(svc.buildHealPrompt(candidates, anchors, [], events, undefined, 1).groundingCorpus)).toContain('Operator observed');
     expect(joinedCorpus(svc.buildHealPrompt(candidates, anchors, [], events, undefined, 2).groundingCorpus)).not.toContain('Operator observed');
   });
+
+  it('leaves an anchor whose status is present and outside {stable, deprecated} out of the corpus; an anchor read without the column is treated as today', () => {
+    const mixed = [
+      { id: 'a1', title: 'Stable anchor', source_ref: 'doc.md', body: 'stable anchor body sentence here', lifecycle_status: 'stable' },
+      { id: 'a2', title: 'WIP anchor', source_ref: 'doc.md', body: 'wip anchor body sentence here', lifecycle_status: 'wip' },
+      { id: 'a3', title: 'Deprecated anchor', source_ref: 'doc.md', body: 'deprecated anchor body sentence here', lifecycle_status: 'deprecated' },
+      { id: 'a4', title: 'No-status anchor', source_ref: 'doc.md', body: 'no status anchor body sentence here' },
+    ];
+    const { groundingCorpus } = svc.buildHealPrompt(candidates, mixed, [], events, undefined, 0);
+    const joined = joinedCorpus(groundingCorpus);
+    expect(joined).toContain('stable anchor body sentence');
+    expect(joined).toContain('deprecated anchor body sentence');
+    expect(joined).toContain('no status anchor body sentence'); // lifecycle_status absent (read without the column) — corpus membership unchanged
+    expect(joined).not.toContain('wip anchor body');
+  });
 });
 
 describe('librarian grounding corpus', () => {

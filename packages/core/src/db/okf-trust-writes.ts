@@ -49,8 +49,21 @@ export class OkfTrustWritesRepository {
    * other's events (the previous implementation serialized only the supplied
    * array and overwrote, dropping any pre-existing history).
    *
-   * Sets the `last_verified_*` convenience columns from the latest event in
-   * the union (computed in code; see {@link latestVerified}).
+   * Each element is rebuilt as `json_patch(old_entry, {by, at})`, not
+   * `json_object('by', …, 'at', …)`, so stored entries keep their `x-` extras
+   * across appends (spec okf-v03 §C landmine, refinement 29).
+   *
+   * Sets the `last_verified_*` convenience columns from the CALLER-PASSED
+   * event list (review T3-tail7 #3 — the columns mirror the append batch,
+   * not the post-merge history: a host that backfills an older event owns
+   * the resulting value).
+   *
+   * Two §B8/§13.4 behaviors worth stating (review T4-R2 #4): the append is a
+   * JSON merge-patch, so a stored event member patched with an absent `by` /
+   * `at` loses that key (merge-patch null-deletes) rather than persisting an
+   * explicit `null`; and every extra key the caller passes on an event rides
+   * the stored JSON verbatim — inline extras for `verified[]` are the
+   * documented §13.4 home, validated only by the §A3c wire bound at import.
    */
   async writeOkfTrust(
     entryId: string,
@@ -65,13 +78,15 @@ export class OkfTrustWritesRepository {
     await executor.runAsync(
       `UPDATE ${this.prefix}entries
          SET okf_verified = COALESCE(
-           (SELECT json_group_array(json_object('by', s.by_val, 'at', s.at_val))
+           (SELECT json_group_array(json_patch(s.old_entry, json_object('by', s.by_val, 'at', s.at_val)))
             FROM (
-              SELECT json_extract(value, '$.by') AS by_val,
+              SELECT value AS old_entry,
+                     json_extract(value, '$.by') AS by_val,
                      json_extract(value, '$.at') AS at_val
               FROM json_each(okf_verified)
               UNION ALL
-              SELECT json_extract(value, '$.by'),
+              SELECT value,
+                     json_extract(value, '$.by'),
                      json_extract(value, '$.at')
               FROM json_each(?)
             ) AS s
@@ -118,7 +133,13 @@ export class OkfTrustWritesRepository {
     );
   }
 
-  /** Set the absolute cutoff (epoch ms) for staleness, or NULL to clear. */
+  /**
+   * Set the absolute cutoff (epoch ms) for staleness, or NULL to clear.
+   * §B3 mutual exclusivity (owner review fix 5): a valid cutoff clears
+   * `stale_after_raw` — an old unparseable value must never survive a later
+   * valid write and pin `isStale` true forever — and clearing NULLs both.
+   * Does NOT touch `updated_at`.
+   */
   async setStaleAfter(
     entryId: string,
     entityId: string,
@@ -128,7 +149,8 @@ export class OkfTrustWritesRepository {
     const executor = this.getExecutor(tx);
     await executor.runAsync(
       `UPDATE ${this.prefix}entries
-         SET stale_after = ?
+         SET stale_after = ?,
+             stale_after_raw = NULL
        WHERE id = ? AND entity_id = ?`,
       [date, entryId, entityId],
     );
@@ -167,13 +189,15 @@ export class OkfTrustWritesRepository {
     await executor.runAsync(
       `UPDATE ${this.prefix}tasks
          SET okf_verified = COALESCE(
-           (SELECT json_group_array(json_object('by', s.by_val, 'at', s.at_val))
+           (SELECT json_group_array(json_patch(s.old_entry, json_object('by', s.by_val, 'at', s.at_val)))
             FROM (
-              SELECT json_extract(value, '$.by') AS by_val,
+              SELECT value AS old_entry,
+                     json_extract(value, '$.by') AS by_val,
                      json_extract(value, '$.at') AS at_val
               FROM json_each(okf_verified)
               UNION ALL
-              SELECT json_extract(value, '$.by'),
+              SELECT value,
+                     json_extract(value, '$.by'),
                      json_extract(value, '$.at')
               FROM json_each(?)
             ) AS s
@@ -218,6 +242,7 @@ export class OkfTrustWritesRepository {
     );
   }
 
+  /** Task variant of {@link setStaleAfter} — §B3 pair exclusivity included. */
   async setStaleAfterTask(
     taskId: string,
     entityId: string,
@@ -227,7 +252,8 @@ export class OkfTrustWritesRepository {
     const executor = this.getExecutor(tx);
     await executor.runAsync(
       `UPDATE ${this.prefix}tasks
-         SET stale_after = ?
+         SET stale_after = ?,
+             stale_after_raw = NULL
        WHERE id = ? AND entity_id = ?`,
       [date, taskId, entityId],
     );

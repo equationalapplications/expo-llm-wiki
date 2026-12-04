@@ -17,9 +17,9 @@ export type {
   OkfSource,
   OkfFootnote,
 } from './types';
-export { serializeFrontmatter, parseFrontmatter, serializeActorString, parseFlowMapping, parseFlowSequence } from './frontmatter';
+export { serializeFrontmatter, parseFrontmatter, serializeActorString, parseFlowMapping, parseFlowSequence, type SerializeFrontmatterOptions, type FrontmatterIssue } from './frontmatter';
 export { buildConceptDocument, parseConcept } from './concept';
-export { buildIndexMd, buildRootIndexMd, parseRootIndexMd } from './index-md';
+export { buildIndexMd, buildRootIndexMd, parseRootIndexMd, type BuildRootIndexMdOptions, type ParsedRootIndexMd } from './index-md';
 export { buildEntityIndexMd, parseEntityIndexMd } from './entity-index-md';
 export { buildLogMd, parseLogMd, appendEventIdComment, parseEventIdComment } from './log-md';
 export { deriveEventId, createEventIdDeriver, type DeriveEventIdInput } from './event-id';
@@ -31,9 +31,11 @@ export {
   deriveTrustTier,
   isStaleAfter,
   parseVerifiedFlexible,
+  parseSourcesFlexible,
   formatSourcesJson,
   formatVerifiedJson,
   latestVerified,
   parseCitationsList,
   type TrustTier,
 } from './v02-helpers';
+export { parseOkfTimestamp } from './v03-helpers';

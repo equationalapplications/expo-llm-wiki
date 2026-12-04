@@ -7,9 +7,13 @@ import { isStaleAfter, deriveTrustTier } from '@equationalapplications/core-okf'
 function mapRowToTask(row: any): WikiTask {
   const okf_verified = parseJsonArray<NonNullable<WikiTask['okf_verified']>[number]>(row.okf_verified, []);
   // Mirror EntryRepository.mapRowToFact — see that file for the rationale on
-  // per-row Date.now() sampling vs. a shared per-call value.
+  // per-row Date.now() sampling vs. a shared per-call value, the §B11
+  // generatedAt sourcing, and the v0.3 columns' presence-only shape.
   const now = Date.now();
   const staleAfterRaw = row.stale_after != null ? Number(row.stale_after) : null;
+  const staleAfterRawText = row.stale_after_raw != null ? String(row.stale_after_raw) : null;
+  const generatedAt = row.generated_by != null ? Number(row.updated_at) : null;
+  const okfExtra = parseJsonObject<Record<string, unknown>>(row.okf_extra);
 
   return {
     id: row.id,
@@ -31,9 +35,15 @@ function mapRowToTask(row: any): WikiTask {
     okf_usage_window: parseJsonObject<NonNullable<WikiTask['okf_usage_window']>>(row.okf_usage_window),
     last_verified_at: row.last_verified_at != null ? Number(row.last_verified_at) : null,
     last_verified_by: row.last_verified_by ?? null,
-    // Spec §2.7 + §5.3: hydrate so read() consumers don't re-call the helpers.
-    isStale: isStaleAfter(staleAfterRaw, now),
-    trustTier: deriveTrustTier(okf_verified),
+    // v0.3 columns (specs/okf-v03 §F): keys appear only when set; NULL =
+    // nothing to preserve. A malformed stored okf_extra reads as absent.
+    ...(staleAfterRawText != null ? { stale_after_raw: staleAfterRawText } : {}),
+    ...(okfExtra ? { okf_extra: okfExtra } : {}),
+    // Spec §2.7 + §5.3: hydrate so read() consumers don't re-call the
+    // helpers. §B3 read rule (refinement 37): raw non-null ⇒ stale — mirror
+    // of the fact side.
+    isStale: staleAfterRawText != null ? true : isStaleAfter(staleAfterRaw, now),
+    trustTier: deriveTrustTier(okf_verified, generatedAt),
   };
 }
 
@@ -109,6 +119,14 @@ export class TaskRepository extends BaseRepository {
    * See {@link EntryRepository.upsert} for the rationale — the same applies
    * symmetrically to tasks (spec §2.5). Callers that need to overwrite OKF
    * metadata should use {@link upsertForImport}.
+   *
+   * §C2/§C5 (specs/okf-v03): the SET gates `updated_at` and `generated_by`
+   * on an `unchanged` predicate over `description`, `priority`, `status`,
+   * `resolved_at` (null-safe `IS`; the `deleted_at` tombstone is outside the
+   * tuple), so a byte-identical re-upsert leaves both untouched. `updatedAt`
+   * is the shared write instant: a write that carries a same-pass
+   * verification passes its event's `at` here so the event reads current
+   * (`>=`, §A2).
    */
   async upsert(task: WikiTask, tx: SQLiteAdapter, updatedAt?: number): Promise<void> {
     const executor = this.getExecutor(tx);
@@ -122,32 +140,75 @@ export class TaskRepository extends BaseRepository {
       okf_sources: string | null;
       okf_verified: string | null;
       okf_usage_window: string | null;
+      stale_after_raw: string | null;
+      okf_extra: string | null;
       last_verified_at: number | null;
       last_verified_by: string | null;
+      description: string | null;
+      status: string | null;
+      priority: number | null;
+      resolved_at: number | null;
+      updated_at: number | string;
     }>(
       `SELECT id, lifecycle_status, stale_after, generated_by,
               okf_sources, okf_verified, okf_usage_window,
-              last_verified_at, last_verified_by
+              stale_after_raw, okf_extra,
+              last_verified_at, last_verified_by,
+              description, status, priority, resolved_at, updated_at
          FROM ${this.prefix}tasks WHERE id = ?`,
       [task.id],
     );
     const operation = task.deleted_at != null ? 'DELETE' : (existingRow ? 'UPDATE' : 'INSERT');
 
+    // JS mirror of the SQL `unchanged` predicate in the ON CONFLICT SET below
+    // (§C2) — keep the two in exact sync. It decides which side of the gate
+    // persisted, so the outbox payload can report the true persisted
+    // `updated_at`/`generated_by` without a second query. The tuple is
+    // `description`, `priority`, `status`, `resolved_at` (the exported task
+    // file carries all four; §C2); the deletion tombstone `deleted_at` is
+    // deliberately outside it. `resolved_at` is the tuple's nullable member,
+    // so the mirror normalizes it like the SQL `IS` does (NULL IS NULL).
+    // Mirror the SQL `IS` on the STORED forms (review T3-tail7 #4): numeric
+    // values compare as INTEGER (SQL coerces on write), non-numeric values
+    // as TEXT — `Object.is(NaN, NaN)` would call two different non-numeric
+    // priorities "unchanged" where SQL sees a change.
+    const storedPriority = (v: unknown): string | number | null => {
+      if (v === null || v === undefined) return null;
+      const n = Number(v);
+      return Number.isFinite(n) ? n : String(v);
+    };
+    const unchanged = existingRow != null &&
+      (existingRow.description ?? null) === (task.description ?? null) &&
+      Object.is(storedPriority(existingRow.priority), storedPriority(task.priority)) &&
+      (existingRow.status ?? null) === (task.status ?? null) &&
+      (existingRow.resolved_at != null ? Number(existingRow.resolved_at) : null) === (task.resolved_at != null ? Number(task.resolved_at) : null);
+
+    // §C2 task mirror (specs/okf-v03): the SET computes the same `unchanged`
+    // predicate as the entries upsert — null-safe `IS` (never `=`) over
+    // description, priority, status and resolved_at — and gates `updated_at`
+    // and `generated_by` on it. A byte-identical re-upsert leaves both as
+    // they were; a real transition (pending → done, resolved_at set) keeps
+    // advancing `updated_at` as it does today. The deletion tombstone is
+    // outside the tuple, so a deletion write still lands `deleted_at` while
+    // unchanged content keeps the row's prior instant.
     await executor.runAsync(
       `INSERT INTO ${this.prefix}tasks (
         id, entity_id, description, status, priority,
         created_at, updated_at, resolved_at, deleted_at,
         lifecycle_status, stale_after, generated_by, last_verified_at, last_verified_by,
-        okf_sources, okf_verified, okf_usage_window
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        okf_sources, okf_verified, okf_usage_window, stale_after_raw, okf_extra
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         entity_id = excluded.entity_id,
         description = excluded.description,
         status = excluded.status,
         priority = excluded.priority,
-        updated_at = excluded.updated_at,
+        updated_at = CASE WHEN description IS excluded.description AND priority IS excluded.priority AND status IS excluded.status AND resolved_at IS excluded.resolved_at
+                          THEN updated_at ELSE excluded.updated_at END,
         resolved_at = excluded.resolved_at,
-        deleted_at = excluded.deleted_at`,
+        deleted_at = excluded.deleted_at,
+        generated_by = CASE WHEN description IS excluded.description AND priority IS excluded.priority AND status IS excluded.status AND resolved_at IS excluded.resolved_at
+                            THEN generated_by ELSE COALESCE(generated_by, excluded.generated_by) END`,
       [
         task.id,
         task.entity_id,
@@ -160,7 +221,10 @@ export class TaskRepository extends BaseRepository {
         task.deleted_at ?? null,
         // OKF v0.2 metadata — bound for INSERT only; ON CONFLICT UPDATE
         // preserves the existing row values (these columns are intentionally
-        // absent from the SET clause above).
+        // absent from the SET clause above) — with one exception:
+        // `generated_by` IS in the SET, gated by the §C2 CASE (a real
+        // content change fills a NULL row actor from this bind; a stored
+        // actor is never overwritten).
         task.lifecycle_status ?? 'stable',
         task.stale_after ?? null,
         task.generated_by ?? null,
@@ -169,6 +233,11 @@ export class TaskRepository extends BaseRepository {
         task.okf_sources ? JSON.stringify(task.okf_sources) : null,
         task.okf_verified ? JSON.stringify(task.okf_verified) : null,
         task.okf_usage_window ? JSON.stringify(task.okf_usage_window) : null,
+        // v0.3 columns (specs/okf-v03 §B8, §C3) — same INSERT-only policy:
+        // an in-place engine write preserves both; only upsertForImport
+        // overwrites them.
+        task.stale_after_raw ?? null,
+        task.okf_extra ? JSON.stringify(task.okf_extra) : null,
       ],
     );
 
@@ -185,17 +254,31 @@ export class TaskRepository extends BaseRepository {
           okf_sources: parseJsonArray<NonNullable<WikiTask['okf_sources']>[number]>(existingRow.okf_sources, []),
           okf_verified: parseJsonArray<NonNullable<WikiTask['okf_verified']>[number]>(existingRow.okf_verified, []),
           okf_usage_window: parseJsonObject<NonNullable<WikiTask['okf_usage_window']>>(existingRow.okf_usage_window),
+          // Always report the stored values, null when the column is NULL
+          // (review 2026-12-04): the conditional spreads left the caller's
+          // `task.stale_after_raw`/`task.okf_extra` in the payload when the
+          // stored column was NULL — publishing metadata the row does not
+          // contain, against the mirror rule the overlay exists for.
+          stale_after_raw: existingRow.stale_after_raw,
+          okf_extra: parseJsonObject<Record<string, unknown>>(existingRow.okf_extra),
           last_verified_at: existingRow.last_verified_at != null ? Number(existingRow.last_verified_at) : null,
           last_verified_by: existingRow.last_verified_by ?? null,
         }
       : null;
+    // §C2: the payload reports the PERSISTED `updated_at`/`generated_by` —
+    // the values the gate wrote, not the caller's. `unchanged` above is the
+    // JS mirror of the SQL CASE, so these are exactly the persisted values.
+    const persistedUpdatedAt = existingRow && unchanged ? Number(existingRow.updated_at) : now;
+    const persistedGeneratedBy = existingRow
+      ? (unchanged ? (existingRow.generated_by ?? null) : (existingRow.generated_by ?? task.generated_by ?? null))
+      : (task.generated_by ?? null);
     await this.outbox.push(
       {
         entityId: task.entity_id,
         tableName: 'tasks',
         recordId: task.id,
         operation,
-        payload: persistedOkf ? { ...task, ...persistedOkf } : task,
+        payload: { ...task, ...(persistedOkf ?? {}), updated_at: persistedUpdatedAt, generated_by: persistedGeneratedBy },
       },
       tx,
     );
@@ -213,8 +296,8 @@ export class TaskRepository extends BaseRepository {
         id, entity_id, description, status, priority,
         created_at, updated_at, resolved_at, deleted_at, okf_type,
         lifecycle_status, stale_after, generated_by, last_verified_at, last_verified_by,
-        okf_sources, okf_verified, okf_usage_window
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        okf_sources, okf_verified, okf_usage_window, stale_after_raw, okf_extra
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         entity_id = excluded.entity_id,
         description = excluded.description,
@@ -231,7 +314,9 @@ export class TaskRepository extends BaseRepository {
         last_verified_by = excluded.last_verified_by,
         okf_sources = excluded.okf_sources,
         okf_verified = excluded.okf_verified,
-        okf_usage_window = excluded.okf_usage_window`,
+        okf_usage_window = excluded.okf_usage_window,
+        stale_after_raw = excluded.stale_after_raw,
+        okf_extra = excluded.okf_extra`,
       [
         task.id,
         task.entity_id,
@@ -251,6 +336,12 @@ export class TaskRepository extends BaseRepository {
         task.okf_sources ? JSON.stringify(task.okf_sources) : null,
         task.okf_verified ? JSON.stringify(task.okf_verified) : null,
         task.okf_usage_window ? JSON.stringify(task.okf_usage_window) : null,
+        // v0.3 columns (specs/okf-v03 §B8): bound for INSERT and overwritten
+        // on conflict — the dump is authoritative here, mirroring
+        // EntryRepository.upsertForImport. The engine's in-place `upsert`
+        // keeps its INSERT-only policy for both (§C3).
+        task.stale_after_raw ?? null,
+        task.okf_extra ? JSON.stringify(task.okf_extra) : null,
       ],
     );
   }
