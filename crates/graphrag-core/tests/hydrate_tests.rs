@@ -429,3 +429,175 @@ fn replays_time_derived_fact_fields_fixture() {
         assert_eq!(Value::from(fact.trust_tier.as_str()), want["trustTier"]);
     }
 }
+
+// ---- OKF v0.3 read rules (specs/graphrag-v20-read-rules §2, tests 6-11) ----
+
+/// Hydrate the single row `id` at `now_ms`.
+fn hydrate_one(conn: &Connection, id: &str, now_ms: i64) -> graphrag_core::types::WikiFact {
+    hydrate_facts(conn, PREFIX, &[id.to_string()], &[], 500, now_ms)
+        .unwrap()
+        .remove(0)
+}
+
+// Spec test 6: a raw-only stale_after is stale at every clock.
+#[test]
+fn raw_only_stale_after_reads_stale_at_every_clock() {
+    let conn = Connection::open_in_memory().unwrap();
+    create_db(&conn);
+    seed_row(
+        &conn,
+        "a",
+        "entity1",
+        &[("stale_after_raw", Value::from("next tuesday"))],
+    );
+    assert!(hydrate_one(&conn, "a", 0).is_stale);
+    assert!(hydrate_one(&conn, "a", i64::MAX).is_stale);
+}
+
+// Spec test 7: empty text is still a non-NULL raw value.
+#[test]
+fn empty_stale_after_raw_reads_stale() {
+    let conn = Connection::open_in_memory().unwrap();
+    create_db(&conn);
+    seed_row(
+        &conn,
+        "a",
+        "entity1",
+        &[("stale_after_raw", Value::from(""))],
+    );
+    assert!(hydrate_one(&conn, "a", 0).is_stale);
+}
+
+// Spec test 7: a non-NULL raw value overrides a future stale_after epoch.
+#[test]
+fn stale_after_raw_overrides_future_stale_after() {
+    let conn = Connection::open_in_memory().unwrap();
+    create_db(&conn);
+    seed_row(
+        &conn,
+        "a",
+        "entity1",
+        &[
+            ("stale_after", Value::from(4_102_444_800_000_i64)),
+            ("stale_after_raw", Value::from("next tuesday")),
+        ],
+    );
+    assert!(hydrate_one(&conn, "a", 0).is_stale);
+}
+
+/// Insert one row whose `stale_after` is the given SQL literal, verbatim
+/// (`seed_row` cannot express `X'05'` or `9e999`).
+fn seed_stale_after_literal(conn: &Connection, literal: &str) {
+    conn.execute(
+        &format!(
+            "INSERT INTO {PREFIX}entries \
+             (id, entity_id, title, body, created_at, updated_at, stale_after) \
+             VALUES ('a', 'entity1', 't', 'b', 1, 1, {literal})"
+        ),
+        [],
+    )
+    .unwrap();
+}
+
+// Spec test 8: TEXT in stale_after reads stale with a null DTO value.
+#[test]
+fn text_stale_after_reads_stale_without_value() {
+    let conn = Connection::open_in_memory().unwrap();
+    create_db(&conn);
+    seed_stale_after_literal(&conn, "'2999-01-01'");
+    let f = hydrate_one(&conn, "a", 0);
+    assert!(f.is_stale);
+    assert_eq!(f.stale_after, None);
+}
+
+// Spec test 8: a non-finite REAL reads stale (DTO value None per §2.3).
+#[test]
+fn non_finite_real_stale_after_reads_stale_without_value() {
+    let conn = Connection::open_in_memory().unwrap();
+    create_db(&conn);
+    seed_stale_after_literal(&conn, "9e999");
+    let f = hydrate_one(&conn, "a", 0);
+    assert!(f.is_stale);
+    assert_eq!(f.stale_after, None);
+}
+
+// Spec test 8: a BLOB reads stale with a null DTO value.
+#[test]
+fn blob_stale_after_reads_stale_without_value() {
+    let conn = Connection::open_in_memory().unwrap();
+    create_db(&conn);
+    seed_stale_after_literal(&conn, "X'05'");
+    let f = hydrate_one(&conn, "a", 0);
+    assert!(f.is_stale);
+    assert_eq!(f.stale_after, None);
+}
+
+/// 2026-01-01T00:00:00Z in epoch ms.
+const REWRITTEN_AT: i64 = 1_767_225_600_000;
+
+/// Seed a row with `okf_verified` and `generated_by`, then move `updated_at`
+/// to `REWRITTEN_AT` (`seed_row` pins it to 1).
+fn seed_verified_row(conn: &Connection, id: &str, generated_by: Value, okf_verified: &str) {
+    seed_row(
+        conn,
+        id,
+        "entity1",
+        &[
+            ("generated_by", generated_by),
+            ("okf_verified", Value::from(okf_verified)),
+        ],
+    );
+    conn.execute(
+        &format!("UPDATE {PREFIX}entries SET updated_at = ?1 WHERE id = ?2"),
+        rusqlite::params![REWRITTEN_AT, id],
+    )
+    .unwrap();
+}
+
+// Spec test 9: with an actor, only events at or after updated_at count.
+#[test]
+fn actor_row_counts_only_events_at_or_after_updated_at() {
+    let conn = Connection::open_in_memory().unwrap();
+    create_db(&conn);
+    seed_verified_row(
+        &conn,
+        "before",
+        Value::from("llm-wiki/9.21.0"),
+        r#"[{"by":"human:x","at":"2025-06-01T00:00:00Z"}]"#,
+    );
+    seed_verified_row(
+        &conn,
+        "at",
+        Value::from("llm-wiki/9.21.0"),
+        r#"[{"by":"human:x","at":"2026-01-01T00:00:00Z"}]"#,
+    );
+    assert_eq!(hydrate_one(&conn, "before", 0).trust_tier, "unverified");
+    assert_eq!(hydrate_one(&conn, "at", 0).trust_tier, "human-reviewed");
+}
+
+// Spec test 10: empty-text generated_by restricts; NULL keeps the sticky tier.
+#[test]
+fn empty_generated_by_restricts_and_null_stays_sticky() {
+    let conn = Connection::open_in_memory().unwrap();
+    create_db(&conn);
+    let verified = r#"[{"by":"human:x","at":"2025-06-01T00:00:00Z"}]"#;
+    seed_verified_row(&conn, "empty", Value::from(""), verified);
+    seed_verified_row(&conn, "null", Value::Null, verified);
+    assert_eq!(hydrate_one(&conn, "empty", 0).trust_tier, "unverified");
+    assert_eq!(hydrate_one(&conn, "null", 0).trust_tier, "human-reviewed");
+}
+
+// Spec test 11: a null event under a restriction neither panics nor hides the
+// current human event.
+#[test]
+fn null_verified_element_under_restriction_does_not_panic() {
+    let conn = Connection::open_in_memory().unwrap();
+    create_db(&conn);
+    seed_verified_row(
+        &conn,
+        "a",
+        Value::from("llm-wiki/9.21.0"),
+        r#"[null, {"by":"human:x","at":"2026-06-01T00:00:00Z"}]"#,
+    );
+    assert_eq!(hydrate_one(&conn, "a", 0).trust_tier, "human-reviewed");
+}
