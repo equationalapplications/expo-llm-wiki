@@ -13,6 +13,7 @@ import { FACT_MAPPED_KEYS, TASK_MAPPED_KEYS } from '../utils/parseOkfBundle';
 import { upsertStoredSource } from './sourceStoreUpsert';
 import { DEFAULT_MAX_CHARS_PER_SOURCE, DEFAULT_MAX_TOTAL_CHARS } from './SourceStoreService';
 import { latestVerified, parseFrontmatter, type OkfFrontmatterValue } from '@equationalapplications/core-okf';
+import { isValidRawBlockEntry, OKF_RAW_SLOT } from '../utils/okfRawBlock';
 import { emitDiagnostic } from '../utils/diagnostics';
 import { validateSourcePointerValue } from '../utils/sourcePointer';
 import { validateDerivedEventsValue } from '../utils/derivedEvents';
@@ -33,7 +34,6 @@ const IMPORT_BODY_MAX = 8000;
 const OKF_EXTRA_MAX_CHARS = 2 * IMPORT_BODY_MAX;
 
 /** Reserved slot that carries verbatim raw lines (§A3d/§B8). */
-const OKF_RAW_SLOT = 'x-llm-wiki-raw';
 /** Reserved slot that carries unknown nested `generated` keys (§B8). */
 const OKF_GENERATED_SLOT = 'generated';
 /** Root-index keys the builder owns (§A5/§B7); a bundleMetadata raw slot may never carry them. */
@@ -92,86 +92,6 @@ function isSerializableWithinBound(value: unknown, depth: number): boolean {
   return false;
 }
 
-/**
- * The key TEXT the §A3 grammar binds on a frontmatter line — the key branch
- * of matchFrontmatterKeyValue (packages/okf/src/frontmatter.ts:262-271),
- * copied verbatim: a double- or single-quoted key first, else the `[^:]+`
- * run up to the FIRST colon. Returns null when the line matches no `key:`
- * shape at all. Only the extraction is mirrored; the parseKey normalization
- * (unquote, unescape, trim) comes from the parser itself via probeParseKey.
- */
-function matchRawBlockKeyText(line: string): string | null {
-  const keyMatch = /^(?:"(?:\\.|[^"\\])*"|'(?:''|[^'])*'|[^:]+)/.exec(line);
-  if (!keyMatch || keyMatch[0].length === 0 || line[keyMatch[0].length] !== ':') return null;
-  return keyMatch[0];
-}
-
-/**
- * parseKey via the real parser (`matchFrontmatterKeyValue`/`parseKey` are
- * not exported): a probe document whose only key line is
- * `<keyText>: __probe__`, read back from the frontmatter result. The parser
- * synthesizes `type: ''` only after the parse loop, so a derived key that is
- * not `type` is always the first frontmatter key; when the only key is
- * `type`, the probe value distinguishes the entry's own key from the
- * synthesis (null = the line binds no key).
- */
-function probeParseKey(keyText: string): string | null {
-  const parsed = parseFrontmatter(`---\n${keyText}: __probe__\n---`);
-  const keys = Object.keys(parsed.frontmatter);
-  if (keys[0] !== 'type') return keys[0] ?? null;
-  return parsed.frontmatter['type'] === '__probe__' ? 'type' : null;
-}
-
-/**
- * §B12 (refinement 39): a raw-slot entry must be what a parse would have
- * stored — its key outside `mappedKeys` (and never the slot itself), its
- * first line `key:` with the parse's key separator (colon + space/tab or end
- * of line), every later line blank or indented, and §A3(e)'s test passed.
- *
- * The slot key must EQUAL the key the grammar derives from the first line.
- * The grammar's quoted branches run first and parseKey unquotes and trims,
- * so a colon-bearing slot key (`"title: x"` on line `title: x: y`) and a
- * quoted slot key (`'"title"'` on line `"title": spoofed`) alike re-derive a
- * DIFFERENT key — emitting the entry verbatim would inject a top-level
- * `title:` (or builder-owned `okf_version:`) line that the
- * route-constant/owner-key exclusion never saw.
- *
- * The anchor test runs the actual §A3 parser on the entry alone and asks
- * whether it rejects the key for an anchor or alias, so that half cannot
- * drift from what a parse accepts; block-scalar content stays exempt
- * (§A3e's own carve-out — the parser applies it).
- */
-function isValidRawBlockEntry(key: string, lines: string, mappedKeys: ReadonlySet<string>): boolean {
-  if (mappedKeys.has(key) || key === OKF_RAW_SLOT) return false;
-  // A bare `\r` inside a "single" line is a line break to every YAML 1.2
-  // reader — the verbatim re-emission would expose top-level keys this check
-  // never saw (review T4-R1 m6). No parse produces one; reject.
-  if (lines.includes('\r')) return false;
-  const allLines = lines.split(/\r?\n/);
-  const first = allLines[0] ?? '';
-  const keyText = matchRawBlockKeyText(first);
-  if (keyText === null || probeParseKey(keyText) !== key) return false;
-  const afterColon = first.slice(keyText.length + 1);
-  if (afterColon.length > 0 && afterColon[0] !== ' ' && afterColon[0] !== '\t') return false;
-  for (const line of allLines.slice(1)) {
-    const trimmed = line.trim();
-    // A `---`/`...` line would close the exported frontmatter mid-block even
-    // indented (the delimiter scan compares the trimmed line), so a parse
-    // could never have stored this entry — reject to keep the §B12 invariant
-    // that a raw block only carries lines a parse would produce
-    // (review 2026-12-04).
-    if (trimmed === '---' || trimmed === '...') return false;
-    if (line.trim() === '' || /^[ \t]/.test(line)) continue;
-    return false;
-  }
-  try {
-    const { issues } = parseFrontmatter(`---\n${lines}\n---`);
-    return !issues.some((issue) => issue.reason === 'anchor_or_alias');
-  } catch {
-    return false; // the parser never throws today; fail closed
-  }
-}
-
 function plainObjectOrNull(value: unknown): Record<string, unknown> | null {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
   return value as Record<string, unknown>;
@@ -196,14 +116,22 @@ function sanitizeRawSlot(
   }
   const clean: Record<string, string> = {};
   for (const [entryKey, entryLines] of Object.entries(slot)) {
+    // A `__proto__` entry key cannot be stored on a plain object without
+    // mutating its prototype (review T4-R3 F5) — no parse produces a
+    // storable entry under it; drop, reported.
+    if (entryKey === '__proto__') {
+      reasons.push('raw_block_invalid');
+      continue;
+    }
     if (typeof entryLines !== 'string') {
       reasons.push('not_object');
       return { ok: false };
     }
-    // Bound-check each entry BEFORE the probe parse (review T4-R2 #3): a
+    // Length-bound each entry BEFORE the probe parse (review T4-R2 #3): a
     // hostile dump cannot force unbounded `parseFrontmatter` work per entry.
+    // (`isSerializableWithinBound` is vacuous for a bare string, T4-R3 #9.)
     // The one-reason-per-dropped-entry report contract is kept.
-    if (!isSerializableWithinBound(entryLines, 0)) {
+    if (entryLines.length > OKF_EXTRA_MAX_CHARS) {
       reasons.push('raw_block_invalid');
       continue;
     }
@@ -260,6 +188,13 @@ function validateOkfExtra(raw: unknown, mappedKeys: readonly string[]): OkfExtra
     // field, and the export filter (refinement 43) would drop it from the
     // wire anyway (review 2026-12-04).
     if (mapped.has(key)) continue;
+    // A `__proto__` extra would mutate the container's prototype on
+    // assignment and never survive `Object.keys` round-trips (T4-R3 F5);
+    // dropped, reported.
+    if (key === '__proto__') {
+      reasons.push('raw_block_invalid');
+      continue;
+    }
     out[key] = value;
   }
   if (Object.keys(out).length === 0) return { value: null, reasons };
@@ -308,8 +243,10 @@ function validateBundleMetadata(raw: unknown): BundleMetadataCheck {
     // Builder-owned keys never persist from a dump (review T4-R2 #7): the
     // builder re-derives them at emission (buildRootIndexMd) and on parse
     // (parseRootIndexMd), so a stored copy could only resurrect beside the
-    // owned key.
-    if (owned.has(key)) continue;
+    // owned key. Same for a `__proto__` key (T4-R3 F5) — assignment would
+    // mutate the container's prototype, and JSON.stringify would silently
+    // drop it anyway.
+    if (owned.has(key) || key === '__proto__') continue;
     if (key === OKF_RAW_SLOT) {
       const slot = sanitizeRawSlot(value, owned, reasons);
       if (!slot.ok) return { value: undefined, reasons };
@@ -372,17 +309,17 @@ function sanitizeStaleAfterRaw(raw: unknown, staleAfter: unknown): string | null
  * not store an unbounded verbatim status.
  */
 function sanitizeLifecycleStatus(raw: unknown): string {
-  const clip = (s: string) => (s.length > IMPORT_TITLE_MAX ? s.slice(0, IMPORT_TITLE_MAX) : s);
+  const clipToBound = (s: string) => (s.length > IMPORT_TITLE_MAX ? s.slice(0, IMPORT_TITLE_MAX) : s);
   if (raw === undefined || raw === null || raw === '') return 'stable';
-  if (typeof raw === 'string') return clip(raw);
-  if (typeof raw === 'number' || typeof raw === 'boolean' || typeof raw === 'bigint') return clip(String(raw));
+  if (typeof raw === 'string') return clipToBound(raw);
+  if (typeof raw === 'number' || typeof raw === 'boolean' || typeof raw === 'bigint') return clipToBound(String(raw));
   try {
     const json = JSON.stringify(raw);
-    if (json !== undefined) return clip(json);
+    if (json !== undefined) return clipToBound(json);
   } catch {
     // fall through to String()
   }
-  return clip(String(raw));
+  return clipToBound(String(raw));
 }
 
 export class ImportExportService {
@@ -604,11 +541,25 @@ export class ImportExportService {
     // A corrupt stored record degrades to absent — mirroring the import side's
     // invalid-record rule and `okf_extra`'s tolerant read — so one corrupt
     // meta row cannot abort the whole export. Never silent: reported by
-    // diagnostic (review 2026-12-04).
+    // diagnostic (review 2026-12-04). The shape is checked too (T4-R3 F8): a
+    // stored array or scalar is not a metadata record.
     let bundleMetadata: Record<string, OkfFrontmatterValue> | undefined;
     if (bundleMetadataValue != null) {
       try {
-        bundleMetadata = JSON.parse(bundleMetadataValue) as Record<string, OkfFrontmatterValue>;
+        const parsed: unknown = JSON.parse(bundleMetadataValue);
+        bundleMetadata =
+          parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+            ? (parsed as Record<string, OkfFrontmatterValue>)
+            : undefined;
+        if (bundleMetadata === undefined) {
+          emitDiagnostic(this.options, {
+            code: 'okf_bundle_metadata_invalid',
+            operation: 'exportDump',
+            trigger: 'call',
+            entityId,
+            detail: {},
+          });
+        }
       } catch {
         bundleMetadata = undefined;
         emitDiagnostic(this.options, {

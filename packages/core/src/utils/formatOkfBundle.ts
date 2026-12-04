@@ -16,6 +16,7 @@ import {
 } from '@equationalapplications/core-okf';
 import { createdAtValue, isUsableDate } from '../services/importEventStamps';
 import { FACT_MAPPED_KEYS, TASK_MAPPED_KEYS } from './parseOkfBundle';
+import { isValidRawBlockEntry } from './okfRawBlock';
 import { sanitizeConceptId, sanitizeForFilename } from './sanitizeForFilename';
 
 export type OkfFormatProfile = 'llm-wiki/1' | 'llm-wiki/2' | 'llm-wiki/3';
@@ -127,7 +128,14 @@ function okfExtraEmission(
       if (slot) {
         for (const [blockKey, lines] of Object.entries(slot)) {
           if (mapped.has(blockKey)) continue;
-          if (typeof lines === 'string' && lines.length > 0) emission.rawBlocks.push(lines);
+          // Emission re-validates stored raw blocks (§B12 invariant; review
+          // T4-R3 F4): stored rows are write-once through `upsert`, whose
+          // `okf_extra` the host controls — an entry no parse could have
+          // produced (a mapped-key/`\n---`/anchor line) is dropped rather
+          // than injected verbatim into the bundle.
+          if (typeof lines === 'string' && lines.length > 0 && isValidRawBlockEntry(blockKey, lines, mapped)) {
+            emission.rawBlocks.push(lines);
+          }
         }
       }
       continue;

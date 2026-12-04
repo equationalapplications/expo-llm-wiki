@@ -295,6 +295,25 @@ function indentWidth(line: string): number {
 }
 
 /**
+ * §A3e node-start predicate for quote spans (review T4-R3 F1) — the
+ * stripInlineComment rule: a quote opens an exempt span at the start of the
+ * text, or after `{`, `[`, `,`, `:` or `-` with at most one space. A quote
+ * anywhere else is data (a mid-word apostrophe in a plain scalar), so a scan
+ * that honored it would let a later `&`/`*` escape detection.
+ */
+function quoteOpensAtNodeStart(text: string, i: number): boolean {
+  if (i === 0) return true;
+  let j = i - 1;
+  if (text[j] === ' ' || text[j] === '\t') {
+    if (j === 0) return true; // leading whitespace: the scalar's start
+    if (text[j - 1] === ' ' || text[j - 1] === '\t') return false; // 2+ spaces: no boundary
+    j -= 1;
+  }
+  const c = text[j];
+  return c === '{' || c === '[' || c === ',' || c === ':' || c === '-';
+}
+
+/**
  * True if `text` contains `&` or `*` at the start of a node — after the start
  * of the text, or after `{`, `[`, `,`, `:`, or a `- ` dash that is itself at a
  * node boundary, with any amount of whitespace between — outside quotes. That
@@ -316,9 +335,16 @@ function hasNodeStartAnchorOrAlias(text: string): boolean {
       if (ch === quote) quote = null;
       continue;
     }
-    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '"' || ch === "'") {
+      // §A3e (review T4-R3 F1): a quote opens a comment-exempt span only at a
+      // node start (the stripInlineComment predicate — text start, or after
+      // `{`/`[`/`,`/`:`/`-` with at most one space). A mid-word apostrophe
+      // (`it's`) is data: opening a span there swallowed the rest of the line
+      // and hid a later anchor/alias from this scan.
+      if (quoteOpensAtNodeStart(text, i)) quote = ch;
+      continue;
+    }
     if (ch !== '&' && ch !== '*') continue;
-    if (i === 0) return true;
     // Scan back over the whitespace run to the nearest non-space character
     // (any amount of whitespace separates a node start from its opener).
     let j = i - 1;
@@ -420,7 +446,9 @@ function flowIsOpen(text: string): boolean {
       if (ch === quote) quote = null;
       continue;
     }
-    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    // §A3e node-start predicate (review T4-R3 F1) — same rule as the anchor
+    // scan; a mid-scalar apostrophe must not swallow the tail.
+    if ((ch === '"' || ch === "'") && quoteOpensAtNodeStart(text, i)) { quote = ch; continue; }
     if (ch === '{') brace++;
     else if (ch === '}') brace--;
     else if (ch === '[') bracket++;
@@ -552,7 +580,10 @@ function parseFlowMappingE(text: string, depth = 0): FlowParseResult {
       if (depth >= 1) return { ok: false, reason: 'too_deep' }; // would be a 2nd level of mapping-value nesting — reject
       const nested = v.startsWith('{') ? parseFlowMappingE(v, depth + 1) : parseFlowSequenceE(v, depth + 1);
       if (!nested.ok) return nested;
-      out[parseKey(kv.key)] = nested.value;
+      // `__proto__` (T4-R3 F5): a mapping-value assignment under it mutates
+      // the container's prototype — skipped; the key is never representable.
+      const fk = parseKey(kv.key);
+      if (fk !== '__proto__') out[fk] = nested.value;
       continue;
     }
     out[parseKey(kv.key)] = parseScalarValue(v);
@@ -663,7 +694,9 @@ function setBlockMappingEntry(
       ? parseFlowMappingE(valueText, 1)
       : parseFlowSequenceE(valueText, 1);
     if (!flow.ok) return { ok: false, reason: blockIssueReason(flow.reason) };
-    out[key] = flow.value;
+    // `__proto__` (T4-R3 F5): skipped — a mapping under it would mutate the
+    // container's prototype. Nothing downstream reads it back as a key.
+    if (key !== '__proto__') out[key] = flow.value;
     return { ok: true };
   }
   out[key] = parseScalarValue(valueText);
@@ -912,7 +945,9 @@ export function parseFrontmatter(content: string): {
       } else {
         const block = parseBlockLines(blockLines);
         if (block.ok) {
-          frontmatter[key] = block.value;
+          // `__proto__` (T4-R3 F5): a block under that key would mutate the
+          // container's prototype — skipped, never representable.
+          if (key !== '__proto__') frontmatter[key] = block.value;
         } else if (block.reason === 'anchor_or_alias') {
           issues.push({ key, reason: 'anchor_or_alias' });
         } else {
@@ -962,7 +997,8 @@ export function parseFrontmatter(content: string): {
         if (hasContinuation) {
           if (handBack(key, line, region.captured)) issues.push({ key, reason: 'multiline_scalar' });
         } else {
-          frontmatter[key] = flow.value;
+          // `__proto__` (T4-R3 F5): skipped, as at the block site above.
+          if (key !== '__proto__') frontmatter[key] = flow.value;
         }
         i = region.next;
         continue;

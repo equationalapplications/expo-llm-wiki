@@ -396,6 +396,19 @@ describe('importDump okf field checks (§B12)', () => {
       expect(okfDiagnostics()[0].detail).toEqual({ factId: 'f1', reason: 'raw_block_invalid' });
     });
 
+    it('T4-R3 F5/F9a: a __proto__ raw entry or an over-length entry is dropped, reported', async () => {
+      // Computed key: a literal `'__proto__':` would set the prototype, not
+      // an own key — the wire (JSON.parse) produces own-key shapes.
+      const slot: Record<string, string> = {
+        ['__proto__']: 'proto: v',
+        'x-big': 'x-big: ' + 'y'.repeat(20000),
+      } as Record<string, string>;
+      await importExportService.importDump(dumpWith([fact('f1', { okf_extra: { 'x-llm-wiki-raw': slot } })]));
+      expect(mockEntryRepo.upsertForImport.mock.calls[0][0].okf_extra).toBeNull();
+      const drops = okfDiagnostics().filter((d) => d.detail?.reason === 'raw_block_invalid');
+      expect(drops).toHaveLength(2);
+    });
+
     it('applies the route constant per route: a fact-only key is a valid task raw entry', async () => {
       const rawSlot = { tags: 'tags: task-with-tags', priority: 'priority: 1' };
       await importExportService.importDump(

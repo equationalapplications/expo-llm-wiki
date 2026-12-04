@@ -749,4 +749,24 @@ describe('parseFrontmatter — §A3a comments inside block collections + §A3c i
     expect(raw.xs).toBeDefined();
     expect(issues[0]).toEqual({ key: 'xs', reason: 'multiline_scalar' });
   });
+
+  it('T4-R3 F1: a mid-word apostrophe cannot blind the anchor scan — the reviewer bypass fixture', () => {
+    // `it's` used to open a quote span that swallowed the tail, so `&a`
+    // never registered and both lines rode the raw handback verbatim.
+    const { frontmatter, issues, raw } = parseFrontmatter(
+      "---\nk: [ it's, &a [ 1, 2 ],\n  b ]\n---\n",
+    );
+    expect(frontmatter.k).toBeUndefined();
+    expect(raw.k).toBeUndefined();
+    expect(issues.some((i) => i.key === 'k' && i.reason === 'anchor_or_alias')).toBe(true);
+  });
+
+  it('T4-R3 F5: a top-level __proto__ key never reaches frontmatter', () => {
+    const { frontmatter } = parseFrontmatter('---\n__proto__:\n  x: 1\n---\n');
+    expect(Object.getPrototypeOf(frontmatter)).toBe(Object.prototype);
+    // Bracket reads hit Object.prototype's accessor — assert on own-ness.
+    expect(Object.prototype.hasOwnProperty.call(frontmatter, '__proto__')).toBe(false);
+    // Only the parser's synthesized `type: ''` remains (refinement 44).
+    expect(Object.keys(frontmatter)).toEqual(['type']);
+  });
 });

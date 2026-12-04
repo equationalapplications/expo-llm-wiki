@@ -587,4 +587,26 @@ describe('MaintenanceService — §C4 outbox mirror completeness + export metada
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('T4-R3 F8: a stored non-object bundle metadata record degrades to absent with the diagnostic', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bundle-meta-shape-'));
+    const db = openTestDatabase(join(dir, 'w.db'));
+    const diagnostics: WikiDiagnostic[] = [];
+    const wiki = new WikiMemory(db, {
+      llmProvider: { generateText: async () => '{}' },
+      onDiagnostic: (d) => diagnostics.push(d),
+    });
+    await wiki.setup();
+    try {
+      await new MetadataRepository(db, 'llm_wiki_').setMeta('okf_bundle_metadata:e1', '[1,2]');
+      const dump = await wiki.exportDump(['e1']);
+      expect(dump.entities['e1']?.bundleMetadata).toBeUndefined();
+      const hits = diagnostics.filter((d) => d.code === 'okf_bundle_metadata_invalid');
+      expect(hits).toHaveLength(1);
+      expect(hits[0].operation).toBe('exportDump');
+    } finally {
+      await db.closeAsync();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
