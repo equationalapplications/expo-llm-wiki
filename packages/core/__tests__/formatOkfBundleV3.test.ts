@@ -8,7 +8,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ImportExportService } from '../src/services/ImportExportService';
 import { formatOkfBundle } from '../src/utils/formatOkfBundle';
 import { parseOkfBundle } from '../src/utils/parseOkfBundle';
-import type { MemoryDump, WikiDiagnostic, WikiFact, WikiTask } from '../src/types';
+import { WikiMemory } from '../src/WikiMemory';
+import { openTestDatabase } from './helpers/sqliteAdapter';
+import type { MemoryDump, SQLiteAdapter, WikiDiagnostic, WikiFact, WikiTask } from '../src/types';
 import type { OkfFile } from '@equationalapplications/core-okf';
 
 beforeEach(() => vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000));
@@ -518,5 +520,324 @@ describe('raw_block_invalid at the §B12 gate keeps export pristine (refinement 
     expect(content).toContain('x_good: keep\n  indented continuation\n---');
     expect(content).not.toContain('unindented second line');
     expect(content).toContain('note: kept');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// §B9 (plan T20) — the reversible wire status projection, the superseded_by
+// path form, and the import restore. The suite's mock clock is
+// 1_700_000_000_000: a `valid_to` before it is ended, after it is scheduled.
+
+const PAST_END = 1_000_000_000_000;
+const FUTURE_END = 2_000_000_000_000;
+
+/** A v0.3 wire bundle of hand-written fact files (fresher than `conceptFile`,
+ *  whose index-less bundle parses as ≤0.2 — that form stays in use below for
+ *  the ≤0.2 gates). */
+const v3FactBundle = (facts: Array<{ name: string; lines: string[] }>): OkfFile[] => [
+  { path: 'index.md', content: '---\nokf_version: 0.3\nprofile: llm-wiki/3\n---\n\n## Entities\n\n* [demo](entities/demo/index.md)\n' },
+  { path: 'entities/demo/index.md', content: 'Summary.\n' },
+  ...facts.map(({ name, lines }) => ({
+    path: `entities/demo/facts/${name}.md`,
+    content: `---\ntype: fact\nid: ${name}\nentity_id: demo\ncreated_at: 1700000000000\n${lines.join('\n')}\n---\n\nBody.\n`,
+  })),
+];
+
+describe('wire status projection (§B9, refinement 17)', () => {
+  it('a stable fact ended in the past exports the projection pair', () => {
+    const { files } = formatOkfBundle(dumpOf([fact({ valid_to: PAST_END })]));
+    const content = file(files, 'facts/f1.md').content;
+    expect(content).toContain('status: deprecated');
+    expect(content).toContain('x-llm-wiki-lifecycle: stable');
+    // The pair travels together, right after the projected status.
+    expect(content.indexOf('x-llm-wiki-lifecycle')).toBeGreaterThan(content.indexOf('status: deprecated'));
+  });
+
+  it('a stored deprecated fact ended in the past exports without the key', () => {
+    const { files } = formatOkfBundle(dumpOf([fact({ lifecycle_status: 'deprecated', valid_to: PAST_END })]));
+    const content = file(files, 'facts/f1.md').content;
+    expect(content).toContain('status: deprecated');
+    expect(content).not.toContain('x-llm-wiki-lifecycle');
+  });
+
+  it('a scheduled future end exports the stored status and no key', () => {
+    const { files } = formatOkfBundle(dumpOf([fact({ valid_to: FUTURE_END })]));
+    const content = file(files, 'facts/f1.md').content;
+    expect(content).toContain('status: stable');
+    expect(content).not.toContain('x-llm-wiki-lifecycle');
+  });
+
+  it('a non-finite dump.generatedAt projects nothing', () => {
+    const dump = { ...dumpOf([fact({ valid_to: PAST_END })]), generatedAt: NaN } as unknown as MemoryDump;
+    const { files } = formatOkfBundle(dump);
+    const content = file(files, 'facts/f1.md').content;
+    expect(content).toContain('status: stable');
+    expect(content).not.toContain('x-llm-wiki-lifecycle');
+  });
+
+  it('the same dump formats to the same bytes twice', () => {
+    const dump = dumpOf([fact({ valid_to: PAST_END, superseded_by: 'f2' }), fact({ id: 'f2', title: 'Successor' })]);
+    const a = JSON.stringify(formatOkfBundle(dump).files);
+    const b = JSON.stringify(formatOkfBundle(dump).files);
+    expect(a).toBe(b);
+  });
+
+  it('llm-wiki/2 output is unchanged for the same ended row', () => {
+    const { files } = formatOkfBundle(
+      dumpOf([fact({ valid_to: PAST_END, superseded_by: 'f2' })]),
+      { profile: 'llm-wiki/2' },
+    );
+    const content = file(files, 'facts/f1.md').content;
+    expect(content).toContain('status: stable');
+    expect(content).toContain('superseded_by: f2');
+    expect(content).not.toContain('x-llm-wiki-lifecycle');
+    expect(content).not.toContain('/entities/');
+  });
+});
+
+describe('superseded_by path form (§B9, refinements 1/42)', () => {
+  it('a successor in the dump emits the /-rooted bundle path', () => {
+    const { files } = formatOkfBundle(dumpOf([fact({ superseded_by: 'f2' }), fact({ id: 'f2', title: 'Successor' })]));
+    const content = file(files, 'facts/f1.md').content;
+    expect(content).toContain('superseded_by: /entities/demo/facts/f2.md');
+  });
+
+  it('a successor outside the dump is written verbatim and stores verbatim after re-import', () => {
+    const { files } = formatOkfBundle(dumpOf([fact({ superseded_by: 'f_external' })]));
+    const content = file(files, 'facts/f1.md').content;
+    expect(content).toContain('superseded_by: f_external');
+    const reimported = parseOkfBundle('demo', files);
+    expect(reimported.entities.demo.facts[0].superseded_by).toBe('f_external');
+    // The verbatim value re-exports verbatim: the round trip is stable.
+    expect(JSON.stringify(formatOkfBundle(reimported).files)).toContain('superseded_by: f_external');
+  });
+
+  it('a scheduled supersession still emits its path-form successor', () => {
+    const { files } = formatOkfBundle(
+      dumpOf([fact({ valid_to: FUTURE_END, superseded_by: 'f2' }), fact({ id: 'f2', title: 'Successor' })]),
+    );
+    const content = file(files, 'facts/f1.md').content;
+    expect(content).toContain('status: stable');
+    expect(content).toContain('superseded_by: /entities/demo/facts/f2.md');
+    expect(content).not.toContain('x-llm-wiki-lifecycle');
+  });
+});
+
+describe('x-llm-wiki-lifecycle restore (§B9 import)', () => {
+  it('wire deprecated + a non-empty key restores the stored lifecycle and reports nothing', () => {
+    const dump = parseOkfBundle(
+      'demo',
+      v3FactBundle([
+        {
+          name: 'f_x',
+          lines: ['title: Ended fact', 'status: deprecated', 'x-llm-wiki-lifecycle: stable', 'valid_to: 1000000000000'],
+        },
+      ]),
+    );
+    const restored = dump.entities.demo.facts[0];
+    expect(restored.lifecycle_status).toBe('stable');
+    expect(restored.okf_extra).toBeUndefined(); // mapped — never an extra
+    expect(dump.okf_parse_report?.droppedValues ?? []).toEqual([]);
+    // And the projection is reversible: the re-export of the restored row
+    // carries the pair again.
+    const { files } = formatOkfBundle(dump);
+    const content = file(files, 'facts/f_x.md').content;
+    expect(content).toContain('status: deprecated');
+    expect(content).toContain('x-llm-wiki-lifecycle: stable');
+    const reimported = parseOkfBundle('demo', files);
+    expect(reimported.entities.demo.facts[0].lifecycle_status).toBe('stable');
+  });
+
+  it('a status edited after export wins and the leftover key is ignored and reported', () => {
+    const dump = parseOkfBundle(
+      'demo',
+      v3FactBundle([
+        {
+          name: 'f_x',
+          lines: ['title: Edited fact', 'status: stable', 'x-llm-wiki-lifecycle: deprecated'],
+        },
+      ]),
+    );
+    expect(dump.entities.demo.facts[0].lifecycle_status).toBe('stable');
+    expect(dump.okf_parse_report?.droppedValues).toEqual([
+      { path: 'entities/demo/facts/f_x.md', key: 'x-llm-wiki-lifecycle', reason: 'not_applicable' },
+    ]);
+  });
+
+  it('a key that is not a non-empty string is not restored and reported', () => {
+    const dump = parseOkfBundle(
+      'demo',
+      v3FactBundle([
+        {
+          name: 'f_x',
+          lines: ['title: List key', 'status: deprecated', 'x-llm-wiki-lifecycle: [ stable ]'],
+        },
+        {
+          name: 'f_y',
+          lines: ['title: Empty key', 'status: deprecated', 'x-llm-wiki-lifecycle: ""'],
+        },
+      ]),
+    );
+    const [x, y] = dump.entities.demo.facts;
+    expect(x.lifecycle_status).toBe('deprecated');
+    // An empty (or non-string) key value projects nothing to restore: the
+    // wire `deprecated` wins on both rows.
+    expect(y.lifecycle_status).toBe('deprecated');
+    expect(dump.okf_parse_report?.droppedValues).toEqual([
+      { path: 'entities/demo/facts/f_x.md', key: 'x-llm-wiki-lifecycle', reason: 'not_applicable' },
+      { path: 'entities/demo/facts/f_y.md', key: 'x-llm-wiki-lifecycle', reason: 'not_applicable' },
+    ]);
+  });
+
+  it('on a ≤0.2 bundle the wire status wins and the key is reported (unchanged)', () => {
+    const files = conceptFile([
+      'type: fact',
+      'title: Old bundle',
+      'id: f_x',
+      'entity_id: demo',
+      'created_at: 1700000000000',
+      'status: deprecated',
+      'x-llm-wiki-lifecycle: stable',
+    ]);
+    const dump = parseOkfBundle('demo', files);
+    expect(dump.entities.demo.facts[0].lifecycle_status).toBe('deprecated');
+    expect(dump.okf_parse_report?.droppedValues).toEqual([
+      { path: 'entities/demo/facts/f_x.md', key: 'x-llm-wiki-lifecycle', reason: 'not_applicable' },
+    ]);
+  });
+
+  it('an in-bundle path superseded_by resolves to the entry id (forward references included)', () => {
+    // f_x is listed before its successor: the alias pass is complete before
+    // the row pass, so forward references resolve.
+    const dump = parseOkfBundle(
+      'demo',
+      v3FactBundle([
+        {
+          name: 'f_x',
+          lines: ['title: Superseded', 'status: deprecated', 'superseded_by: /entities/demo/facts/f_new.md'],
+        },
+        { name: 'f_new', lines: ['title: Successor', 'status: stable'] },
+      ]),
+    );
+    expect(dump.entities.demo.facts.map((f) => [f.id, f.superseded_by])).toEqual([
+      ['f_x', 'f_new'],
+      ['f_new', undefined],
+    ]);
+  });
+
+  it('an unrouted path and a bare id store verbatim on a v0.3 bundle', () => {
+    const dump = parseOkfBundle(
+      'demo',
+      v3FactBundle([
+        {
+          name: 'f_x',
+          lines: ['title: Ghost', 'status: deprecated', 'superseded_by: /entities/demo/facts/ghost.md'],
+        },
+        {
+          name: 'f_y',
+          lines: ['title: Bare id', 'status: stable', 'superseded_by: f_new'],
+        },
+      ]),
+    );
+    const [x, y] = dump.entities.demo.facts;
+    expect(x.superseded_by).toBe('/entities/demo/facts/ghost.md');
+    expect(y.superseded_by).toBe('f_new');
+  });
+
+  it('a path-form value on a ≤0.2 bundle stores verbatim (id-form and path-form both pass through)', () => {
+    const files = conceptFile([
+      'type: fact',
+      'title: Old bundle path',
+      'id: f_x',
+      'entity_id: demo',
+      'created_at: 1700000000000',
+      'status: deprecated',
+      'superseded_by: /entities/demo/facts/f_new.md',
+    ]);
+    const dump = parseOkfBundle('demo', files);
+    expect(dump.entities.demo.facts[0].superseded_by).toBe('/entities/demo/facts/f_new.md');
+  });
+
+  it('the root-index reserved raw-slot key is dropped and reported (§B13 root coverage)', () => {
+    const dump = parseOkfBundle('demo', [
+      {
+        path: 'index.md',
+        content:
+          '---\nokf_version: 0.3\nprofile: llm-wiki/3\nx-llm-wiki-raw: { spoofed: yes }\n---\n\n## Entities\n\n* [demo](entities/demo/index.md)\n',
+      },
+      { path: 'entities/demo/index.md', content: 'Summary.\n' },
+    ]);
+    expect(dump.okf_parse_report?.droppedValues).toEqual([
+      { path: 'index.md', key: 'x-llm-wiki-raw', reason: 'reserved_key' },
+    ]);
+  });
+});
+
+describe('ended validity through storage (§B9)', () => {
+  // The entity is `demo` end to end: the parse keys the dump by its caller
+  // argument, and import keys the rows to the dump entity.
+  const ENTITY = 'demo';
+  const insertRow = async (db: SQLiteAdapter, id: string) => {
+    await db.runAsync(
+      `INSERT INTO llm_wiki_entries (id, entity_id, title, body, source_type, confidence, created_at, updated_at)
+       VALUES (?, ?, ?, 'body', 'user_stated', 'certain', 100, 100)`,
+      [id, ENTITY, `title ${id}`],
+    );
+  };
+  const rowOf = (db: SQLiteAdapter, id: string) =>
+    db.getFirstAsync<any>(`SELECT * FROM llm_wiki_entries WHERE id = ?`, [id]);
+  const freshWiki = async () => {
+    const db = openTestDatabase();
+    const wiki = new WikiMemory(db, { llmProvider: { generateText: async () => '{}' } });
+    await wiki.setup();
+    return { db, wiki };
+  };
+
+  it('a stable fact superseded in the past exports the pair and a /-rooted path while the successor is in the dump, re-imports stable, and reopen() leaves it live and stable', async () => {
+    const { db, wiki } = await freshWiki();
+    await insertRow(db, 'old');
+    const { newId } = await wiki.supersede(ENTITY, 'old', { title: 'Successor', body: 'b' }, { validFrom: 5_000 });
+
+    // While the live successor is in the dump, the successor rides as a
+    // /-rooted bundle path and the ended row carries the pair.
+    const { files } = formatOkfBundle(await wiki.exportDump([ENTITY]));
+    const oldContent = files.find((f) => f.path === `entities/${ENTITY}/facts/old.md`)!.content;
+    expect(oldContent).toContain('status: deprecated');
+    expect(oldContent).toContain('x-llm-wiki-lifecycle: stable');
+    expect(oldContent).toContain(`superseded_by: /entities/${ENTITY}/facts/${newId}.md`);
+
+    // The forgotten successor leaves the dump: the stored id is written
+    // verbatim (refinement 42).
+    await wiki.forget(ENTITY, { entryId: newId });
+    const afterForget = formatOkfBundle(await wiki.exportDump([ENTITY]));
+    const verbatim = afterForget.files.find((f) => f.path === `entities/${ENTITY}/facts/old.md`)!.content;
+    expect(verbatim).toContain(`superseded_by: ${newId}`);
+    expect(verbatim).not.toContain('/entities/');
+
+    // Re-import: the projection restores `stable` with the id stored, and
+    // reopen() returns the row to live, still `stable`.
+    const { db: db2, wiki: wiki2 } = await freshWiki();
+    await wiki2.importDump(parseOkfBundle(ENTITY, afterForget.files), { merge: false });
+    expect(await rowOf(db2, 'old')).toMatchObject({ lifecycle_status: 'stable', superseded_by: newId, valid_to: 5_000 });
+    expect(await wiki2.reopen(ENTITY, 'old')).toEqual({ valid_to: null });
+    expect((await wiki2.read(ENTITY, 'title old')).facts.map((f) => f.id)).toContain('old');
+    expect(await rowOf(db2, 'old')).toMatchObject({ lifecycle_status: 'stable', superseded_by: null, valid_to: null });
+  });
+
+  it('an expire() archive exports the pair with no superseded_by, re-imports stable, and reopen() throws not_superseded', async () => {
+    const { db, wiki } = await freshWiki();
+    await insertRow(db, 'arch');
+    await wiki.expire(ENTITY, 'arch', { at: 5_000 });
+
+    const { files } = formatOkfBundle(await wiki.exportDump([ENTITY]));
+    const content = files.find((f) => f.path === `entities/${ENTITY}/facts/arch.md`)!.content;
+    expect(content).toContain('status: deprecated');
+    expect(content).toContain('x-llm-wiki-lifecycle: stable');
+    expect(content).not.toContain('superseded_by');
+
+    const { db: db2, wiki: wiki2 } = await freshWiki();
+    await wiki2.importDump(parseOkfBundle(ENTITY, files), { merge: false });
+    expect(await rowOf(db2, 'arch')).toMatchObject({ lifecycle_status: 'stable', valid_to: 5_000 });
+    await expect(wiki2.reopen(ENTITY, 'arch')).rejects.toMatchObject({ reason: 'not_superseded' });
   });
 });

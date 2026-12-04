@@ -391,17 +391,28 @@ describe('OKF profile conformance — golden-v3 (§B8/§B3 export round-trip, pl
     expect(b.events.map((e) => ({ id: e.id, event_type: e.event_type, summary: e.summary, related_entry_id: e.related_entry_id })))
       .toEqual(a.events.map((e) => ({ id: e.id, event_type: e.event_type, summary: e.summary, related_entry_id: e.related_entry_id })));
 
-    // §B9 rows (f_superseded, f_expired): pre-T20 the wire `status: deprecated`
-    // wins on import and `x-llm-wiki-lifecycle` is mapped, so nothing restores
-    // it yet and re-export drops the key — byte parity for those two files
-    // lands with T20's reversible projection. Pin today's storage so T20's
-    // diff is visible.
+    // §B9 rows (f_superseded, f_expired): the wire pair restores the stored
+    // lifecycle (`stable`) and the path-form `superseded_by` resolves to the
+    // successor's entry id. This describe runs on the real clock and the
+    // fixture ends are fixed 2026 dates — already past — so the re-export
+    // projects the pair again (`status: deprecated` +
+    // `x-llm-wiki-lifecycle: stable`), and the re-import restores `stable`
+    // once more: the fidelity line above proves the full reversibility on
+    // fixture data. The expired archive carries no `superseded_by`.
     const superseded = b.facts.find((f) => f.id === 'f_superseded')!;
-    expect(superseded.lifecycle_status).toBe('deprecated');
-    expect(superseded.superseded_by).toBe('/entities/demo/facts/f_successor.md');
+    expect(superseded.lifecycle_status).toBe('stable');
+    expect(superseded.superseded_by).toBe('f_successor');
     expect(superseded.okf_extra).toBeUndefined();
     const exportedSuperseded = files.find((f) => f.path.endsWith('f_superseded.md'))!.content;
+    expect(exportedSuperseded).toContain('superseded_by: /entities/demo/facts/f_successor.md');
     expect(exportedSuperseded).toContain('status: deprecated');
-    expect(exportedSuperseded).not.toContain('x-llm-wiki-lifecycle');
+    expect(exportedSuperseded).toContain('x-llm-wiki-lifecycle: stable');
+    const expired = b.facts.find((f) => f.id === 'f_expired')!;
+    expect(expired.lifecycle_status).toBe('stable');
+    const exportedExpired = files.find((f) => f.path.endsWith('f_expired.md'))!.content;
+    expect(exportedExpired).toContain('status: deprecated');
+    expect(exportedExpired).toContain('x-llm-wiki-lifecycle: stable');
+    // No supersession key in the frontmatter (the fixture body names it).
+    expect(exportedExpired).not.toMatch(/^superseded_by:/m);
   });
 });

@@ -995,13 +995,28 @@ describe('parseOkfBundle §B13 — okf_parse_report + §B6 type-less skip', () =
     ]);
   });
 
-  it('x-llm-wiki-lifecycle where nothing restores it is reported (not_applicable) and never an extra', () => {
-    const dump = parseOkfBundle('demo', factFiles('f_lc', 'status: deprecated\nx-llm-wiki-lifecycle: stable\n'));
-    const f = dump.entities.demo.facts[0]!;
-    expect(f.lifecycle_status).toBe('deprecated');
-    expect(f.okf_extra).toBeUndefined(); // mapped — never an extra
-    expect(dropped(dump)).toEqual([
-      { path: 'entities/demo/facts/f_lc.md', key: 'x-llm-wiki-lifecycle', reason: 'not_applicable' },
+  it('x-llm-wiki-lifecycle: the §B9 restore applies on the projection pair (no report); where nothing restores it the key is reported (not_applicable) and never an extra', () => {
+    // T20 flipped T18's interim pin: on a v0.3 bundle the wire pair —
+    // `deprecated` + a non-empty key — restores the stored lifecycle, so the
+    // report stays empty. The key is still mapped — never an extra.
+    const restored = parseOkfBundle('demo', factFiles('f_lc', 'status: deprecated\nx-llm-wiki-lifecycle: stable\n'));
+    expect(restored.entities.demo.facts[0]!.lifecycle_status).toBe('stable');
+    expect(restored.entities.demo.facts[0]!.okf_extra).toBeUndefined();
+    expect(dropped(restored)).toEqual([]);
+    // A status edited after export wins; a ≤0.2 bundle never restores. Both
+    // report the key (`not_applicable`).
+    const edited = parseOkfBundle('demo', factFiles('f_lc_edit', 'status: stable\nx-llm-wiki-lifecycle: deprecated\n'));
+    expect(edited.entities.demo.facts[0]!.lifecycle_status).toBe('stable');
+    expect(dropped(edited)).toEqual([
+      { path: 'entities/demo/facts/f_lc_edit.md', key: 'x-llm-wiki-lifecycle', reason: 'not_applicable' },
+    ]);
+    const legacy = parseOkfBundle(
+      'demo',
+      [{ path: 'entities/demo/facts/f_lc_v2.md', content: '---\ntype: fact\ntitle: F\nid: f_lc_v2\nentity_id: demo\ncreated_at: 1700000000000\nstatus: deprecated\nx-llm-wiki-lifecycle: stable\n---\n\nBody.\n' }],
+    );
+    expect(legacy.entities.demo.facts[0]!.lifecycle_status).toBe('deprecated');
+    expect(dropped(legacy)).toEqual([
+      { path: 'entities/demo/facts/f_lc_v2.md', key: 'x-llm-wiki-lifecycle', reason: 'not_applicable' },
     ]);
   });
 

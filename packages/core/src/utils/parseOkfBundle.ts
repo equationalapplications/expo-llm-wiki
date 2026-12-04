@@ -128,6 +128,22 @@ function strictTargetPath(fromFile: string, strippedPath: string): string {
     : resolveRelativePath(fromFile, strippedPath);
 }
 
+/** §B9 (refinement 1): on a v0.3 bundle an in-bundle `superseded_by` path
+ *  resolves back to the target's entry id through the §B2 strict rule — the
+ *  same bundle-root map the edge builder reads, already complete when the
+ *  row pass runs, so forward references resolve. Absent, external or
+ *  unrouted values store verbatim; a ≤0.2 bundle keeps the raw id verbatim
+ *  (id-form and path-form both round-trip). */
+function resolveSupersededBy(
+  raw: string,
+  filePath: string,
+  isV3Bundle: boolean,
+  bundleRootPathToId: Map<string, string>,
+): string {
+  if (!isV3Bundle) return raw;
+  return bundleRootPathToId.get(strictTargetPath(filePath, raw)) ?? raw;
+}
+
 function decodeLinkPath(path: string): string {
   if (!path.includes('%')) return path;
   try {
@@ -486,15 +502,26 @@ function frontmatterToFact(
   unparsed: UnparsedFrontmatter,
   filePath: string,
   droppedValues: Array<{ path: string; key: string; reason: string }>,
+  bundleRootPathToId: Map<string, string>,
 ): WikiFact {
   // §B13: the shared droppedValues checks run on both routes; the fact route
   // adds its projection key below.
   reportDroppedValues(FACT_MAPPED, filePath, frontmatter, unparsed, droppedValues);
-  // §B9/§B13: the projection key is mapped (never an extra). Its restore —
-  // wire `deprecated` + a non-empty string on a v0.3 bundle — is §B9's rule;
-  // until that restore is wired, and on every bundle where the rule does not
-  // apply, a carried value reaches no column: reported.
-  if (Object.prototype.hasOwnProperty.call(frontmatter, 'x-llm-wiki-lifecycle')) {
+  // §B9: the projection key is mapped (never an extra). Its restore — wire
+  // `deprecated` + a non-empty string on a v0.3 bundle — reads the stored
+  // lifecycle back (§B4's rules); any other wire status wins and the key is
+  // ignored (someone edited the status after export), and a value that is
+  // not a non-empty string projects nothing to restore. Every case where
+  // the rule does not apply — ≤0.2 bundles included — is reported.
+  const hasLifecycleKey = Object.prototype.hasOwnProperty.call(frontmatter, 'x-llm-wiki-lifecycle');
+  const lifecycleKeyValue = (frontmatter as Record<string, unknown>)['x-llm-wiki-lifecycle'];
+  const restoreLifecycle =
+    hasLifecycleKey &&
+    isV3Bundle &&
+    typeof lifecycleKeyValue === 'string' &&
+    lifecycleKeyValue !== '' &&
+    parseLifecycleStatus((frontmatter as Record<string, unknown>).status) === 'deprecated';
+  if (hasLifecycleKey && !restoreLifecycle) {
     droppedValues.push({ path: filePath, key: 'x-llm-wiki-lifecycle', reason: 'not_applicable' });
   }
   const created_at = parseFrontmatterTimestamp(frontmatter.created_at, now);
@@ -536,9 +563,14 @@ function frontmatterToFact(
   // §B8 (refinement 37): a `status` the parser could not read stores the
   // unknown string `unreadable` — not `stable` (§5.4); §B4's reads treat it
   // as any unknown status (excludeDrafts / lint().unknownStatus included).
+  // §B9: the projection key's restore (above) takes precedence when it
+  // applies — the wire `deprecated` was the export projection, the stored
+  // value rides again.
   const lifecycle_status = isUnreadable(frontmatter, unparsed.issues, 'status')
     ? 'unreadable'
-    : parseLifecycleStatus((frontmatter as any).status);
+    : restoreLifecycle
+      ? parseLifecycleStatus(lifecycleKeyValue) // §B4: a non-empty string stores verbatim
+      : parseLifecycleStatus((frontmatter as any).status);
   const { stale_after, stale_after_raw } = parseStaleAfterPair(
     (frontmatter as any).stale_after,
     isUnreadable(frontmatter, unparsed.issues, 'stale_after'),
@@ -605,7 +637,16 @@ function frontmatterToFact(
     ...(okf_extra ? { okf_extra } : {}),
     ...optionalEpoch('valid_from', (frontmatter as any).valid_from),
     ...optionalEpoch('valid_to', (frontmatter as any).valid_to),
-    ...(typeof (frontmatter as any).superseded_by === 'string' ? { superseded_by: (frontmatter as any).superseded_by } : {}),
+    ...(typeof (frontmatter as any).superseded_by === 'string'
+      ? {
+          superseded_by: resolveSupersededBy(
+            (frontmatter as any).superseded_by as string,
+            filePath,
+            isV3Bundle,
+            bundleRootPathToId,
+          ),
+        }
+      : {}),
     ...optionalEpoch('superseded_at', (frontmatter as any).superseded_at),
     ...optionalEpoch('prior_valid_to', (frontmatter as any).prior_valid_to),
     // Source pointer (specs/source-pointers §Export, import, and OKF): the
@@ -975,6 +1016,16 @@ export function parseOkfBundle(
         droppedValues.push({ path: rootIndex.path, key: issue.key, reason: issue.reason });
       }
     }
+    // §B13: the reserved raw-slot wire key is reported on the root index too
+    // — the per-concept helper checks it (reportDroppedValues); a literal
+    // key here (parsed into metadata or handed back raw) is clobbered by
+    // the slot and used to pass unreported.
+    if (
+      Object.prototype.hasOwnProperty.call(profileMeta.metadata, RAW_SLOT_KEY) ||
+      Object.prototype.hasOwnProperty.call(profileMeta.raw, RAW_SLOT_KEY)
+    ) {
+      droppedValues.push({ path: rootIndex.path, key: RAW_SLOT_KEY, reason: 'reserved_key' });
+    }
   }
 
   // §B6 (refinement 21): in a v0.3 bundle a `.md` file under `facts/` or
@@ -1065,7 +1116,7 @@ export function parseOkfBundle(
         frontmatterToFact(entityId, resolvedId, frontmatter, storedBody, now, droppedPointerValues, isV3Bundle, {
           raw: unparsedRaw,
           issues,
-        }, file.path, droppedValues),
+        }, file.path, droppedValues, bundleRootPathToId),
       );
     } else {
       tasks.push(

@@ -240,16 +240,50 @@ function taskFrontmatterV2(t: WikiTask): OkfFrontmatter {
 }
 
 /**
+ * §B9 (refinements 17/42) — the v0.3 fact wire projection, computed where
+ * the caller holds the dump instant and the id→path map:
+ * - `superseded_by` emits the `/`-rooted bundle path when the successor is
+ *   in the dump; otherwise the stored value goes out verbatim.
+ * - `ended` = `valid_to != null && valid_to <= dump.generatedAt` (a
+ *   non-finite dump instant projects nothing). When `ended` and the stored
+ *   lifecycle is not `deprecated`, the wire carries `status: deprecated`
+ *   with the stored value riding `x-llm-wiki-lifecycle`; otherwise the
+ *   stored status goes out and no key is written. Import restores the
+ *   stored value, so the row's lifecycle never changes across a round trip.
+ * Tasks have no validity columns and no projection.
+ */
+function wireProjectionV3(
+  f: WikiFact,
+  dumpGeneratedAt: number,
+  idToConceptPath: Map<string, string>,
+): Partial<OkfFrontmatter> {
+  const stored = f.lifecycle_status ?? 'stable';
+  const ended = Number.isFinite(dumpGeneratedAt) && f.valid_to != null && f.valid_to <= dumpGeneratedAt;
+  return {
+    ...(f.superseded_by != null && idToConceptPath.has(f.superseded_by)
+      ? { superseded_by: `/${idToConceptPath.get(f.superseded_by)}` }
+      : {}),
+    ...(ended && stored !== 'deprecated' ? { status: 'deprecated', 'x-llm-wiki-lifecycle': stored } : {}),
+  };
+}
+
+/**
  * §B8 (refinements 39/43): the v0.3 builders add extras, nested extras and
  * the `stale_after` precision form on top of the v0.2 shape. Extras spread
  * after the mapped keys (the golden-v3 key order), the freshness pair
  * overrides the v0.2 date form in place, and the reserved `generated` slot
  * rides only inside a `generated` the builder emits — a row with an actor
- * never mints one from the slot alone.
+ * never mints one from the slot alone. §B9's wire projection overrides
+ * `status` in place and adds `x-llm-wiki-lifecycle` beside it.
  */
-function factFrontmatterV3(f: WikiFact, emission: OkfExtraEmission): OkfFrontmatter {
+function factFrontmatterV3(
+  f: WikiFact,
+  emission: OkfExtraEmission,
+  projection: Partial<OkfFrontmatter> = {},
+): OkfFrontmatter {
   return {
     ...factFrontmatterV2(f),
+    ...projection,
     ...staleAfterFrontmatterV3(f.stale_after, f.stale_after_raw),
     ...(f.generated_by
       ? { generated: { by: f.generated_by, at: isoOrFallback(f.updated_at), ...emission.generatedNested } }
@@ -434,7 +468,7 @@ export function formatOkfBundle(
       if (isV3) {
         const emission = okfExtraEmission(f.okf_extra, FACT_MAPPED);
         content = buildConceptDocument(
-          factFrontmatterV3(f, emission),
+          factFrontmatterV3(f, emission, wireProjectionV3(f, dump.generatedAt, idToConceptPath)),
           factBody,
           // §A7/§B8: the stored raw lines go out verbatim, after the builder's
           // keys; the option is omitted so an extras-free row keeps the exact
