@@ -327,7 +327,7 @@ No indexes. `WikiFact`/`WikiTask` gain `stale_after_raw?: string | null` and `ok
 **Content:** release-shape notes for the PR body (refinement 30): widened `lifecycle_status` type (exhaustive switches need a default arm; inputs do not widen), the four result-changing fixes, `WikiLintReport.unknownStatus`, and the old-core-reads-llm-wiki/3 paragraph (export with `profile: 'llm-wiki/2'` for pinned older readers; Curated Thoughts schema_guard bump happens on the CT side — filed there, never here).
 
 **Test:** root `pnpm test` green (integration excluded as usual — no embedding suites); golden-v1/golden-v2/legacy-profile-0 byte-unchanged (`git diff --stat packages/okf/fixtures/golden-v1 packages/okf/fixtures/golden-v2 packages/okf/fixtures/legacy-profile-0` empty); `pnpm -r typecheck` green.
-**Verify:** `pnpm test && pnpm -r typecheck && cd crates/graphrag-core && cargo test && pnpm -C apps/docs build` — all three suites at the final gate.
+**Verify:** `pnpm test && pnpm -r typecheck && (cd crates/graphrag-core && cargo test) && pnpm -C apps/docs build` — all three suites at the final gate (the parenthesized subshell keeps the docs build out of the crate directory).
 **Commit:** n/a (any fix commits name the section they repair).
 
 ## Execution order

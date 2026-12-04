@@ -128,6 +128,14 @@ describe('importDump okf field checks (§B12)', () => {
       expect(okfDiagnostics()).toHaveLength(0);
     });
 
+    it('drops a route-mapped key from okf_extra — it rides its column, never a shadow (review 2026-12-04)', async () => {
+      const extras = { status: 'deprecated', stale_after: '2020-01-01', note: 'kept' };
+      await importExportService.importDump(dumpWith([fact('f1', { okf_extra: extras })]));
+
+      expect(mockEntryRepo.upsertForImport.mock.calls[0][0].okf_extra).toEqual({ note: 'kept' });
+      expect(okfDiagnostics()).toHaveLength(0);
+    });
+
     it('forwards a valid okf_extra for tasks', async () => {
       const extras = { note: 'task extra', 'x-llm-wiki-raw': { task_raw: 'task_raw: line' } };
       await importExportService.importDump(dumpWith([], [task('t1', { okf_extra: extras })]));
@@ -348,6 +356,30 @@ describe('importDump okf field checks (§B12)', () => {
         'x-llm-wiki-raw': { 'spec key': entry },
       });
       expect(okfDiagnostics()).toHaveLength(0);
+    });
+
+    it('drops a raw entry whose continuation is an indented frontmatter delimiter', async () => {
+      // An indented `---` would close the exported frontmatter mid-block
+      // (the delimiter scan compares the trimmed line), so a parse could
+      // never have produced this entry — the §B12 invariant rejects it
+      // (review 2026-12-04).
+      await importExportService.importDump(
+        dumpWith([fact('f1', { okf_extra: { 'x-llm-wiki-raw': { 'x-a': 'x-a:\n  ---\n  injected' } } })]),
+      );
+
+      expect(mockEntryRepo.upsertForImport.mock.calls[0][0].okf_extra).toBeNull();
+      expect(okfDiagnostics()).toHaveLength(1);
+      expect(okfDiagnostics()[0].detail).toEqual({ factId: 'f1', reason: 'raw_block_invalid' });
+    });
+
+    it('drops a raw entry whose continuation is an indented document-end marker', async () => {
+      await importExportService.importDump(
+        dumpWith([fact('f1', { okf_extra: { 'x-llm-wiki-raw': { 'x-a': 'x-a:\n  ...' } } })]),
+      );
+
+      expect(mockEntryRepo.upsertForImport.mock.calls[0][0].okf_extra).toBeNull();
+      expect(okfDiagnostics()).toHaveLength(1);
+      expect(okfDiagnostics()[0].detail).toEqual({ factId: 'f1', reason: 'raw_block_invalid' });
     });
 
     it('applies the route constant per route: a fact-only key is a valid task raw entry', async () => {

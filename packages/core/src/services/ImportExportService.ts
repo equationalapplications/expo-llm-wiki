@@ -150,6 +150,13 @@ function isValidRawBlockEntry(key: string, lines: string, mappedKeys: ReadonlySe
   const afterColon = first.slice(keyText.length + 1);
   if (afterColon.length > 0 && afterColon[0] !== ' ' && afterColon[0] !== '\t') return false;
   for (const line of allLines.slice(1)) {
+    const trimmed = line.trim();
+    // A `---`/`...` line would close the exported frontmatter mid-block even
+    // indented (the delimiter scan compares the trimmed line), so a parse
+    // could never have stored this entry — reject to keep the §B12 invariant
+    // that a raw block only carries lines a parse would produce
+    // (review 2026-12-04).
+    if (trimmed === '---' || trimmed === '...') return false;
     if (line.trim() === '' || /^[ \t]/.test(line)) continue;
     return false;
   }
@@ -225,10 +232,23 @@ function validateOkfExtra(raw: unknown, mappedKeys: readonly string[]): OkfExtra
       if (slot.slot && Object.keys(slot.slot).length > 0) out[OKF_RAW_SLOT] = slot.slot;
       continue;
     }
-    if (key === OKF_GENERATED_SLOT && plainObjectOrNull(value) === null) {
-      reasons.push('not_object');
-      return { value: null, reasons };
+    if (key === OKF_GENERATED_SLOT) {
+      // Valid plain object: kept — the reserved slot is the designed home of
+      // `generated`'s nested extras (unknown keys re-attach inside a builder-
+      // emitted `generated`, §B8 refinement 43), so it is never dropped, not
+      // even though `generated` itself is a mapped key.
+      if (plainObjectOrNull(value) === null) {
+        reasons.push('not_object');
+        return { value: null, reasons };
+      }
+      out[key] = value;
+      continue;
     }
+    // Any other mapped key rides its column, never the extra — storing it
+    // would put a shadow value on hydration that disagrees with the real
+    // field, and the export filter (refinement 43) would drop it from the
+    // wire anyway (review 2026-12-04).
+    if (mapped.has(key)) continue;
     out[key] = value;
   }
   if (Object.keys(out).length === 0) return { value: null, reasons };
@@ -557,15 +577,33 @@ export class ImportExportService {
       };
     });
 
+    // A corrupt stored record degrades to absent — mirroring the import side's
+    // invalid-record rule and `okf_extra`'s tolerant read — so one corrupt
+    // meta row cannot abort the whole export. Never silent: reported by
+    // diagnostic (review 2026-12-04).
+    let bundleMetadata: Record<string, OkfFrontmatterValue> | undefined;
+    if (bundleMetadataValue != null) {
+      try {
+        bundleMetadata = JSON.parse(bundleMetadataValue) as Record<string, OkfFrontmatterValue>;
+      } catch {
+        bundleMetadata = undefined;
+        emitDiagnostic(this.options, {
+          code: 'okf_bundle_metadata_invalid',
+          operation: 'exportDump',
+          trigger: 'call',
+          entityId,
+          detail: {},
+        });
+      }
+    }
+
     return {
       facts,
       tasks,
       events,
       edges,
       ...(summaryValue != null ? { summary: summaryValue } : {}),
-      ...(bundleMetadataValue != null
-        ? { bundleMetadata: JSON.parse(bundleMetadataValue) as Record<string, OkfFrontmatterValue> }
-        : {}),
+      ...(bundleMetadata != null ? { bundleMetadata } : {}),
       ...(wm ? { librarian_watermark: wm } : {}),
     };
   }

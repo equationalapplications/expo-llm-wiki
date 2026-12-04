@@ -728,7 +728,12 @@ parameter is supplied (A2).
    stale 18 hours early on the next read. `llm-wiki/2` keeps
    `isoDateOrOmit` (`formatOkfBundle.ts:44-49`) unchanged — a v0.2
    reader accepts only the date form, and an early cutoff is the safe
-   direction. Mutual exclusivity is enforced by
+   direction. Known loss (documented limit, profile doc §13.8): a row
+   holding only `stale_after_raw` exports `/2` with no `stale_after`
+   key at all, so a v0.2 reader reads it as never stale — the safe
+   direction on the `/2` wire is "fresh", which is the opposite of
+   v0.3's fail-stale rule. Fixing it (emit an already-past cutoff) is
+   an owner ruling, deferred. Mutual exclusivity is enforced by
    every writer of the pair (`setStaleAfter` in `okf-trust-writes.ts`
    included — owner review fix 5): writing a valid cutoff sets
    `stale_after_raw = NULL`, and clearing freshness NULLs both — an old

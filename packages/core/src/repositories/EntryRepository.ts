@@ -478,11 +478,12 @@ export class EntryRepository extends BaseRepository {
           okf_sources: parseJsonArray<NonNullable<WikiFact['okf_sources']>[number]>(existingRow.okf_sources, []),
           okf_verified: parseJsonArray<NonNullable<WikiFact['okf_verified']>[number]>(existingRow.okf_verified, []),
           okf_usage_window: parseJsonObject<NonNullable<WikiFact['okf_usage_window']>>(existingRow.okf_usage_window),
-          ...(existingRow.stale_after_raw != null ? { stale_after_raw: existingRow.stale_after_raw } : {}),
-          ...((() => {
-            const stored = parseJsonObject<Record<string, unknown>>(existingRow.okf_extra);
-            return stored ? { okf_extra: stored } : {};
-          })()),
+          // Always report the stored values, null when the column is NULL
+          // (review 2026-12-04) — same rule as TaskRepository's overlay: a
+          // conditional spread leaves the caller's value in the payload when
+          // the stored column is NULL, publishing state the row does not hold.
+          stale_after_raw: existingRow.stale_after_raw,
+          okf_extra: parseJsonObject<Record<string, unknown>>(existingRow.okf_extra),
           last_verified_at: existingRow.last_verified_at != null ? Number(existingRow.last_verified_at) : null,
           last_verified_by: existingRow.last_verified_by ?? null,
           source_pointer: parseStoredSourcePointer(existingRow.source_pointer),
@@ -1177,8 +1178,8 @@ export class EntryRepository extends BaseRepository {
   ): Promise<string[]> {
     const executor = this.getExecutor(tx);
     const now = Date.now();
-    const eligibleRows = await executor.getAllAsync<{ id: string }>(
-      `SELECT id FROM ${this.prefix}entries
+    const eligibleRows = await executor.getAllAsync<{ id: string; generated_by: string | null }>(
+      `SELECT id, generated_by FROM ${this.prefix}entries
        WHERE entity_id = ? AND confidence = 'inferred'
          AND (last_accessed_at <= ? OR (last_accessed_at IS NULL AND created_at <= ?))
          AND source_type != 'immutable_document' AND deleted_at IS NULL`,
@@ -1195,13 +1196,19 @@ export class EntryRepository extends BaseRepository {
        WHERE entity_id = ? AND confidence = 'inferred' AND (last_accessed_at <= ? OR (last_accessed_at IS NULL AND created_at <= ?)) AND source_type != 'immutable_document' AND deleted_at IS NULL`,
       [now, ENGINE_ACTOR, entityId, staleThreshold, staleThreshold],
     );
+    // §C4 mirror completeness (review 2026-12-04): the payload reports the
+    // post-write actor — the COALESCE result (prior value or ENGINE_ACTOR),
+    // matching what the UPDATE above persisted — so a host mirroring rows
+    // from the outbox sees the row GAINED an actor. Without it the mirror
+    // keeps reading the row by its old (absent) actor, the §5.3 back door
+    // refinement 12 closed in the engine.
     for (const row of eligibleRows) {
       await this.outbox.push({
         entityId,
         tableName: 'entries',
         recordId: row.id,
         operation: 'UPDATE',
-        payload: { id: row.id, entity_id: entityId, confidence: 'tentative', updated_at: now },
+        payload: { id: row.id, entity_id: entityId, confidence: 'tentative', updated_at: now, generated_by: row.generated_by ?? ENGINE_ACTOR },
       }, tx);
     }
     return eligibleRows.map(r => r.id);
@@ -1229,21 +1236,23 @@ export class EntryRepository extends BaseRepository {
     const executor = this.getExecutor(tx);
     const now = Date.now();
     const placeholders = ids.map(() => '?').join(',');
-    const changedRows = await executor.getAllAsync<{ id: string }>(
+    const changedRows = await executor.getAllAsync<{ id: string; generated_by: string | null }>(
       `UPDATE ${this.prefix}entries
        SET confidence = 'tentative', updated_at = ?, generated_by = COALESCE(generated_by, ?)
        WHERE id IN (${placeholders}) AND entity_id = ? AND confidence != 'tentative'
-       RETURNING id`,
+       RETURNING id, generated_by`,
       [now, ENGINE_ACTOR, ...ids, entityId],
     );
-    // Stage outbox entries for the downgraded records that changed.
+    // §C4 mirror completeness (review 2026-12-04): RETURNING gives the
+    // post-UPDATE values, so the payload reports the COALESCE'd actor the
+    // row actually carries now — same rule as {@link downgradeStaleInferred}.
     for (const row of changedRows) {
       await this.outbox.push({
         entityId,
         tableName: 'entries',
         recordId: row.id,
         operation: 'UPDATE',
-        payload: { id: row.id, entity_id: entityId, confidence: 'tentative', updated_at: now },
+        payload: { id: row.id, entity_id: entityId, confidence: 'tentative', updated_at: now, generated_by: row.generated_by ?? ENGINE_ACTOR },
       }, tx);
     }
     return changedRows.map((r) => r.id);

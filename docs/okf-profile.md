@@ -410,6 +410,7 @@ Each of these is deliberate; each names what a host can do about it.
 - *Extras outlive a rewrite.* An extra that described the old text stays after an in-place engine rewrite (§13.5) — the engine keeps the keys it does not know, and does not know what they say.
 - *A foreign `status: deprecated` does not end validity* (§13.6): the engine does not derive validity from a wire status, so such a concept imports `deprecated` and remains a live fact.
 - *Identical `upsertGraph` replays still advance `generated.at`* for rows that carry an actor (§13.5) — the host outbox feed keeps its DELETE-then-UPDATE shape, by design.
+- *A raw-only `stale_after` loses its freshness signal on `/2` export.* A fact whose cutoff is unparseable (kept verbatim in `stale_after_raw`, §13.2) exports `llm-wiki/2` with no `stale_after` key — the date-only `/2` wire has nowhere to put it — so an old reader reads it as never stale. On `llm-wiki/3` the same fact is never fresh. Mitigation: give old readers `llm-wiki/3`, or accept the loss knowingly; emitting an already-past cutoff on `/2` was considered and deferred (owner ruling owed).
 
 ## 14. v0.2 → v0.3 Migration Cheat-Sheet
 

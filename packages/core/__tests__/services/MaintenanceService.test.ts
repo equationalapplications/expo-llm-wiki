@@ -499,3 +499,92 @@ describe('MaintenanceService — heal §C1 stamping + §C5 shared write instant 
     expect((await h.wiki.__testAccess.entryRepo.findByIds([row.id]))[0]!.trustTier).toBe('machine-confirmed');
   });
 });
+
+describe('MaintenanceService — §C4 outbox mirror completeness + export metadata tolerance (review 2026-12-04)', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const isHeal = (p: { userPrompt: string }) => p.userPrompt.startsWith('Heal Candidates') || p.userPrompt === 'Please heal the memory graph.';
+
+  /** Heal harness with a fully custom heal reply (the §C1 describe's harness pins a fixed shape). */
+  async function healWithReply(config: object, healReply: string, seed: { created_at?: number; confidence?: string; generated_by?: string | null } = {}) {
+    const generateText = async (p: { systemPrompt: string; userPrompt: string }) => {
+      if (isHeal(p)) return healReply;
+      return JSON.stringify({ facts: [] });
+    };
+    const h = await makeDiagnosticWiki({ config: { enableOutbox: true, ...config }, generateText });
+    const now = Date.now();
+    await h.db.runAsync(
+      `INSERT INTO llm_wiki_entries (id, entity_id, title, body, tags, confidence, source_type, created_at, updated_at, generated_by, last_accessed_at)
+       VALUES ('cand', 'e1', 'Engine design notes', ?, '[]', ?, 'librarian_inferred', ?, ?, ?, NULL)`,
+      ['x'.repeat(4000), seed.confidence ?? 'inferred', seed.created_at ?? now, now, seed.generated_by ?? null],
+    );
+    return h;
+  }
+
+  const outboxPayload = async (db: ReturnType<typeof openTestDatabase>, recordId = 'cand') => {
+    const row = await db.getFirstAsync<{ payload: string }>(
+      `SELECT payload FROM llm_wiki_outbox WHERE operation = 'UPDATE' AND table_name = 'entries' AND record_id = ?`,
+      [recordId],
+    );
+    expect(row).toBeDefined();
+    return JSON.parse(row!.payload) as Record<string, unknown>;
+  };
+
+  it('downgradeByIds: the outbox payload reports the COALESCEd actor the row gained (§C4 mirror)', async () => {
+    const h = await healWithReply(
+      { orphanAfterDays: null, staleInferredAfterDays: null },
+      JSON.stringify({ downgraded: ['cand'], deleted: [], newFacts: [] }),
+    );
+    await h.wiki.runHeal('e1');
+    const payload = await outboxPayload(h.db);
+    expect(payload.confidence).toBe('tentative');
+    expect(payload.generated_by).toBe('process:llm-wiki');
+    await h.cleanup?.();
+  });
+
+  it('downgradeByIds: a row that already carried an actor reports that actor, not the engine stamp', async () => {
+    const h = await healWithReply(
+      { orphanAfterDays: null, staleInferredAfterDays: null },
+      JSON.stringify({ downgraded: ['cand'], deleted: [], newFacts: [] }),
+      { generated_by: 'reference_agent/gemini-2.5-pro' },
+    );
+    await h.wiki.runHeal('e1');
+    const payload = await outboxPayload(h.db);
+    expect(payload.generated_by).toBe('reference_agent/gemini-2.5-pro');
+    await h.cleanup?.();
+  });
+
+  it('downgradeStaleInferred: the stale sweep payload reports the actor too (§C4 mirror)', async () => {
+    const h = await healWithReply(
+      { orphanAfterDays: null, staleInferredAfterDays: 1 },
+      JSON.stringify({ downgraded: [], deleted: [], newFacts: [] }),
+      { created_at: Date.now() - 3 * DAY },
+    );
+    await h.wiki.runHeal('e1');
+    const payload = await outboxPayload(h.db);
+    expect(payload.confidence).toBe('tentative');
+    expect(payload.generated_by).toBe('process:llm-wiki');
+    await h.cleanup?.();
+  });
+
+  it('a corrupt stored bundle-metadata record degrades to absent on export, never throws, and reports okf_bundle_metadata_invalid', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bundle-meta-corrupt-'));
+    const db = openTestDatabase(join(dir, 'w.db'));
+    const diagnostics: WikiDiagnostic[] = [];
+    const wiki = new WikiMemory(db, {
+      llmProvider: { generateText: async () => '{}' },
+      onDiagnostic: (d) => diagnostics.push(d),
+    });
+    await wiki.setup();
+    try {
+      await new MetadataRepository(db, 'llm_wiki_').setMeta('okf_bundle_metadata:e1', '{not json');
+      const dump = await wiki.exportDump(['e1']);
+      expect(dump.entities['e1']?.bundleMetadata).toBeUndefined();
+      const hits = diagnostics.filter((d) => d.code === 'okf_bundle_metadata_invalid');
+      expect(hits).toHaveLength(1);
+      expect(hits[0].operation).toBe('exportDump');
+    } finally {
+      await db.closeAsync();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

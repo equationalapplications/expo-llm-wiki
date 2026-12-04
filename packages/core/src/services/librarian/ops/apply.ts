@@ -276,7 +276,14 @@ export async function applyOps(
             // actor. The §C2 gate stamps only on a real content change.
             generated_by: existing.generated_by ?? ENGINE_ACTOR,
             ...(derived ? { derived_events: derived } : {}),
-          }, tx, now);
+          // No shared `at`: this in-place rewrite carries no same-pass
+          // verification, so §C5's shared-instant rationale does not apply —
+          // the repo stamps its own instant inside the transaction (the heal
+          // writeNow discipline). The pass-start read could predate a
+          // concurrent verification commit (the rewritten row would then
+          // out-stay its own replacement, §5.3) or move updated_at backwards
+          // (review 2026-12-04).
+          }, tx);
           // Keep the pass-local index in step with the row (as insert() does),
           // so later candidates' edges resolve the new title, not the old one.
           titleIndex.delete(normalizeTitleKey(existing.title));
