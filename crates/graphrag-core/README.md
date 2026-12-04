@@ -88,11 +88,15 @@ Documented in module doc comments and pinned by fixtures in `tests/fixtures/`:
     `None`. If the number is in the future, core also reads the fact fresh,
     where the crate reads it stale. Hexadecimal such as `0xFFFFFFFFFFFF` is
     one example, because SQLite's INTEGER affinity keeps it as text.
-  - *BLOB.* Core's `Number(blob)` converts the blob through its string form.
-    A one-byte blob that holds the byte `5` therefore becomes the number
-    `5`. Core returns `5` as `stale_after` and compares `now >= 5`. The
-    crate returns `None` and reads the fact stale. Where the string form is
-    not a number, core gets `NaN` and both results match.
+  - *BLOB.* Core's `Number(blob)` converts the blob through its string
+    form, and the result depends on the driver's return type. A driver that
+    returns a `Uint8Array` stringifies by joining the bytes, so a one-byte
+    blob holding `5` becomes the number `5`: core returns `5` as
+    `stale_after` and compares `now >= 5`. A driver that returns a Node
+    `Buffer` (as `better-sqlite3` does) decodes the bytes as UTF-8 text, so
+    the same blob gives `NaN`. The crate returns `None` and reads the fact
+    stale either way. Where the string form is not a number, core gets
+    `NaN` and both results match.
 - **A non-INTEGER `updated_at` on a row with an actor.** The column is
   `INTEGER NOT NULL` (`packages/core/src/db/schema.ts:16`). Core passes
   `Number(updated_at)` as the cutoff. The crate passes the hydrated DTO
