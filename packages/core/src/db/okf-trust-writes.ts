@@ -49,6 +49,10 @@ export class OkfTrustWritesRepository {
    * other's events (the previous implementation serialized only the supplied
    * array and overwrote, dropping any pre-existing history).
    *
+   * Each element is rebuilt as `json_patch(old_entry, {by, at})`, not
+   * `json_object('by', …, 'at', …)`, so stored entries keep their `x-` extras
+   * across appends (spec okf-v03 §C landmine, refinement 29).
+   *
    * Sets the `last_verified_*` convenience columns from the latest event in
    * the union (computed in code; see {@link latestVerified}).
    */
@@ -65,13 +69,15 @@ export class OkfTrustWritesRepository {
     await executor.runAsync(
       `UPDATE ${this.prefix}entries
          SET okf_verified = COALESCE(
-           (SELECT json_group_array(json_object('by', s.by_val, 'at', s.at_val))
+           (SELECT json_group_array(json_patch(s.old_entry, json_object('by', s.by_val, 'at', s.at_val)))
             FROM (
-              SELECT json_extract(value, '$.by') AS by_val,
+              SELECT value AS old_entry,
+                     json_extract(value, '$.by') AS by_val,
                      json_extract(value, '$.at') AS at_val
               FROM json_each(okf_verified)
               UNION ALL
-              SELECT json_extract(value, '$.by'),
+              SELECT value,
+                     json_extract(value, '$.by'),
                      json_extract(value, '$.at')
               FROM json_each(?)
             ) AS s
@@ -174,13 +180,15 @@ export class OkfTrustWritesRepository {
     await executor.runAsync(
       `UPDATE ${this.prefix}tasks
          SET okf_verified = COALESCE(
-           (SELECT json_group_array(json_object('by', s.by_val, 'at', s.at_val))
+           (SELECT json_group_array(json_patch(s.old_entry, json_object('by', s.by_val, 'at', s.at_val)))
             FROM (
-              SELECT json_extract(value, '$.by') AS by_val,
+              SELECT value AS old_entry,
+                     json_extract(value, '$.by') AS by_val,
                      json_extract(value, '$.at') AS at_val
               FROM json_each(okf_verified)
               UNION ALL
-              SELECT json_extract(value, '$.by'),
+              SELECT value,
+                     json_extract(value, '$.by'),
                      json_extract(value, '$.at')
               FROM json_each(?)
             ) AS s

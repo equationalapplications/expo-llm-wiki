@@ -139,4 +139,82 @@ describe('OkfTrustWritesRepository', () => {
       { id: 'tprobe2', stale_after: null, stale_after_raw: null },
     ]);
   });
+
+  // spec okf-v03 §C landmine: the old json_object('by', …, 'at', …)
+  // projection rebuilt every stored entry with only its by/at, stripping any
+  // other per-entry key on every append. The per-element
+  // json_patch(old_entry, json_object('by', …, 'at', …)) keeps the x- extras.
+  it('writeOkfTrust appends to a history carrying x- extras and preserves them', async () => {
+    const { wiki, db } = await makeWiki();
+    const t = 1_700_000_000_000;
+    const existing = JSON.stringify([
+      { by: 'human:bob', at: '2025-06-01T00:00:00Z', 'x-note': 'older pass' },
+      {
+        by: 'human:alice',
+        at: '2026-01-01T00:00:00Z',
+        'x-note': 'checked against the primary source',
+        'x-refs': ['a', 'b'],
+      },
+    ]);
+    await db.runAsync(
+      `INSERT INTO llm_wiki_entries (id, entity_id, title, body, confidence, source_type, created_at, updated_at, okf_verified) VALUES ('probe5', 'e1', 'T', 'B', 'certain', 'user_stated', ?, ?, ?)`,
+      [t, t, existing],
+    );
+    await wiki.writeOkfTrust('probe5', 'e1', [{ by: 'human:carol', at: '2026-12-01T00:00:00Z' }]);
+    const row = await db.getFirstAsync<{
+      updated_at: number;
+      okf_verified: string;
+      last_verified_by: string | null;
+      last_verified_at: number | null;
+    }>(
+      `SELECT updated_at, okf_verified, last_verified_by, last_verified_at FROM llm_wiki_entries WHERE id = 'probe5'`,
+    );
+    // Sort by `at` so the assertion pins exact per-entry content (extras in,
+    // appended by/at as given) without pinning the DAO's array order.
+    const history = JSON.parse(row?.okf_verified ?? '[]') as Array<Record<string, unknown>>;
+    history.sort((a, b) => String(a.at).localeCompare(String(b.at)));
+    expect(history).toEqual([
+      { by: 'human:bob', at: '2025-06-01T00:00:00Z', 'x-note': 'older pass' },
+      {
+        by: 'human:alice',
+        at: '2026-01-01T00:00:00Z',
+        'x-note': 'checked against the primary source',
+        'x-refs': ['a', 'b'],
+      },
+      { by: 'human:carol', at: '2026-12-01T00:00:00Z' },
+    ]);
+    expect(row?.last_verified_by).toBe('human:carol');
+    expect(Number(row?.last_verified_at)).toBe(new Date('2026-12-01T00:00:00Z').getTime());
+    expect(Number(row?.updated_at)).toBe(t);
+  });
+
+  it('writeOkfTrustTask mirrors the extras-preserving append on tasks', async () => {
+    const { wiki, db } = await makeWiki();
+    const t = 1_700_000_000_000;
+    const existing = JSON.stringify([
+      { by: 'human:bob', at: '2025-06-01T00:00:00Z', 'x-note': 'older pass' },
+    ]);
+    await db.runAsync(
+      `INSERT INTO llm_wiki_tasks (id, entity_id, description, status, priority, created_at, updated_at, okf_verified) VALUES ('tprobe3', 'e1', 'T', 'pending', 0, ?, ?, ?)`,
+      [t, t, existing],
+    );
+    await wiki.writeOkfTrustTask('tprobe3', 'e1', [{ by: 'human:carol', at: '2026-12-01T00:00:00Z' }]);
+    const row = await db.getFirstAsync<{
+      updated_at: number;
+      okf_verified: string;
+      last_verified_by: string | null;
+      last_verified_at: number | null;
+    }>(
+      `SELECT updated_at, okf_verified, last_verified_by, last_verified_at FROM llm_wiki_tasks WHERE id = 'tprobe3'`,
+    );
+    const history = JSON.parse(row?.okf_verified ?? '[]') as Array<Record<string, unknown>>;
+    history.sort((a, b) => String(a.at).localeCompare(String(b.at)));
+    expect(history).toEqual([
+      { by: 'human:bob', at: '2025-06-01T00:00:00Z', 'x-note': 'older pass' },
+      { by: 'human:carol', at: '2026-12-01T00:00:00Z' },
+    ]);
+    expect(row?.last_verified_by).toBe('human:carol');
+    expect(Number(row?.last_verified_at)).toBe(new Date('2026-12-01T00:00:00Z').getTime());
+    expect(Number(row?.updated_at)).toBe(t);
+  });
 });
