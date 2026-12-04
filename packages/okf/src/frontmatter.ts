@@ -310,7 +310,9 @@ function hasNodeStartAnchorOrAlias(text: string): boolean {
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (quote) {
-      if (ch === '\\' && i + 1 < text.length) { i++; continue; }
+      // YAML single quotes have no backslash escape (review T4-R1 m4) — a
+      // backslash is data there, mirroring stripInlineComment/quoteCloses.
+      if (quote === '"' && ch === '\\' && i + 1 < text.length) { i++; continue; }
       if (ch === quote) quote = null;
       continue;
     }
@@ -413,7 +415,8 @@ function flowIsOpen(text: string): boolean {
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (quote) {
-      if (ch === '\\' && i + 1 < text.length) { i++; continue; }
+      // Single quotes: no backslash escape (review T4-R1 m4).
+      if (quote === '"' && ch === '\\' && i + 1 < text.length) { i++; continue; }
       if (ch === quote) quote = null;
       continue;
     }
@@ -477,7 +480,8 @@ function splitFlowEntries(inner: string): string[] | null {
     const ch = inner[i];
     if (quote) {
       buf += ch;
-      if (ch === '\\' && i + 1 < inner.length) { buf += inner[i + 1]; i += 2; continue; }
+      // Single quotes: no backslash escape (review T4-R1 m4).
+      if (quote === '"' && ch === '\\' && i + 1 < inner.length) { buf += inner[i + 1]; i += 2; continue; }
       if (ch === quote) quote = null;
       i++; continue;
     }
@@ -713,6 +717,12 @@ function parseBlockList(blockLines: string[]): BlockParseResult {
     // list item) stays a scalar, as today.
     const itemText = stripInlineComment(` ${afterDash.trimStart()}`).trim();
     if (hasNodeStartAnchorOrAlias(itemText)) return { ok: false, reason: 'anchor_or_alias' };
+    // §A3b symmetry (review T4-R1 m8): an unterminated quoted item is a
+    // multiline scalar — refused like a mapping value, never read as a
+    // plain string.
+    if ((itemText[0] === '"' || itemText[0] === "'") && !quoteCloses(itemText)) {
+      return { ok: false, reason: 'multiline_scalar' };
+    }
     if (itemText.startsWith('{') || itemText.startsWith('[')) {
       // A single-line flow collection is the item itself (§A3c), not a
       // mapping whose key happens to start with `{`.
@@ -832,8 +842,30 @@ export function parseFrontmatter(content: string): {
   const frontmatter: Record<string, OkfFrontmatterValue> = {};
   const raw: Record<string, string> = {};
   const issues: FrontmatterIssue[] = [];
-  const handBack = (key: string, line: string, captured: string[]) => {
+  // §A3e (review T4-R1 M1): a value rejected for an anchor or alias is never
+  // kept as raw lines — re-emitting them would make us an emitter of anchors.
+  // The scan covers every captured line's node start (a key line's value
+  // tail, or a bare node line), so an anchor sitting on a nested or
+  // continuation line — past a structural reject the per-line checks never
+  // reached — routes the key to `issues` only. Block scalars are excepted
+  // (their content is literal text, spec §A3e). Returns false when the
+  // handback was refused for an anchor.
+  const capturedLinesHaveAnchorOrAlias = (allLines: string[]): boolean => {
+    for (const l of allLines) {
+      if (l.trim() === '' || isFullLineComment(l)) continue;
+      const m = l.match(/^[ \t]*(?:"([^"]*)"|'([^']*)'|[^:#]+):[ \t]?/);
+      const tail = m ? l.slice(m[0].length) : l.trimStart();
+      if (hasNodeStartAnchorOrAlias(tail)) return true;
+    }
+    return false;
+  };
+  const handBack = (key: string, line: string, captured: string[], opts?: { allowAnchors?: boolean }): boolean => {
+    if (!opts?.allowAnchors && capturedLinesHaveAnchorOrAlias([line, ...captured])) {
+      issues.push({ key, reason: 'anchor_or_alias' });
+      return false;
+    }
     raw[key] = [line, ...captured].join('\n');
+    return true;
   };
 
   let i = 1;
@@ -884,8 +916,9 @@ export function parseFrontmatter(content: string): {
         } else if (block.reason === 'anchor_or_alias') {
           issues.push({ key, reason: 'anchor_or_alias' });
         } else {
-          handBack(key, line, region.captured);
-          issues.push({ key, reason: block.reason });
+          // handBack refuses the handback when the captured lines carry an
+          // anchor (§A3e), pushing `anchor_or_alias` itself.
+          if (handBack(key, line, region.captured)) issues.push({ key, reason: block.reason });
         }
       }
       i = region.next;
@@ -905,7 +938,8 @@ export function parseFrontmatter(content: string): {
     // text the parser does not read.
     if (/^[|>][-+0-9]*$/.test(valueText)) {
       const region = captureRawLines(lines, i + 1, closingIndex, false);
-      handBack(key, line, region.captured);
+      // Block scalar: content is literal text — the §A3e exception applies.
+      handBack(key, line, region.captured, { allowAnchors: true });
       issues.push({ key, reason: 'block_scalar' });
       i = region.next;
       continue;
@@ -926,8 +960,7 @@ export function parseFrontmatter(content: string): {
         : parseFlowSequenceE(valueText);
       if (flow.ok) {
         if (hasContinuation) {
-          handBack(key, line, region.captured);
-          issues.push({ key, reason: 'multiline_scalar' });
+          if (handBack(key, line, region.captured)) issues.push({ key, reason: 'multiline_scalar' });
         } else {
           frontmatter[key] = flow.value;
         }
@@ -947,8 +980,7 @@ export function parseFrontmatter(content: string): {
         i++;
         continue;
       }
-      handBack(key, line, region.captured);
-      issues.push({ key, reason: 'malformed' });
+      if (handBack(key, line, region.captured)) issues.push({ key, reason: 'malformed' });
       i = region.next;
       continue;
     }
@@ -957,8 +989,7 @@ export function parseFrontmatter(content: string): {
     const quoteOpen = (valueText[0] === '"' || valueText[0] === "'") && !quoteCloses(valueText);
     const value = parseScalarValue(valueText);
     if (quoteOpen || hasContinuation) {
-      handBack(key, line, region.captured);
-      issues.push({ key, reason: 'multiline_scalar' });
+      if (handBack(key, line, region.captured)) issues.push({ key, reason: 'multiline_scalar' });
       i = region.next;
       continue;
     }

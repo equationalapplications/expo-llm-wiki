@@ -382,6 +382,20 @@ describe('importDump okf field checks (§B12)', () => {
       expect(okfDiagnostics()[0].detail).toEqual({ factId: 'f1', reason: 'raw_block_invalid' });
     });
 
+    it('T4-R1 m3: an empty stale_after_raw is absent, not a stale pin', async () => {
+      await importExportService.importDump(dumpWith([fact('f1', { stale_after_raw: '' })]));
+      expect(mockEntryRepo.upsertForImport.mock.calls[0][0].stale_after_raw).toBeNull();
+    });
+
+    it('T4-R1 m6: a raw entry carrying a bare \\r is dropped (a YAML line break this check never saw)', async () => {
+      await importExportService.importDump(
+        dumpWith([fact('f1', { okf_extra: { 'x-llm-wiki-raw': { 'x-a': 'x-a: v\rspoofed: yes' } } })]),
+      );
+      expect(mockEntryRepo.upsertForImport.mock.calls[0][0].okf_extra).toBeNull();
+      expect(okfDiagnostics()).toHaveLength(1);
+      expect(okfDiagnostics()[0].detail).toEqual({ factId: 'f1', reason: 'raw_block_invalid' });
+    });
+
     it('applies the route constant per route: a fact-only key is a valid task raw entry', async () => {
       const rawSlot = { tags: 'tags: task-with-tags', priority: 'priority: 1' };
       await importExportService.importDump(

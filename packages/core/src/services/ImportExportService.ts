@@ -143,6 +143,10 @@ function probeParseKey(keyText: string): string | null {
  */
 function isValidRawBlockEntry(key: string, lines: string, mappedKeys: ReadonlySet<string>): boolean {
   if (mappedKeys.has(key) || key === OKF_RAW_SLOT) return false;
+  // A bare `\r` inside a "single" line is a line break to every YAML 1.2
+  // reader — the verbatim re-emission would expose top-level keys this check
+  // never saw (review T4-R1 m6). No parse produces one; reject.
+  if (lines.includes('\r')) return false;
   const allLines = lines.split(/\r?\n/);
   const first = allLines[0] ?? '';
   const keyText = matchRawBlockKeyText(first);
@@ -325,6 +329,10 @@ function validateBundleMetadata(raw: unknown): BundleMetadataCheck {
  */
 function sanitizeStaleAfterRaw(raw: unknown, staleAfter: unknown): string | null {
   if (raw === undefined || raw === null) return null;
+  // Empty/whitespace-only is absent (§11.2 rule 1, review T4-R1 m3): storing
+  // it pinned `isStale` true on read while the exporter skipped `''`, so
+  // staleness flipped across a round trip.
+  if (typeof raw === 'string' && raw.trim() === '') return null;
   if (typeof staleAfter === 'number' && Number.isFinite(staleAfter)) return null;
   let text: string;
   if (typeof raw === 'string') {

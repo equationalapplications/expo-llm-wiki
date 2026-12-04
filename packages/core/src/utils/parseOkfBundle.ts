@@ -1022,11 +1022,12 @@ export function parseOkfBundle(
       }
     }
     // §B13: the reserved raw-slot wire key is reported on the root index too
-    // — the per-concept helper checks it (reportDroppedValues); a literal
-    // key here (parsed into metadata or handed back raw) is clobbered by
-    // the slot and used to pass unreported.
+    // — the per-concept helper checks it (reportDroppedValues). The wire test
+    // is issues-and-raw, never the derived `metadata` slot (review T4-R1 m1):
+    // `parseRootIndexMd` itself populates that slot from every raw handback
+    // (a folded `description`, an inexact scalar), which is not a wire key.
     if (
-      Object.prototype.hasOwnProperty.call(profileMeta.metadata, RAW_SLOT_KEY) ||
+      profileMeta.issues?.some((issue) => issue.key === RAW_SLOT_KEY && issue.reason === 'reserved_key') ||
       Object.prototype.hasOwnProperty.call(profileMeta.raw, RAW_SLOT_KEY)
     ) {
       droppedValues.push({ path: rootIndex.path, key: RAW_SLOT_KEY, reason: 'reserved_key' });

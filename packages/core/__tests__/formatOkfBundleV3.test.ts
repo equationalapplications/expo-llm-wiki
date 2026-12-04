@@ -771,6 +771,21 @@ describe('x-llm-wiki-lifecycle restore (§B9 import)', () => {
       { path: 'index.md', key: 'x-llm-wiki-raw', reason: 'reserved_key' },
     ]);
   });
+
+  it('a root-index raw handback (folded description) fills the slot without a reserved_key report (T4-R1 m1)', () => {
+    const dump = parseOkfBundle('demo', [
+      {
+        path: 'index.md',
+        content:
+          '---\nokf_version: 0.3\nprofile: llm-wiki/3\ndescription: >\n  folded prose\n---\n\n## Entities\n\n* [demo](entities/demo/index.md)\n',
+      },
+      { path: 'entities/demo/index.md', content: 'Summary.\n' },
+    ]);
+    const reserved = (dump.okf_parse_report?.droppedValues ?? []).filter(
+      (d) => d.key === 'x-llm-wiki-raw' && d.path === 'index.md',
+    );
+    expect(reserved).toEqual([]);
+  });
 });
 
 describe('ended validity through storage (§B9)', () => {

@@ -69,19 +69,22 @@ export function buildRootIndexMd(
   options?: BuildRootIndexMdOptions,
 ): string {
   const metadata: Record<string, OkfFrontmatterValue> = {};
-  const rawBlocks: string[] = [...(options?.rawBlocks ?? [])];
   // Builder-owned keys never ride a raw block (review 2026-12-04): a verbatim
   // `okf_version: 0.20` line in a caller-supplied raw block would emit beside
   // the owned `okf_version` we write below, and a re-read takes the later
   // line. Genuine raw metadata (a folded `description`, …) is untouched.
+  // The grammar binds `key:` with no space too (`okf_version:"9"`) and a
+  // bare `okf_version:` at end of line (review T4-R1 m6), so the key match
+  // accepts both. Applied to caller `rawBlocks` as well as slot entries.
   const OWNED_RAW_KEYS = new Set(['okf_version', 'profile']);
   const isOwnedRawBlock = (lines: string): boolean => {
     const first = lines.slice(0, lines.indexOf('\n') === -1 ? lines.length : lines.indexOf('\n'));
-    const m = first.match(/^[ \t]*(?:"([^"]*)"|'([^']*)'|([^:#\s][^:]*)):[ \t]/);
+    const m = first.match(/^[ \t]*(?:"([^"]*)"|'([^']*)'|([^:#\s][^:]*)):/);
     if (!m) return false;
     const key = (m[1] ?? m[2] ?? m[3] ?? '').trim();
     return OWNED_RAW_KEYS.has(key);
   };
+  const rawBlocks: string[] = (options?.rawBlocks ?? []).filter((b) => !isOwnedRawBlock(b));
   for (const [key, value] of Object.entries(options?.bundleMetadata ?? {})) {
     // The builder owns okf_version and profile; bundleMetadata never supplies them.
     if (key === 'okf_version' || key === 'profile') continue;
@@ -124,12 +127,20 @@ export interface ParsedRootIndexMd {
 export function parseRootIndexMd(content: string): ParsedRootIndexMd {
   const { frontmatter, raw, issues } = parseFrontmatter(content);
   const metadata: Record<string, OkfFrontmatterValue> = {};
+  // A literal wire `x-llm-wiki-raw` key is reserved (§A5, review T4-R1 m1):
+  // it is dropped here — its value would be clobbered by the derived slot —
+  // and reported via `issues` so the §B13 parse report can carry
+  // `reserved_key` for the root index without mistaking the DERIVED slot
+  // (below) for a wire key.
+  let literalReservedRaw = false;
   for (const [key, value] of Object.entries(frontmatter)) {
     if (value === undefined) continue;
     if (key === 'okf_version' || key === 'profile') continue;
+    if (key === RAW_SLOT_KEY) { literalReservedRaw = true; continue; }
     if (key === 'type' && value === '') continue; // the parser's synthesized empty type (refinement 44)
     metadata[key] = value;
   }
+  if (literalReservedRaw) issues.push({ key: RAW_SLOT_KEY, reason: 'reserved_key' });
   // A root key handed back unparsed follows the concept rule (§A5): its
   // verbatim lines are kept under the reserved slot for llm-wiki/3 re-emission.
   // Builder-owned keys are excluded from the slot (review 2026-12-04): a
@@ -144,9 +155,22 @@ export function parseRootIndexMd(content: string): ParsedRootIndexMd {
     metadata[RAW_SLOT_KEY] = { ...builderOwnedRaw };
   }
   const okf = frontmatter.okf_version;
+  // §B1 (review T4-R1 m2): prefer the verbatim source text for `okf_version`.
+  // A numeric scalar is read through a float — `1.0` becomes `"1"`, which the
+  // `<major>.<minor>` integer comparison rejects, so the bundle would count
+  // as "no version" instead of v0.3-or-above. The §A3f raw handback carries
+  // the exact source line; its value text is authoritative when it has the
+  // wire form.
+  let okfVersion: string | undefined;
+  if (typeof okf === 'string') okfVersion = okf;
+  else {
+    const rawLine = raw['okf_version'];
+    const rawText = rawLine != null ? rawLine.slice(rawLine.indexOf(':') + 1).trim() : undefined;
+    if (rawText != null && /^\d+\.\d+$/.test(rawText)) okfVersion = rawText;
+    else if (typeof okf === 'number' && Number.isFinite(okf)) okfVersion = String(okf);
+  }
   return {
-    okf_version:
-      typeof okf === 'string' ? okf : typeof okf === 'number' && Number.isFinite(okf) ? String(okf) : undefined,
+    okf_version: okfVersion,
     profile: typeof frontmatter.profile === 'string' ? frontmatter.profile : undefined,
     metadata,
     raw,

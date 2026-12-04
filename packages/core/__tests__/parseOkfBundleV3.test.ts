@@ -144,6 +144,13 @@ describe('parseOkfBundle §B1 v0.3 detection branches', () => {
     ).toMatchObject({ isProfile3: true, isV3Bundle: true, isUnknownProfileV3: false });
   });
 
+  it('§B1 (T4-R1 m2): okf_version: 1.0 reads as v0.3-or-above, not "no version"', () => {
+    // The float read turns 1.0 into "1", which the <major>.<minor> integer
+    // comparison rejects — the verbatim raw text wins.
+    const above = detectOkfBundleLayout(parseRootIndexMd(`---\nokf_version: 1.0\n---\n`));
+    expect(above.isV3Bundle).toBe(true);
+  });
+
   it('no root index (empty metadata) is non-eligible', () => {
     const layout = detectOkfBundleLayout({});
     expect(layout.isV3Bundle).toBe(false);

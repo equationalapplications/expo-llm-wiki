@@ -26,6 +26,13 @@ describe('parseOkfTimestamp', () => {
     );
   });
 
+  it('T4-R1 m5: lowercase t/z and long fractions compute host-independently', () => {
+    expect(parseOkfTimestamp('2026-01-02t03:04:05.123456789z')).toBe(Date.UTC(2026, 0, 2, 3, 4, 5, 123));
+    expect(parseOkfTimestamp('2026-06-15T12:00:00+02:00')).toBe(
+      new Date('2026-06-15T10:00:00Z').getTime(),
+    );
+  });
+
   it('rejects an offset-less date-time (§13.2 keeps it invalid)', () => {
     expect(parseOkfTimestamp('2026-01-01T00:00:00')).toBeNull();
   });

@@ -711,4 +711,42 @@ describe('parseFrontmatter — §A3a comments inside block collections + §A3c i
     expect(frontmatter.xs).toEqual(['alpha', ['a', 'b']]);
     expect(() => serializeFrontmatter(frontmatter)).not.toThrow();
   });
+
+  it('§A3e (T4-R1 M1): an anchor on a nested line routes the key to issues only, never raw', () => {
+    const { frontmatter, issues, raw } = parseFrontmatter(
+      '---\nk:\n  a:\n    b: &x 1\n  c: *x\n---\n',
+    );
+    expect(frontmatter.k).toBeUndefined();
+    expect(raw.k).toBeUndefined();
+    expect(issues).toEqual([{ key: 'k', reason: 'anchor_or_alias' }]);
+  });
+
+  it('§A3e (T4-R1 M1): an alias on a flow continuation line is never handed back raw', () => {
+    const { frontmatter, issues, raw } = parseFrontmatter('---\nk: [ a,\n  *al ]\n---\n');
+    expect(frontmatter.k).toBeUndefined();
+    expect(raw.k).toBeUndefined();
+    expect(issues.some((i) => i.key === 'k' && i.reason === 'anchor_or_alias')).toBe(true);
+  });
+
+  it('§A3e exception (T4-R1 M1): a block scalar keeps anchored content verbatim', () => {
+    const { frontmatter, issues, raw } = parseFrontmatter('---\nk: >\n  &x anchored text\n---\n');
+    expect(frontmatter.k).toBeUndefined();
+    expect(raw.k).toContain('&x');
+    expect(issues).toEqual([{ key: 'k', reason: 'block_scalar' }]);
+  });
+
+  it('T4-R1 m4: single-quoted backslashes are data in flow scanning', () => {
+    const { frontmatter, issues } = parseFrontmatter(
+      "---\nxs: [ { resource: 'C:\\docs\\' } ]\n---\n",
+    );
+    expect(frontmatter.xs).toEqual([{ resource: 'C:\\docs\\' }]);
+    expect(issues).toEqual([]);
+  });
+
+  it('T4-R1 m8: an unterminated quoted list item refuses the block (multiline_scalar)', () => {
+    const { frontmatter, issues, raw } = parseFrontmatter('---\nxs:\n  - "open\n---\n');
+    expect(frontmatter.xs).toBeUndefined();
+    expect(raw.xs).toBeDefined();
+    expect(issues[0]).toEqual({ key: 'xs', reason: 'multiline_scalar' });
+  });
 });

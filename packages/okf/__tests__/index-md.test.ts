@@ -26,10 +26,17 @@ describe('buildIndexMd', () => {
 describe('buildRootIndexMd — builder-owned keys in raw metadata (review 2026-12-04)', () => {
   it('parseRootIndexMd excludes okf_version from the raw slot on a fidelity handback', () => {
     const p = parseRootIndexMd('---\nokf_version: 0.20\nprofile: llm-wiki/3\n---\n');
-    expect(p.okf_version).toBe('0.2');
+    // T4-R1 m2: the verbatim source text is authoritative — the float form
+    // would read "0.2" and reclassify the bundle.
+    expect(p.okf_version).toBe('0.20');
     expect(p.metadata['x-llm-wiki-raw']).toBeUndefined();
     // The parser-level handback itself is intact; the ownership rule lives here.
     expect(p.raw['okf_version']).toBeDefined();
+  });
+
+  it('T4-R1 m2: okf_version: 1.0 keeps its verbatim text (a float read gives "1", no version)', () => {
+    const p = parseRootIndexMd('---\nokf_version: 1.0\n---\n');
+    expect(p.okf_version).toBe('1.0');
   });
 
   it('buildRootIndexMd drops builder-owned lines from raw blocks and keeps genuine metadata', () => {
@@ -44,6 +51,32 @@ describe('buildRootIndexMd — builder-owned keys in raw metadata (review 2026-1
     });
     expect(out).toContain('description: folded prose kept');
     expect((out.match(/okf_version/g) || []).length).toBe(1);
+  });
+
+  it('T4-R1 m6: the owned-key match binds key: with no space, a bare key: at EOL, and caller rawBlocks', () => {
+    const out = buildRootIndexMd('0.3', [], {
+      profile: 'llm-wiki/3',
+      rawBlocks: ['okf_version:"9"', 'okf_version:', 'description: kept'],
+      bundleMetadata: { 'x-llm-wiki-raw': { profile: 'profile: spoofed' } },
+    });
+    expect(out).toContain('description: kept');
+    expect(out).not.toContain('okf_version:"9"');
+    expect(out).not.toContain('profile: spoofed');
+    expect((out.match(/okf_version/g) || []).length).toBe(1);
+  });
+
+  it('T4-R1 m1: a raw handback (folded description) fills the derived slot without a reserved_key issue', () => {
+    const p = parseRootIndexMd('---\nokf_version: 0.2\nprofile: llm-wiki/2\ndescription: >\n  folded prose\n---\n');
+    expect(p.metadata['x-llm-wiki-raw']).toBeDefined();
+    // The parse's own `block_scalar` issue is expected; what must NOT happen
+    // is the derived slot being mistaken for a wire key (reserved_key).
+    expect(p.issues.filter((i) => i.reason === 'reserved_key')).toEqual([]);
+  });
+
+  it('T4-R1 m1: a literal wire x-llm-wiki-raw key is dropped from metadata and reported reserved_key', () => {
+    const p = parseRootIndexMd('---\nokf_version: 0.2\nx-llm-wiki-raw: hello\n---\n');
+    expect(p.metadata['x-llm-wiki-raw']).toBeUndefined();
+    expect(p.issues).toEqual([{ key: 'x-llm-wiki-raw', reason: 'reserved_key' }]);
   });
 });
 

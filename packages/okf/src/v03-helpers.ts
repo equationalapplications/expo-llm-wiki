@@ -13,6 +13,32 @@ const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
 const DATE_TIME =
   /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
 
+/** Review T4-R1 m5: compute the epoch from the already-captured components
+ *  instead of the host's `Date.parse`, which differs across engines on
+ *  lowercase `t`/`z` and fraction digits beyond six — the doc comment
+ *  promises host independence. Second 60 (RFC 3339 leap second) rolls over
+ *  deterministically in Date.UTC. Fraction digits past milliseconds
+ *  truncate. */
+function epochFromDateTime(dt: RegExpExecArray): number {
+  const year = Number(dt[1]);
+  const month = Number(dt[2]);
+  const day = Number(dt[3]);
+  const hour = Number(dt[4]);
+  const minute = Number(dt[5]);
+  const second = Number(dt[6]);
+  const frac = dt[7];
+  const fracMs = frac ? Number(frac.slice(1, 4).padEnd(3, '0')) : 0;
+  let ms = Date.UTC(year, month - 1, day, hour, minute, second, fracMs);
+  const offset = dt[8];
+  if (offset[0] === '+' || offset[0] === '-') {
+    const sign = offset[0] === '-' ? -1 : 1;
+    const oh = Number(offset.slice(1, 3));
+    const om = Number(offset.slice(4, 6));
+    ms -= sign * (oh * 60 + om) * 60_000;
+  }
+  return ms;
+}
+
 /** Date.UTC silently normalizes calendar-invalid dates (2025-02-29 → 2025-03-01);
  * round-trip back through Date and reject any component that doesn't match. */
 function utcDayValid(year: number, month: number, day: number): boolean {
@@ -48,6 +74,5 @@ export function parseOkfTimestamp(value: unknown): number | null {
   const second = Number(dt[6]);
   if (!utcDayValid(year, month, day)) return null;
   if (hour > 23 || minute > 59 || second > 60) return null; // RFC 3339 allows leap second 60
-  const ms = Date.parse(s);
-  return Number.isFinite(ms) ? ms : null;
+  return epochFromDateTime(dt);
 }
