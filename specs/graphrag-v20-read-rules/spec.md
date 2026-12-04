@@ -88,13 +88,13 @@ Remove the divergence: mirror the current TypeScript read rules in the crate. Th
 
 This section defines two terms.
 
-- **JS-falsy** means a JSON value that JavaScript treats as false: `null`, `false`, `0`, `-0` and `""`.
+- **JS-falsy** means a JSON value that JavaScript treats as false: `null`, `false`, `0`, `-0` and `""`. A `Value::Number` counts as `0` when its `f64` value equals `0.0`; this covers integer `0`, `0.0` and `-0.0` across `serde_json`'s internal `PosInt`, `NegInt` and `Float` variants.
 - **JS whitespace** means the ECMAScript WhiteSpace and LineTerminator code points. These are U+0009, U+000A, U+000B, U+000C, U+000D, U+0020, U+00A0, U+1680, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F, U+3000 and U+FEFF.
 
 ### 1. `crates/graphrag-core/src/okf.rs` — helper port
 
 1. **`parse_okf_timestamp(value: &serde_json::Value) -> Option<f64>` (new, public).** It must return the value core's `parseOkfTimestamp` returns, as epoch milliseconds in an `f64`.
-   - A JSON number must return its `f64` value.
+   - A JSON number must return its `f64` value: `n.as_f64().filter(|f| f.is_finite())`. A number whose `f64` value is not finite (possible for an overflowed literal such as `1e400`) must return `None`. This mirrors the `Number.isFinite` guard (`v03-helpers.ts:53`). A well-formed JSON number is always finite, so for ordinary values this clause only pins the mapping.
    - A JSON string must first lose leading and trailing JS whitespace. An empty result must return `None`.
    - A date-only string must match `DDDD-DD-DD`, where `D` is an ASCII digit. It must pass the calendar check (item 2). It must return UTC midnight of that day.
    - A date-time string must match `DDDD-DD-DD`, then `T` or `t`, then `DD:DD:DD`. An optional fraction (`.` and one or more ASCII digits) may follow. The string must end with `Z`, `z`, or `+DD:DD` or `-DD:DD`.
@@ -106,7 +106,7 @@ This section defines two terms.
 2. **Calendar check.** The check must reject a year below 100. This mirrors the `Date.UTC` two-digit-year mapping (Root cause). For other years, the existing round-trip through `utc_ms_from_civil` and `civil_from_utc_days` stays (`okf.rs:96-103`).
 3. **`is_stale_after(stale_after: &serde_json::Value, now: i64) -> bool` (changed).** It must return core's `isStaleAfter` result (`v02-helpers.ts:64-74`).
    - `null` must return `false`.
-   - A number must return `now as f64 >= value`.
+   - A number must return `now as f64 >= value`. A `serde_json` number is always finite (`serde_json::Number` cannot hold NaN or ±Infinity), so the helper never hits the Rust NaN trap (`now >= f64::NAN` is `false`). Core's non-finite branch (`Number.isFinite(staleAfter) ? now >= staleAfter : true`, `v02-helpers.ts:68-69`) is unreachable at the JSON layer; its stale direction is covered at the storage layer (Proposed change §2, the `is_stale` rule).
    - A string that is empty after JS-whitespace trimming must return `false`.
    - A string that `parse_okf_timestamp` parses must return `now as f64 >= cutoff`.
    - Every other value must return `true`. This covers an unparseable string, a boolean, an array and an object.
@@ -158,7 +158,7 @@ Each of the seven `llm_wiki_entries` data definition language (DDL) strings in t
 
 ### 6. Parity fixture
 
-`packages/core/__tests__/traversalFixtures.generator.test.ts` must gain one parity scenario, `okf_v03_read_rules`, with `captureFactProjections: true`. Its seed must give the anchor `a` four neighbors through outbound `mentions` edges:
+`packages/core/__tests__/traversalFixtures.generator.test.ts` must gain one parity scenario, `okf_v03_read_rules`, with `captureFactProjections: true`. Its seed must give the anchor `a` five neighbors through outbound `mentions` edges:
 
 | Node | `generated_by` | `updated_at` | `okf_verified` | `stale_after` | `stale_after_raw` | Expected (core) |
 |---|---|---|---|---|---|---|
@@ -255,7 +255,7 @@ Each test below must fail on commit `39836746`, or assert a value that this chan
 
 6. A row with only `stale_after_raw = 'next tuesday'` must read `is_stale == true` at `now_ms` values `0` and `i64::MAX`.
 7. A row with `stale_after_raw = ''` must read stale. A row with a future `stale_after` epoch and a non-NULL `stale_after_raw` must read stale.
-8. A row with TEXT `'2999-01-01'` in `stale_after` must read stale, with `stale_after == None`.
+8. A row with TEXT `'2999-01-01'` in `stale_after` must read stale, with `stale_after == None`. A row with a non-finite REAL in `stale_after` (a `9e999` insert stores ±Infinity) must also read stale (Proposed change §2, the `is_stale` rule).
 9. A row with `generated_by` set, `updated_at = 1767225600000`, and a human event before that instant must read `unverified`. The same row with the event at the instant must read `human-reviewed`.
 10. A row with `generated_by = ''` must be restricted. A row with `generated_by` NULL must keep the sticky tier.
 11. A row with `generated_by` set and `okf_verified = '[null, {"by":"human:x","at":"2026-06-01T00:00:00Z"}]'` must hydrate without a panic. With `updated_at = 1767225600000`, it must read `human-reviewed`.
@@ -265,10 +265,11 @@ Each test below must fail on commit `39836746`, or assert a value that this chan
 ### Schema test in `tests/lifecycle_tests.rs`
 
 14. A store with marker 20 and an `entries` table without `stale_after_raw` must fail with `SchemaMismatch`. The message must name `stale_after_raw`. The store must be unchanged after the failure.
+15. A store with marker 20 whose `entries` table has `stale_after_raw` but not `okf_extra` must pass `validate_schema_conn`. This proves `okf_extra` is intentionally unrequired (Proposed change §3).
 
 ### TypeScript generator
 
-15. The `okf_v03_read_rules` scenario must produce the committed fixture. The drift check must pass in the default mode.
+16. The `okf_v03_read_rules` scenario must produce the committed fixture. The drift check must pass in the default mode.
 
 ### Verification commands
 
