@@ -1,8 +1,8 @@
 //! Hydration tests: REQ-SLICE-01 ordered chunked fact fetch (Task 9).
 //!
-//! Baseline: EntryRepository.findByIds (packages/core/src/repositories/
-//! EntryRepository.ts:115-146) + mapRowToFact (lines 33-80). The native port
-//! chunks ids (default 500, matching line 109), scopes by entity only when
+//! Baseline: the EntryRepository fetch-by-ids read path + mapRowToFact
+//! (packages/core/src/repositories/EntryRepository.ts:60-142). The native port
+//! chunks ids (default 500, matching chunkSize), scopes by entity only when
 //! entity ids are supplied, always excludes soft-deleted rows, restores INPUT
 //! id order with first-match-wins, and mirrors every mapRowToFact coercion
 //! including the derived isStale/trustTier fields. Declared difference
