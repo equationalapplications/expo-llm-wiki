@@ -1,6 +1,6 @@
 # OKF v0.2 → v0.3 adoption — ledger
 
-In flight: T24 — core excludeDrafts reads + unknownStatus (§B4 reads)
+In flight: T25 — core erase coverage composite (§D)
 
 - [x] 1. T1 okf `parseOkfTimestamp` + `isStaleAfter` (§A1) — evidence: commit `a0f467c`; `pnpm -C packages/okf test` 15 files / 206 passed; core 276 files / 3479 passed after okf rebuild
 - [x] 2. T2 okf `deriveTrustTier` currency (§A2) — evidence: commit `91f4c40`; okf 213 passed; core 3479 passed. Owner amendment 2026-12-03: zero current events → `unverified` (commit `98008278`)
@@ -25,7 +25,7 @@ In flight: T24 — core excludeDrafts reads + unknownStatus (§B4 reads)
 - [x] 21. T21 core gated upserts + shared instant (§C2, §C5) — evidence: commit `479520b8`; core 281 files / 3721 passed, typecheck clean; RED 10 with per-reason mapping; §C2 gated SET both routes (entries title/body/tags/confidence, tasks description/priority/status/resolved_at, tombstone excluded), SQL-authoritative gate + JS/SQL mirror parity verified expression-by-expression; §C5 optional `at` bound at both sites, `==` boundary proven; outbox payloads report persisted values (3-way path matrix pinned); NULL-tuple test rewritten to the only reachable shape (probed schema); both disclosed deviations judged mandated-or-verified; 4 Minors → WB (coercion asymmetry, predicate triplication, explicit-null payload key, silent fixture-skip)
 - [ ] 22. T22 core stamping + heal downgrades (§C1, §C4) — evidence:
 - [x] 22. T22 core stamping + heal downgrades (§C1, §C4) — evidence: commit `33d09fe2`; core 282 files / 3738 passed, typecheck clean; RED 13; ENGINE_ACTOR single-sourced in engineDefaults.ts (no public leak); coverage matrix mechanically verified (legacy facts/tasks, ops insert + in-place UPDATE + tasks, heal new facts, ingest both paths via authoredByEngine flag; host paths untouched + negative-pin test); §C4 COALESCE beside bump on both downgrade paths, receipts unchanged; §C5 same instant at all five groundingOutcome callers (heal per-write read is a correctness catch — mid-model-call human verifications de-currented); 2 Minors → WB (downgrade outbox payload omits actor fill; §C5 currency test gaps for ops-apply/ingest-partial)
-- [ ] 24. T24 core excludeDrafts reads + unknownStatus (§B4 reads) — evidence:
+- [x] 24. T24 core excludeDrafts reads + unknownStatus (§B4 reads) — evidence: commit `4eebd470`; core 282 files / 3743 passed, typecheck clean; RED 7; `IN`/`NOT IN` complement pair exact over ('stable','deprecated') at 4 sites (recency gated, not-current rename w/ sole caller + mock, neighborhood flag gate, heal corpus); `unknownStatus` lint count + way-out doc; draft paths untouched; 3 Minors → WB (scored-search direct test — compositionally covered; stale EdgeRepository comment; plan verify-line filter quirk)
 - [ ] 25. T25 core erase coverage composite (§D) — evidence:
 - [ ] 26. T26 docs — profile §13/§14, docs site, READMEs (§E) — evidence:
 - [ ] 27. T27 full verification + release notes (§F) — evidence:
