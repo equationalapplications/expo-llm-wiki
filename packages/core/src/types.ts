@@ -705,11 +705,20 @@ export interface WikiFact {
    */
   isStale?: boolean;
   /**
-   * Hydrated at read time: `deriveTrustTier(okf_verified)`. `'human-reviewed'`
-   * when any entry has `by: 'human:...'`, `'machine-confirmed'` when entries
-   * exist without a human verifier, `'unverified'` when okf_verified is empty.
-   * Surfaced per spec §2.7 + §5.3. Always present on read paths that go through
-   * `mapRowToFact` / `mapRowToTask`.
+   * Hydrated at read time: `deriveTrustTier(okf_verified, generatedAt)`.
+   * `'human-reviewed'` when a current entry has `by: 'human:...'`,
+   * `'machine-confirmed'` when current entries exist without a human verifier,
+   * `'unverified'` when okf_verified is empty. Surfaced per spec §2.7 + §5.3.
+   * Always present on read paths that go through `mapRowToFact` /
+   * `mapRowToTask`.
+   *
+   * §5.3 currency: `generatedAt = generated_by != null ? updated_at : null`.
+   * A row last rewritten by an actor (`generated_by` set) counts only
+   * verifications whose `at` is `>= updated_at` as current; a row without one
+   * counts every event (v0.2 sticky rule). The unverified floor (owner
+   * amendment 2026-12-03): the tier derives from current events only — zero
+   * current events (all `at`s stale or unparseable) ⇒ `'unverified'`, never
+   * `'machine-confirmed'`.
    */
   trustTier?: 'unverified' | 'machine-confirmed' | 'human-reviewed';
   // --- Temporal (spec 2026-09-29 §4). Present on mapped facts only when non-null. ---
