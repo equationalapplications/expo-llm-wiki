@@ -48,7 +48,7 @@ Issue: #506
      - Test 1: one Rust twin per vector in `packages/okf/__tests__/v03-helpers.test.ts`, with the same expected value.
      - Test 2: the port-specific vectors, listed verbatim in the spec.
      - Test 2 also: retarget every old `parse_stale_after` vector at `parse_okf_timestamp`, with `Some(f64)` expectations. Keep all calendar cases.
-     - Test 3: twins of the `isStaleAfter` block in `packages/okf/__tests__/v02-helpers.test.ts`. Rename `stale_unparseable_is_false` to `stale_unparseable_is_true` and flip it. Add the new vectors.
+     - Test 3: twins of the `isStaleAfter` block in `packages/okf/__tests__/v02-helpers.test.ts`. Rename `stale_unparseable_is_false` to `stale_unparseable_is_true` and flip it. Add the new vectors. Skip the `latestVerified` case at line 111; it does not exercise `isStaleAfter`.
      - Test 4: twins of the `deriveTrustTier` block, lines 13-77 of that file.
      - Test 4 also: rename `trust_tier_non_array_is_unverified` to a name that says bare mapping, expecting `HumanReviewed`.
      - Test 5: the restriction edge vectors.
@@ -92,7 +92,7 @@ Issue: #506
    - Test 15 must pass `validate_schema_conn` with marker 20.
    - Verify: `cargo test --locked --test lifecycle_tests` passes. Then `cargo test --locked`, `cargo run --locked --example proof` and `cargo run --locked --bin bench-traversal` pass.
    - Verify: `grep -n "Read-rule divergence\|Diverges from core" crates/graphrag-core/src/schema_check.rs crates/graphrag-core/README.md` prints nothing.
-   - Red-first: before the `schema_check.rs` change, run tests 14 and 15 and record in the ledger that both fail on the pre-change code.
+   - Red-first: before the `schema_check.rs` change, run tests 14 and 15. Record that test 14 fails and test 15 passes. Test 15 is a keep-passing guard that must still pass after the change.
    - Commit: `fix(graphrag-core): schema check requires stale_after_raw; divergence warnings removed (spec §3, §4)`.
 
 5. **Generator scenario and fixture (§6.1, §6.2, tests 16-17).**
