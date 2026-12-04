@@ -77,12 +77,16 @@ export function buildRootIndexMd(
   // bare `okf_version:` at end of line (review T4-R1 m6), so the key match
   // accepts both. Applied to caller `rawBlocks` as well as slot entries.
   const OWNED_RAW_KEYS = new Set(['okf_version', 'profile']);
-  const isOwnedRawBlock = (lines: string): boolean => {
+  const rawBlockKeyOf = (lines: string): string | undefined => {
     const first = lines.slice(0, lines.indexOf('\n') === -1 ? lines.length : lines.indexOf('\n'));
     const m = first.match(/^[ \t]*(?:"([^"]*)"|'([^']*)'|([^:#\s][^:]*)):/);
-    if (!m) return false;
+    if (!m) return undefined;
     const key = (m[1] ?? m[2] ?? m[3] ?? '').trim();
-    return OWNED_RAW_KEYS.has(key);
+    return key === '' ? undefined : key;
+  };
+  const isOwnedRawBlock = (lines: string): boolean => {
+    const key = rawBlockKeyOf(lines);
+    return key !== undefined && OWNED_RAW_KEYS.has(key);
   };
   const rawBlocks: string[] = (options?.rawBlocks ?? []).filter((b) => !isOwnedRawBlock(b));
   for (const [key, value] of Object.entries(options?.bundleMetadata ?? {})) {
@@ -101,6 +105,16 @@ export function buildRootIndexMd(
     }
     metadata[key] = value;
   }
+  // A key claimed by a raw block is emitted ONCE — verbatim (review
+  // CodeRabbit round 2): `x-count: 0.20` in a raw handback beside the parsed
+  // `x-count: 0.2` in metadata would emit the key twice, and last-key-wins
+  // would flip the value on re-import. The verbatim raw form is the carrier.
+  const claimedByRaw = new Set<string>();
+  for (const b of rawBlocks) {
+    const k = rawBlockKeyOf(b);
+    if (k !== undefined) claimedByRaw.add(k);
+  }
+  for (const k of claimedByRaw) delete metadata[k];
   const fm: Record<string, OkfFrontmatterValue> = {
     okf_version: okfVersion,
     ...(options?.profile ? { profile: options.profile } : {}),
@@ -149,7 +163,9 @@ export function parseRootIndexMd(content: string): ParsedRootIndexMd {
   // The parsed values are returned as the okf_version/profile fields above,
   // so nothing is lost.
   const builderOwnedRaw = Object.fromEntries(
-    Object.entries(raw).filter(([key]) => key !== 'okf_version' && key !== 'profile'),
+    Object.entries(raw).filter(
+      ([key]) => key !== 'okf_version' && key !== 'profile' && key !== RAW_SLOT_KEY,
+    ),
   );
   if (Object.keys(builderOwnedRaw).length > 0) {
     metadata[RAW_SLOT_KEY] = { ...builderOwnedRaw };
@@ -159,13 +175,17 @@ export function parseRootIndexMd(content: string): ParsedRootIndexMd {
   // A numeric scalar is read through a float — `1.0` becomes `"1"`, which the
   // `<major>.<minor>` integer comparison rejects, so the bundle would count
   // as "no version" instead of v0.3-or-above. The §A3f raw handback carries
-  // the exact source line; its value text is authoritative when it has the
-  // wire form.
+  // the exact source line; strip an inline comment before matching (review
+  // CodeRabbit round 2 — `okf_version: 1.0 # note` is still v0.3-or-above).
   let okfVersion: string | undefined;
   if (typeof okf === 'string') okfVersion = okf;
   else {
     const rawLine = raw['okf_version'];
-    const rawText = rawLine != null ? rawLine.slice(rawLine.indexOf(':') + 1).trim() : undefined;
+    let rawText = rawLine != null ? rawLine.slice(rawLine.indexOf(':') + 1).trim() : undefined;
+    if (rawText != null) {
+      const hash = rawText.indexOf(' #');
+      if (hash !== -1) rawText = rawText.slice(0, hash).trim();
+    }
     if (rawText != null && /^\d+\.\d+$/.test(rawText)) okfVersion = rawText;
     else if (typeof okf === 'number' && Number.isFinite(okf)) okfVersion = String(okf);
   }

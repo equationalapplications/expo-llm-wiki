@@ -305,12 +305,13 @@ function indentWidth(line: string): number {
  */
 function quoteOpensAtNodeStart(text: string, i: number): boolean {
   if (i === 0) return true;
+  // Scan the WHOLE whitespace run back to the boundary character (review
+  // CodeRabbit round 2): a quoted scalar after two spaces inside a flow
+  // collection is still a node start — `[  "alpha # beta"]` — and capping
+  // the run at one space let mid-value `#` strips mangle such values.
   let j = i - 1;
-  if (text[j] === ' ' || text[j] === '\t') {
-    if (j === 0) return true; // leading whitespace: the scalar's start
-    if (text[j - 1] === ' ' || text[j - 1] === '\t') return false; // 2+ spaces: no boundary
-    j -= 1;
-  }
+  while (j >= 0 && (text[j] === ' ' || text[j] === '\t')) j--;
+  if (j < 0) return true;
   const c = text[j];
   return c === '{' || c === '[' || c === ',' || c === ':' || c === '-';
 }
@@ -403,12 +404,13 @@ function stripInlineComment(tail: string): string {
       return tail.slice(0, i).trim();
     }
     if (ch === '"' || ch === "'") {
-      const prev = tail[i - 1];
-      const before = i >= 2 ? tail[i - 2] : '';
+      // Node start across any whitespace run (review CodeRabbit round 2 —
+      // `[  "alpha # beta"]`): scan back over the whole run, not one space.
+      let k = i - 1;
+      while (k >= start && (tail[k] === ' ' || tail[k] === '\t')) k--;
       const nodeStart = i === start
-        || prev === '{' || prev === '[' || prev === ',' || prev === ':' || prev === '-'
-        || ((prev === ' ' || prev === '\t')
-          && (before === '{' || before === '[' || before === ',' || before === ':' || before === '-'));
+        || k < start
+        || (tail[k] === '{' || tail[k] === '[' || tail[k] === ',' || tail[k] === ':' || tail[k] === '-');
       if (nodeStart) quote = ch;
     }
   }
@@ -899,11 +901,19 @@ export function parseFrontmatter(content: string): {
       let colon = -1;
       if (l[i] === '"' || l[i] === "'") {
         const close = l.indexOf(l[i], i + 1);
-        if (close !== -1 && l[close + 1] === ':') colon = close + 1;
+        if (close !== -1 && l[close + 1] === ':') {
+          colon = close + 1;
+          // A key-node anchor (`&x key: v`) rides the KEY, not the tail — the
+          // value-only scan missed it (review CodeRabbit round 2).
+          if (hasNodeStartAnchorOrAlias(l.slice(i, close))) return true;
+        }
       } else {
         let j = i;
         while (j < l.length && l[j] !== ':' && l[j] !== '#') j++;
-        if (j < l.length && l[j] === ':' && j > i) colon = j;
+        if (j < l.length && l[j] === ':' && j > i) {
+          colon = j;
+          if (hasNodeStartAnchorOrAlias(l.slice(i, j))) return true;
+        }
       }
       const tail = colon !== -1 ? l.slice(colon + 1) : l.trimStart();
       if (hasNodeStartAnchorOrAlias(tail)) return true;

@@ -328,7 +328,14 @@ function sanitizeStaleAfterRaw(raw: unknown, staleAfter: unknown): string | null
       text = String(raw);
     }
   }
-  return text.length > IMPORT_TITLE_MAX ? text.slice(0, IMPORT_TITLE_MAX) : text;
+  let out = text.length > IMPORT_TITLE_MAX ? text.slice(0, IMPORT_TITLE_MAX) : text;
+  // A clip boundary can turn the tail into a parseable cutoff, which the
+  // promotion rule flips to fresh on the next import (review CodeRabbit
+  // round 2 — `2099-01-01` + spaces + `garbage` clips to a parseable
+  // prefix). Shave trailing characters until the clipped form no longer
+  // parses (bounded: a timestamp needs at least ten characters).
+  while (out.length > 0 && parseOkfTimestamp(out) !== null) out = out.slice(0, -1);
+  return out;
 }
 
 /**
@@ -355,11 +362,18 @@ function sanitizeStaleAfterPair(
     if (parsed !== null) return { stale_after: parsed, stale_after_raw: null };
     // Unparseable non-empty cutoff: kept verbatim and never fresh (§B3/
     // §5.5) — falling through to the absent path here dropped it entirely,
-    // reading fresh (review T3-tail2 #1, regression of ad0835b8). The wire
-    // garbage becomes the raw text unless a raw value already rode the row.
-    if (staleAfter.trim() !== '') {
-      return { stale_after: null, stale_after_raw: sanitizeStaleAfterRaw(raw ?? staleAfter, undefined) };
-    }
+    // reading fresh (review T3-tail2 #1, regression of ad0835b8). The raw
+    // value is sanitized FIRST (review CodeRabbit round 2): a whitespace-only
+    // raw must not erase the invalid cutoff via `??` (the sanitizer reads it
+    // as absent) — fall back to the cutoff text when the raw sanitizes away.
+    const rawText = sanitizeStaleAfterRaw(raw, undefined);
+    if (rawText !== null) return { stale_after: null, stale_after_raw: rawText };
+    return { stale_after: null, stale_after_raw: sanitizeStaleAfterRaw(staleAfter, undefined) };
+  }
+  // An explicit empty list is absent (§13.2, review CodeRabbit round 2 —
+  // route parity with the bundle parser; storing `[]` pinned stale).
+  if (Array.isArray(staleAfter) && staleAfter.length === 0) {
+    return { stale_after: null, stale_after_raw: sanitizeStaleAfterRaw(raw, staleAfter) };
   }
   if (typeof raw === 'string' && raw.trim() !== '') {
     const parsed = parseOkfTimestamp(raw);
@@ -696,13 +710,10 @@ export class ImportExportService {
         });
       }
       carriedBundleMetadata = meta.value;
-      try {
-        if (meta.value === undefined) delete (bundle as { bundleMetadata?: unknown }).bundleMetadata;
-        else (bundle as { bundleMetadata?: unknown }).bundleMetadata = meta.value;
-      } catch {
-        // A frozen/sealed host object keeps its original record; the checks
-        // and diagnostics above already ran, and persistence never reads it.
-      }
+      // The caller's bundle object is left untouched (review CodeRabbit
+      // round 2): persistence consumes `carriedBundleMetadata`, so writing
+      // the sanitized record back only risked leaving a half-sanitized value
+      // on frozen input with no diagnostic when the import later failed.
     }
 
     const upsertedFactIds = new Set<string>();

@@ -71,6 +71,12 @@ export function isValidRawBlockEntry(key: string, lines: string, mappedKeys: Rea
   const first = allLines[0] ?? '';
   const keyText = matchRawBlockKeyText(first);
   if (keyText === null || probeParseKey(keyText) !== key) return false;
+  const afterColon = first.slice(keyText.length + 1);
+  // §A3c (review CodeRabbit round 2): a key line with no inline value opens
+  // a block whose list items may sit at column 0 — its handback carries
+  // `- ` lines the validator must accept. The probe parse below remains the
+  // authority on what a parse would have stored.
+  const blockOpening = afterColon.trim() === '';
   // The top-level grammar binds `key:` with no separator requirement
   // (matchFrontmatterKeyValue needs only the colon), so the validator must
   // not be stricter here — `x-n:1.00000000000000001` (an §A3f inexact
@@ -79,13 +85,22 @@ export function isValidRawBlockEntry(key: string, lines: string, mappedKeys: Rea
   // parse below is the authority on what a parse would have stored.
   for (const line of allLines.slice(1)) {
     const trimmed = line.trim();
-    // A `---`/`...` line would close the exported frontmatter mid-block even
-    // indented (the delimiter scan compares the trimmed line), so a parse
-    // could never have stored this entry — reject to keep the §B12 invariant
-    // that a raw block only carries lines a parse would produce
-    // (review 2026-12-04).
-    if (trimmed === '---' || trimmed === '...') return false;
+    // A `---` line at any indent closes the exported frontmatter mid-block
+    // (the delimiter scan compares the trimmed line), so a parse could never
+    // have stored this entry. An indented `...` is SAFE — the delimiter scan
+    // matches only `---` (verified against the parser), and a column-0
+    // `...`/key line breaks the capture before the handback, so the
+    // validator never sees one (review 2026-12-04 / CodeRabbit round 2).
+    if (trimmed === '---') return false;
+    // A full-line comment is transparent (review CodeRabbit round 2): the
+    // capture keeps comment lines inside a handed-back block, so a parse
+    // CAN store one here — never a continuation break.
+    if (/^[ \t]*#/.test(line)) continue;
     if (line.trim() === '' || /^[ \t]/.test(line)) continue;
+    // §A3c: a block-opening key's list items may sit at column 0 — a
+    // handback of such a block carries `- ` lines (only when the key line
+    // had no inline value; an inline-value key's capture breaks at them).
+    if (blockOpening && /^-\s/.test(line)) continue;
     return false;
   }
   try {

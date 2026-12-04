@@ -534,11 +534,14 @@ describe('MaintenanceService — §C4 outbox mirror completeness + export metada
       { orphanAfterDays: null, staleInferredAfterDays: null },
       JSON.stringify({ downgraded: ['cand'], deleted: [], newFacts: [] }),
     );
-    await h.wiki.runHeal('e1');
-    const payload = await outboxPayload(h.db);
-    expect(payload.confidence).toBe('tentative');
-    expect(payload.generated_by).toBe('process:llm-wiki');
-    await h.cleanup?.();
+    try {
+      await h.wiki.runHeal('e1');
+      const payload = await outboxPayload(h.db);
+      expect(payload.confidence).toBe('tentative');
+      expect(payload.generated_by).toBe('process:llm-wiki');
+    } finally {
+      await h.db.closeAsync();
+    }
   });
 
   it('downgradeByIds: a row that already carried an actor reports that actor, not the engine stamp', async () => {
@@ -547,10 +550,13 @@ describe('MaintenanceService — §C4 outbox mirror completeness + export metada
       JSON.stringify({ downgraded: ['cand'], deleted: [], newFacts: [] }),
       { generated_by: 'reference_agent/gemini-2.5-pro' },
     );
-    await h.wiki.runHeal('e1');
-    const payload = await outboxPayload(h.db);
-    expect(payload.generated_by).toBe('reference_agent/gemini-2.5-pro');
-    await h.cleanup?.();
+    try {
+      await h.wiki.runHeal('e1');
+      const payload = await outboxPayload(h.db);
+      expect(payload.generated_by).toBe('reference_agent/gemini-2.5-pro');
+    } finally {
+      await h.db.closeAsync();
+    }
   });
 
   it('downgradeStaleInferred: the stale sweep payload reports the actor too (§C4 mirror)', async () => {
@@ -559,11 +565,14 @@ describe('MaintenanceService — §C4 outbox mirror completeness + export metada
       JSON.stringify({ downgraded: [], deleted: [], newFacts: [] }),
       { created_at: Date.now() - 3 * DAY },
     );
-    await h.wiki.runHeal('e1');
-    const payload = await outboxPayload(h.db);
-    expect(payload.confidence).toBe('tentative');
-    expect(payload.generated_by).toBe('process:llm-wiki');
-    await h.cleanup?.();
+    try {
+      await h.wiki.runHeal('e1');
+      const payload = await outboxPayload(h.db);
+      expect(payload.confidence).toBe('tentative');
+      expect(payload.generated_by).toBe('process:llm-wiki');
+    } finally {
+      await h.db.closeAsync();
+    }
   });
 
   it('T3-tail4 M1: heal prompts carry no okf_extra/stale_after_raw from rows or tasks', async () => {
@@ -581,17 +590,27 @@ describe('MaintenanceService — §C4 outbox mirror completeness + export metada
       ['x'.repeat(4000), now, now, JSON.stringify({ 'x-marker': 'HEALMARKER123' }), 'HEALSTALEMARKER'],
     );
     await h.db.runAsync(
-      `INSERT INTO llm_wiki_tasks (id, entity_id, description, status, priority, created_at, updated_at, okf_extra)
-       VALUES ('task_m', 'e1', 'Marker task', 'pending', 1, ?, ?, ?)`,
-      [now, now, JSON.stringify({ 'x-marker': 'TASKMARKER456' })],
+      `INSERT INTO llm_wiki_tasks (id, entity_id, description, status, priority, created_at, updated_at, okf_extra, stale_after_raw)
+       VALUES ('task_m', 'e1', 'Marker task', 'pending', 1, ?, ?, ?, ?)`,
+      [now, now, JSON.stringify({ 'x-marker': 'TASKMARKER456' }), 'TASKSTALEMARKER'],
     );
-    await h.wiki.runHeal('e1');
-    const joined = prompts.join('\n');
-    expect(joined).not.toContain('HEALMARKER123');
-    expect(joined).not.toContain('TASKMARKER456');
-    expect(joined).not.toContain('HEALSTALEMARKER');
-    expect(joined).not.toContain('okf_extra');
-    await h.cleanup?.();
+    try {
+      await h.wiki.runHeal('e1');
+      const joined = prompts.join('\n');
+      // Positive presence first: the prompt must actually contain the
+      // fixture rows, or the omission asserts below are vacuous (review
+      // CodeRabbit round 2).
+      expect(joined).toContain('Engine design notes');
+      expect(joined).toContain('Marker task');
+      expect(joined).not.toContain('HEALMARKER123');
+      expect(joined).not.toContain('TASKMARKER456');
+      expect(joined).not.toContain('HEALSTALEMARKER');
+      expect(joined).not.toContain('TASKSTALEMARKER');
+      expect(joined).not.toContain('okf_extra');
+      expect(joined).not.toContain('stale_after_raw');
+    } finally {
+      await h.db.closeAsync();
+    }
   });
 
   it('a corrupt stored bundle-metadata record degrades to absent on export, never throws, and reports okf_bundle_metadata_invalid', async () => {

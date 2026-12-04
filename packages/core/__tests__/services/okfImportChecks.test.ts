@@ -372,14 +372,17 @@ describe('importDump okf field checks (§B12)', () => {
       expect(okfDiagnostics()[0].detail).toEqual({ factId: 'f1', reason: 'raw_block_invalid' });
     });
 
-    it('drops a raw entry whose continuation is an indented document-end marker', async () => {
+    it('T3-tail6: an indented document-end marker inside a handback survives (only --- closes)', async () => {
+      // The delimiter scan matches only trimmed `---` — an indented `...`
+      // inside a block-scalar handback round-trips verbatim (verified
+      // against the parser; review CodeRabbit round 2).
       await importExportService.importDump(
-        dumpWith([fact('f1', { okf_extra: { 'x-llm-wiki-raw': { 'x-a': 'x-a:\n  ...' } } })]),
+        dumpWith([fact('f1', { okf_extra: { 'x-llm-wiki-raw': { 'x-a': 'x-a:\n  ...\n  more prose' } } })]),
       );
-
-      expect(mockEntryRepo.upsertForImport.mock.calls[0][0].okf_extra).toBeNull();
-      expect(okfDiagnostics()).toHaveLength(1);
-      expect(okfDiagnostics()[0].detail).toEqual({ factId: 'f1', reason: 'raw_block_invalid' });
+      expect(mockEntryRepo.upsertForImport.mock.calls[0][0].okf_extra).toEqual({
+        'x-llm-wiki-raw': { 'x-a': 'x-a:\n  ...\n  more prose' },
+      });
+      expect(okfDiagnostics()).toHaveLength(0);
     });
 
     it('T4-R1 m3: an empty stale_after_raw is absent, not a stale pin', async () => {
@@ -587,7 +590,9 @@ describe('importDump okf field checks (§B12)', () => {
       const dump = dumpWith([fact('f1')], [], { bundleMetadata: 'HOSTILE_META_MARKER' });
       await importExportService.importDump(dump);
 
-      expect(dump.entities.user_1.bundleMetadata).toBeUndefined();
+      // The caller's bundle is left intact (review CodeRabbit round 2 — no
+      // write-back): persistence simply treats the record as absent.
+      expect(dump.entities.user_1.bundleMetadata).toBe('HOSTILE_META_MARKER');
       expect(okfDiagnostics()).toHaveLength(1);
       expect(okfDiagnostics()[0].code).toBe('okf_bundle_metadata_invalid');
       expect(okfDiagnostics()[0].detail).toEqual({ reason: 'not_object' });
@@ -598,7 +603,7 @@ describe('importDump okf field checks (§B12)', () => {
       const dump = dumpWith([fact('f1')], [], { bundleMetadata: { blob: 'x'.repeat(16000) } });
       await importExportService.importDump(dump);
 
-      expect(dump.entities.user_1.bundleMetadata).toBeUndefined();
+      expect(dump.entities.user_1.bundleMetadata).toEqual({ blob: 'x'.repeat(16000) });
       expect(okfDiagnostics()).toHaveLength(1);
       expect(okfDiagnostics()[0].detail).toEqual({ reason: 'too_large' });
     });
@@ -607,7 +612,7 @@ describe('importDump okf field checks (§B12)', () => {
       const dump = dumpWith([fact('f1')], [], { bundleMetadata: { deep: { a: { b: { c: 1 } } } } });
       await importExportService.importDump(dump);
 
-      expect(dump.entities.user_1.bundleMetadata).toBeUndefined();
+      expect(dump.entities.user_1.bundleMetadata).toEqual({ deep: { a: { b: { c: 1 } } } });
       expect(okfDiagnostics()).toHaveLength(1);
       expect(okfDiagnostics()[0].detail).toEqual({ reason: 'not_serializable' });
     });
@@ -624,8 +629,12 @@ describe('importDump okf field checks (§B12)', () => {
       });
       await importExportService.importDump(dump);
 
-      const meta = (dump.entities.user_1 as { bundleMetadata?: Record<string, unknown> }).bundleMetadata;
-      expect(meta).toEqual({ 'x-llm-wiki-raw': { clean: 'clean: 1' } });
+      // The caller's bundle is left intact (no write-back); the sanitized
+      // record is what persistence stored.
+      const stored = mockMetadataRepo.setMeta.mock.calls.find((c) =>
+        String(c[0]).startsWith('okf_bundle_metadata'),
+      );
+      expect(stored?.[1]).toBe(JSON.stringify({ 'x-llm-wiki-raw': { clean: 'clean: 1' } }));
       const drops = okfDiagnostics().filter((d) => d.detail?.reason === 'raw_block_invalid');
       expect(drops).toHaveLength(2);
       for (const d of drops) {
@@ -648,8 +657,10 @@ describe('importDump okf field checks (§B12)', () => {
       });
       await importExportService.importDump(dump);
 
-      const meta = (dump.entities.user_1 as { bundleMetadata?: Record<string, unknown> }).bundleMetadata;
-      expect(meta).toEqual({ 'x-llm-wiki-raw': { clean: 'clean: 1' } });
+      const stored = mockMetadataRepo.setMeta.mock.calls.find((c) =>
+        String(c[0]).startsWith('okf_bundle_metadata'),
+      );
+      expect(stored?.[1]).toBe(JSON.stringify({ 'x-llm-wiki-raw': { clean: 'clean: 1' } }));
       const drops = okfDiagnostics().filter((d) => d.detail?.reason === 'raw_block_invalid');
       expect(drops).toHaveLength(2);
     });
@@ -669,8 +680,10 @@ describe('importDump okf field checks (§B12)', () => {
       });
       await importExportService.importDump(dump);
 
-      const meta = (dump.entities.user_1 as { bundleMetadata?: Record<string, unknown> }).bundleMetadata;
-      expect(meta).toEqual({ 'x-llm-wiki-raw': { clean: 'clean: 1' } });
+      const stored = mockMetadataRepo.setMeta.mock.calls.find((c) =>
+        String(c[0]).startsWith('okf_bundle_metadata'),
+      );
+      expect(stored?.[1]).toBe(JSON.stringify({ 'x-llm-wiki-raw': { clean: 'clean: 1' } }));
       const drops = okfDiagnostics().filter((d) => d.detail?.reason === 'raw_block_invalid');
       expect(drops).toHaveLength(1);
       expect(JSON.stringify(drops[0])).not.toContain('okf_version: x: 9.9');
@@ -691,8 +704,10 @@ describe('importDump okf field checks (§B12)', () => {
       });
       await importExportService.importDump(dump);
 
-      const meta = (dump.entities.user_1 as { bundleMetadata?: Record<string, unknown> }).bundleMetadata;
-      expect(meta).toEqual({ 'x-llm-wiki-raw': { clean: 'clean: 1' } });
+      const stored = mockMetadataRepo.setMeta.mock.calls.find((c) =>
+        String(c[0]).startsWith('okf_bundle_metadata'),
+      );
+      expect(stored?.[1]).toBe(JSON.stringify({ 'x-llm-wiki-raw': { clean: 'clean: 1' } }));
       const drops = okfDiagnostics().filter((d) => d.detail?.reason === 'raw_block_invalid');
       expect(drops).toHaveLength(1);
       expect(JSON.stringify(drops[0])).not.toContain('9.9');
