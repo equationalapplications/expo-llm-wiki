@@ -120,8 +120,7 @@ fn parse_timestamp_str(s: &str) -> Option<f64> {
 /// A run of ASCII digits (callers pass two or four bytes).
 fn parse_digits(bytes: &[u8]) -> Option<i64> {
     bytes.iter().try_fold(0_i64, |acc, &b| {
-        b.is_ascii_digit()
-            .then(|| acc * 10 + i64::from(b - b'0'))
+        b.is_ascii_digit().then(|| acc * 10 + i64::from(b - b'0'))
     })
 }
 
