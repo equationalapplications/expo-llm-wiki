@@ -125,9 +125,13 @@ jobs:
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
+      # Install and build under the CI-proven Node 24 (native deps:
+      # better-sqlite3 / onnxruntime-node / prisma have never met 26 in CI),
+      # then switch to 26.13.0 only for the semantic-release step —
+      # semantic-release@26 requires node >=26.13 (review PR #507 cycle 2 m1).
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 26.13.0
+          node-version: 24.22.1
           registry-url: https://registry.npmjs.org
 
       - name: Get pnpm store directory
@@ -146,6 +150,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       - run: pnpm run build
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26.13.0
+          registry-url: https://registry.npmjs.org
 
       - name: Prune orphaned local tags
         run: |

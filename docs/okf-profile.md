@@ -270,7 +270,7 @@ The reference implementation is `deriveEventId` in `@equationalapplications/core
 - `human`: `human:<id>` — e.g. `human:ahormati`.
 - `process`: `process:<id>` — e.g. `process:finance-nightly`.
 
-The trust tier (`unverified` / `machine-confirmed` / `human-reviewed`) is derived from the `verified` list at read time. If any verifier actor starts with `human:`, the tier is sticky `human-reviewed`. (v0.2-era rule, kept as written for that profile's history; since `llm-wiki/3` the tier keys on **current** events only — an event counts when its `at` is at or after `generated.at` — see §13.5 and the §14 cheat-sheet.)
+The trust tier (`unverified` / `machine-confirmed` / `human-reviewed`) is derived from the `verified` list at read time. If any verifier actor starts with `human:`, the tier is sticky `human-reviewed`. (v0.2-era rule, kept as written for that profile's history; since `llm-wiki/3` the tier keys on **current** events only — an event counts when its `at` is at or after `generated.at` — see §14 and the §13.5 engine-write rules.)
 
 ### 11.3 The `status` rename rule (no two consumers fight over one key)
 
@@ -317,7 +317,7 @@ For consumers reading a v0.2 bundle:
 - Read `status` as **lifecycle**; read `execution_status` as **execution**.
 - A task bundle without `execution_status` (foreign producer) → fall back to `'pending'`.
 - A fact bundle with `status: 'stable'` is the default; do not require it.
-- Trust tier is derived: any `human:*` verifier → `human-reviewed` (sticky; v0.2-era rule — since `llm-wiki/3`, tiers key on current events only, §13.5/§14).
+- Trust tier is derived: any `human:*` verifier → `human-reviewed` (sticky; v0.2-era rule — since `llm-wiki/3`, tiers key on current events only, §14/§13.5).
 - `isStale = (today >= stale_after)`. NULL `stale_after` → never stale.
 
 ## 13. llm-wiki/3 — OKF v0.3 Conformance
