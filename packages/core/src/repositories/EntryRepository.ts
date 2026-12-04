@@ -282,6 +282,11 @@ export class EntryRepository extends BaseRepository {
    * new instant and fills a NULL row actor from the caller (COALESCE — a
    * stored actor, foreign included, is never overwritten). Everything else
    * in the SET still runs and the outbox event still publishes.
+   * Caller note (review T3-tail2 #2): `deleted_at` is NOT in the compared
+   * set — a tombstone or resurrection over otherwise identical content
+   * keeps the prior `updated_at`. Callers syncing by last-write-wins on
+   * `updated_at` must consult `deleted_at` too (the plan's `hasChanged`
+   * note says the same).
    * `upsertGraph` replays still advance `updated_at` (refinement 10: it
    * soft-deletes rows first; the DELETE-then-UPDATE outbox shape is kept).
    * §C5: pass `at` to share one instant between the write and a same-pass
@@ -294,7 +299,7 @@ export class EntryRepository extends BaseRepository {
     // passes it as `at`, so the row's `updated_at` equals the event's `at`
     // and the `>=` currency test (§A2) reads the event current. Absent, the
     // repo binds its own clock read, as before.
-    const now = Number.isFinite(at) ? at : Date.now();
+    const now = typeof at === 'number' && Number.isFinite(at) ? at : Date.now();
     const tagsJson = JSON.stringify(fact.tags);
     const embeddingBlob = this.normalizeEmbeddingBlob(fact.embedding_blob);
 

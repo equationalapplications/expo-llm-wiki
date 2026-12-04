@@ -409,6 +409,14 @@ describe('importDump okf field checks (§B12)', () => {
       expect(drops).toHaveLength(2);
     });
 
+    it('T3-tail2 #1: an unparseable wire stale_after is kept verbatim (never fresh), not dropped', async () => {
+      await importExportService.importDump(
+        dumpWith([fact('f1', { stale_after: 'garbage' })]),
+      );
+      expect(mockEntryRepo.upsertForImport.mock.calls[0][0].stale_after).toBeNull();
+      expect(mockEntryRepo.upsertForImport.mock.calls[0][0].stale_after_raw).toBe('garbage');
+    });
+
     it('T3-tail #2: a parseable stale_after_raw promotes to the epoch column (no staleness flip)', async () => {
       await importExportService.importDump(
         dumpWith([fact('f1', { stale_after_raw: '2027-01-01' })]),

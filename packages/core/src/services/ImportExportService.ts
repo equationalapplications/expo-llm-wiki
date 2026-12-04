@@ -346,6 +346,13 @@ function sanitizeStaleAfterPair(
   if (typeof staleAfter === 'string') {
     const parsed = parseOkfTimestamp(staleAfter);
     if (parsed !== null) return { stale_after: parsed, stale_after_raw: null };
+    // Unparseable non-empty cutoff: kept verbatim and never fresh (§B3/
+    // §5.5) — falling through to the absent path here dropped it entirely,
+    // reading fresh (review T3-tail2 #1, regression of ad0835b8). The wire
+    // garbage becomes the raw text unless a raw value already rode the row.
+    if (staleAfter.trim() !== '') {
+      return { stale_after: null, stale_after_raw: sanitizeStaleAfterRaw(raw ?? staleAfter, undefined) };
+    }
   }
   if (typeof raw === 'string' && raw.trim() !== '') {
     const parsed = parseOkfTimestamp(raw);
