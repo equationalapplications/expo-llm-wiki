@@ -686,3 +686,50 @@ fn null_verified_element_under_restriction_does_not_panic() {
     );
     assert_eq!(hydrate_one(&conn, "a", 0).trust_tier, "human-reviewed");
 }
+
+// Review fold R1 (MAJOR-1): invalid UTF-8 TEXT in stale_after reads stale with
+// a null DTO value instead of panicking.
+#[test]
+fn invalid_utf8_stale_after_reads_stale_without_value() {
+    let conn = Connection::open_in_memory().unwrap();
+    create_db(&conn);
+    seed_stale_after_literal(&conn, "CAST(X'FF' AS TEXT)");
+    let f = hydrate_one(&conn, "a", 0);
+    assert!(f.is_stale);
+    assert_eq!(f.stale_after, None);
+}
+
+// Review fold R1 (MAJOR-1): invalid UTF-8 TEXT in generated_by is still a
+// present actor, so the currency cutoff applies instead of panicking.
+#[test]
+fn invalid_utf8_generated_by_applies_currency_cutoff() {
+    let conn = Connection::open_in_memory().unwrap();
+    create_db(&conn);
+    seed_verified_row(
+        &conn,
+        "a",
+        Value::Null,
+        r#"[{"by":"human:x","at":"2025-06-01T00:00:00Z"}]"#,
+    );
+    conn.execute(
+        &format!("UPDATE {PREFIX}entries SET generated_by = CAST(X'FF' AS TEXT)"),
+        [],
+    )
+    .unwrap();
+    assert_eq!(hydrate_one(&conn, "a", 0).trust_tier, "unverified");
+}
+
+// Review fold R1 (MAJOR-1): invalid UTF-8 TEXT in stale_after_raw is a present
+// raw value, so the row reads stale instead of panicking.
+#[test]
+fn invalid_utf8_stale_after_raw_reads_stale() {
+    let conn = Connection::open_in_memory().unwrap();
+    create_db(&conn);
+    seed_row(&conn, "a", "entity1", &[]);
+    conn.execute(
+        &format!("UPDATE {PREFIX}entries SET stale_after_raw = CAST(X'FF' AS TEXT)"),
+        [],
+    )
+    .unwrap();
+    assert!(hydrate_one(&conn, "a", 0).is_stale);
+}

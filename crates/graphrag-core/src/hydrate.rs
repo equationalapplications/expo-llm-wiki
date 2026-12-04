@@ -24,6 +24,7 @@
 //! with a `generated_by`, only verifications at or after the row's
 //! `updated_at` count toward the trust tier.
 
+use rusqlite::types::ValueRef;
 use rusqlite::Connection;
 
 use crate::error::{invalid_argument, GraphragError};
@@ -143,33 +144,24 @@ fn map_row_to_fact(row: &rusqlite::Row<'_>, now_ms: i64) -> WikiFact {
     // The storage class of stale_after decides both the DTO value and, absent a
     // raw value, staleness. Non-finite REAL must not reach `json!`, which would
     // turn it into null (fresh).
-    let (stale_after, epoch_is_stale): (Option<i64>, bool) = match row
-        .get::<_, Option<rusqlite::types::Value>>(16)
-        .ok()
-        .flatten()
-    {
-        None | Some(rusqlite::types::Value::Null) => (None, false),
-        Some(rusqlite::types::Value::Integer(i)) => {
-            (Some(i), is_stale_after(&serde_json::json!(i), now_ms))
-        }
-        Some(rusqlite::types::Value::Real(f)) if f.is_finite() => (
+    let (stale_after, epoch_is_stale): (Option<i64>, bool) = match row.get_ref(16) {
+        Err(_) | Ok(ValueRef::Null) => (None, false),
+        Ok(ValueRef::Integer(i)) => (Some(i), is_stale_after(&serde_json::json!(i), now_ms)),
+        Ok(ValueRef::Real(f)) if f.is_finite() => (
             Some(f as i64),
             is_stale_after(&serde_json::json!(f), now_ms),
         ),
-        Some(_) => (None, true),
+        Ok(ValueRef::Real(_) | ValueRef::Text(_) | ValueRef::Blob(_)) => (None, true),
     };
     // v0.3: any non-NULL raw value, of any storage class, is never fresh.
-    let has_stale_after_raw = row
-        .get::<_, Option<rusqlite::types::Value>>(23)
-        .ok()
-        .flatten()
-        .is_some();
+    // `get_ref` does not decode TEXT, so invalid UTF-8 cannot panic here.
+    let has_stale_after_raw = !matches!(row.get_ref(23), Err(_) | Ok(ValueRef::Null));
 
     let updated_at = row.get::<_, Option<i64>>(10).ok().flatten().unwrap_or(0);
     // v0.3 currency: a non-NULL generated_by (any storage class, empty text
     // included) restricts verifications to those at or after updated_at.
-    let generated_at = match row.get::<_, rusqlite::types::Value>(17) {
-        Ok(rusqlite::types::Value::Null) => None,
+    let generated_at = match row.get_ref(17) {
+        Ok(ValueRef::Null) => None,
         _ => Some(serde_json::json!(updated_at)),
     };
     let trust_tier = derive_trust_tier(&okf_verified, generated_at.as_ref());
