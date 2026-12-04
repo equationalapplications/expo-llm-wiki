@@ -17,6 +17,7 @@ Issue: #506
 - Never edit `CHANGELOG.md`, any `"version"` field, `Cargo.toml`, `Cargo.lock` or `rust-toolchain.toml`.
 - Never write `crates/graphrag-core/tests/fixtures/parity/okf_v03_read_rules.json` by hand. Only the generator writes it.
 - Run every `cargo` command from `crates/graphrag-core`. Run every `pnpm` command from the repository root.
+- Commit `LEDGER.md` after every tick, in a small `docs(specs):` commit named after the task. The ledger is tracked in git at all times; its evidence must reach PR #509.
 
 ## Tasks
 
@@ -69,6 +70,7 @@ Issue: #506
    - Comments (§2.5): cite `EntryRepository.ts` `mapRowToFact` at lines 60-142, and state both v0.3 rules.
    - Replace the stale `findByIds` citations in `hydrate.rs:3-5` and `tests/hydrate_tests.rs:3-4` the same way.
    - Add hydration tests 6-11 to `tests/hydrate_tests.rs`. Each must name its spec test number in a comment.
+   - Red-first: before the mapper change, run tests 6-11 and record in the ledger which fail on the pre-change code.
    - Test 8 rows must use raw SQL: `X'05'` and `9e999` cannot pass through `seed_row`.
    - Tests 9-11 need `updated_at = 1767225600000`. `seed_row` pins `updated_at = 1`, so use raw SQL or extend `seed_row` with an override.
    - Test 13: the three named existing tests must pass unchanged. Do not edit them.
@@ -86,13 +88,16 @@ Issue: #506
    - Test 14 must assert `SchemaMismatch` and a message that contains `stale_after_raw`.
    - Test 14 must also show the store unchanged after the failure. Follow `failed_validation_does_not_mutate_file_db` for the checksum pattern.
    - Test 15: build entries from a copy of `ENTRIES_DDL` without the `okf_extra TEXT` column. The edit must also drop the comma before it, so the SQL stays valid.
+   - Test 15 must first assert the DDL string no longer contains `okf_extra`. Without this, a whitespace-mismatched `str::replace` can silently no-op and the test passes while testing nothing.
    - Test 15 must pass `validate_schema_conn` with marker 20.
    - Verify: `cargo test --locked --test lifecycle_tests` passes. Then `cargo test --locked`, `cargo run --locked --example proof` and `cargo run --locked --bin bench-traversal` pass.
    - Verify: `grep -n "Read-rule divergence\|Diverges from core" crates/graphrag-core/src/schema_check.rs crates/graphrag-core/README.md` prints nothing.
+   - Red-first: before the `schema_check.rs` change, run tests 14 and 15 and record in the ledger that both fail on the pre-change code.
    - Commit: `fix(graphrag-core): schema check requires stale_after_raw; divergence warnings removed (spec §3, §4)`.
 
 5. **Generator scenario and fixture (§6.1, §6.2, tests 16-17).**
    - Files: `packages/core/__tests__/traversalFixtures.generator.test.ts`, `crates/graphrag-core/tests/fixtures/parity/okf_v03_read_rules.json` (new, generator output).
+   - Precondition, before any generator work and unconditional: from the repository root, run `pnpm install --frozen-lockfile`, then `pnpm run build`. The generator imports `@equationalapplications/core-okf` from `dist/`, so a stale build would resolve fine and apply the old v0.2 rules, producing a wrong fixture. Do not make this build conditional on a resolve failure.
    - Harness first (§6.2). In the write loop (lines 527-534), check `existsSync(f.path)` before `readFileSync`.
    - In update mode, a missing file must be written. In default mode, a missing file must fail the existing drift `expect` with its existing message.
    - Change `expect(counts.parity).toBe(22)` to `23`, and `expect(total).toBe(27)` to `28` (§6.1).
@@ -108,12 +113,12 @@ Issue: #506
    - Event `by` values are `human:reviewer-1` and `process:llm-wiki`. Event `at` values are the table's strings, verbatim.
    - Seed five edges with `seedEdge(db, 'e_<id>', 'entity1', 'a', '<id>')`: one per depth-1 node, default type `mentions`.
    - Write the fixture: `UPDATE_FIXTURES=1 pnpm --filter @equationalapplications/core-llm-wiki exec vitest run __tests__/traversalFixtures.generator.test.ts`.
-   - If `@equationalapplications/core-okf` fails to resolve, run `pnpm --filter @equationalapplications/core-okf build` first.
+   - After the update-mode run, run `git status --short crates/graphrag-core/tests/fixtures/`. It must list only `okf_v03_read_rules.json`. If any other fixture changed, stop and report; update mode must not rewrite unrelated fixtures.
    - Check the fixture against the spec. `expectedNodeIds` must be `a`, `confirmed`, `reverified`, `sticky`, `rewritten`, `raw`.
    - Each `expectedFactProjections` entry must match the table's "Expected" column. If any differs, stop and report to the owner. The spec is then wrong.
    - Verify (test 16): the default-mode run passes the drift check, with 23 parity scenarios and 28 files: `pnpm --filter @equationalapplications/core-llm-wiki exec vitest run __tests__/traversalFixtures.generator.test.ts`.
    - Verify (test 17, manual): move the new fixture aside and run the default-mode command. It must fail the drift assertion, not throw `ENOENT`.
-   - After test 17, restore the file and confirm `git status` shows it unchanged from the generator's output.
+   - After test 17, restore the file and compare `sha256sum` against the value recorded before the test. It must match, proving the restore is byte-exact.
    - Record the test 17 output in the ledger evidence. It leaves no committed artifact.
    - Commit: `test(core): okf_v03_read_rules parity fixture and missing-fixture guard (spec §6)`.
 
@@ -139,17 +144,18 @@ Issue: #506
    - Add no `graphrag-core` mention to the file.
    - Verify: `grep -n "owner ruling owed" docs/okf-profile.md` prints nothing.
    - Verify: `grep -n "owner ruling 2026-12-04" docs/okf-profile.md` prints line 413.
-   - Verify: `git diff --stat` shows only `docs/okf-profile.md` changed in this commit.
+   - Verify: `git show --stat HEAD` shows only `docs/okf-profile.md` changed in this commit.
    - Commit: `docs(okf): record the 2026-12-04 raw-only downgrade ruling (spec §7)`.
 
 8. **Full gate run (spec "Verification commands").**
+   - From the repository root: `pnpm install --frozen-lockfile`, then `pnpm run build`, unconditionally. CI runs the build before `pnpm test` (`test.yml:121-140`); the local gate must match.
    - From `crates/graphrag-core`: `cargo test --locked`, `cargo run --locked --example proof`, `cargo run --locked --bin bench-traversal`. All three must pass.
    - From the repository root: the default-mode generator drift check from task 5 must pass.
    - From the repository root: `pnpm test` must pass. It runs the generator and every package except the embedding-model suites.
-   - Confirm `git diff main --stat` lists no file under "Not changed, by decision" in the spec.
+   - Run `git fetch origin`. Then confirm `git diff --stat origin/main...HEAD` lists no file under "Not changed, by decision" in the spec.
    - In particular, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `src/types.rs`, `CHANGELOG.md` and every `"version"` field must be untouched.
    - Push the branch. CI on PR #509 must be green.
-   - No commit; record the run results and the CI link in the ledger.
+   - Record the run results and the CI link in the ledger, then commit the ledger (`docs(specs): ledger: task 8 gate run done`).
 
 9. **Cleanup commit (`specs/README.md` lifecycle step 4).**
    - Precondition: tasks 1-8 are ticked, and the tiered review loops on PR #509 have converged.
