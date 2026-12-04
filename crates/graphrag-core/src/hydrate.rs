@@ -142,13 +142,11 @@ fn map_row_to_fact(row: &rusqlite::Row<'_>, now_ms: i64) -> WikiFact {
             rusqlite::types::Value::Null => None,
             rusqlite::types::Value::Integer(i) => Some(i),
             rusqlite::types::Value::Real(f) => Some(f as i64),
-            rusqlite::types::Value::Text(s) => {
-                crate::okf::parse_stale_after(&serde_json::Value::String(s))
-            }
+            rusqlite::types::Value::Text(_) => None,
             _ => None,
         });
 
-    let trust_tier = derive_trust_tier(&okf_verified);
+    let trust_tier = derive_trust_tier(&okf_verified, None);
 
     WikiFact {
         id: row.get(0).unwrap_or_default(),
