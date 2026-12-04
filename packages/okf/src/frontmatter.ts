@@ -888,8 +888,24 @@ export function parseFrontmatter(content: string): {
   const capturedLinesHaveAnchorOrAlias = (allLines: string[]): boolean => {
     for (const l of allLines) {
       if (l.trim() === '' || isFullLineComment(l)) continue;
-      const m = l.match(/^[ \t]*(?:"([^"]*)"|'([^']*)'|[^:#]+):[ \t]?/);
-      const tail = m ? l.slice(m[0].length) : l.trimStart();
+      // Key-tail extraction without a backtracking regex (CodeQL
+      // js/polynomial-redos, review T3-tail6): the line text is attacker-
+      // controlled bundle content, and the previous pattern's
+      // leading-whitespace + alternation form backtracked quadratically on
+      // repeated tabs. Walk the whitespace, then the quoted-or-bare key run,
+      // then require the colon — same language, linear time.
+      let i = 0;
+      while (i < l.length && (l[i] === ' ' || l[i] === '\t')) i++;
+      let colon = -1;
+      if (l[i] === '"' || l[i] === "'") {
+        const close = l.indexOf(l[i], i + 1);
+        if (close !== -1 && l[close + 1] === ':') colon = close + 1;
+      } else {
+        let j = i;
+        while (j < l.length && l[j] !== ':' && l[j] !== '#') j++;
+        if (j < l.length && l[j] === ':' && j > i) colon = j;
+      }
+      const tail = colon !== -1 ? l.slice(colon + 1) : l.trimStart();
       if (hasNodeStartAnchorOrAlias(tail)) return true;
     }
     return false;

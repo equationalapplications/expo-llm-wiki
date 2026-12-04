@@ -769,4 +769,15 @@ describe('parseFrontmatter — §A3a comments inside block collections + §A3c i
     // Only the parser's synthesized `type: ''` remains (refinement 44).
     expect(Object.keys(frontmatter)).toEqual(['type']);
   });
+
+  it('T3-tail6: an anchor behind a long tab run is still caught (linear key-tail scan)', () => {
+    // Regression pin for the CodeQL js/polynomial-redos fix: the handback
+    // scan must find `&x` after repeated tabs, not just parse quickly.
+    const { frontmatter, issues, raw } = parseFrontmatter(
+      '---\nk:\n' + ' \t'.repeat(2000) + 'b: &x 1\n---\n',
+    );
+    expect(frontmatter.k).toBeUndefined();
+    expect(raw.k).toBeUndefined();
+    expect(issues.some((i) => i.key === 'k' && i.reason === 'anchor_or_alias')).toBe(true);
+  });
 });
