@@ -5,9 +5,11 @@ import {
   FACT_MAPPED_KEYS,
   TASK_MAPPED_KEYS,
 } from '../src/utils/parseOkfBundle';
+import { WikiMemory } from '../src/WikiMemory';
+import { openTestDatabase } from './helpers/sqliteAdapter';
 import { parseRootIndexMd } from '@equationalapplications/core-okf';
 import type { OkfFile } from '@equationalapplications/core-okf';
-import type { WikiFact, WikiTask } from '../src/types';
+import type { WikiFact, WikiTask, WikiOptions } from '../src/types';
 
 beforeEach(() => vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000));
 afterEach(() => vi.restoreAllMocks());
@@ -798,5 +800,257 @@ describe('parseOkfBundle §B8 — okf_extra extraction and reserved slots', () =
     files[0]!.content = '---\nokf_version: 0.2\n---\n' + ENTITIES_LINE;
     const unreadable = parseOkfBundle('demo', files).entities.demo.facts[0]!;
     expect(unreadable.okf_sources).toEqual([]);
+  });
+});
+
+// §B13 (refinements 31/40) + §B6 (refinement 21): one report channel for
+// parse-time drops. `okf_parse_report` is present only when it has entries.
+// `skippedFiles` lists what the importer skips — a type-less/empty-`type`
+// `.md` under `facts/`/`tasks/` in a v0.3 bundle (`no_type`; skipped in BOTH
+// passes, so no link resolves to it) and files outside the path allow-list
+// (`path_not_allowed`) — capped at 100 entries, with `skippedFilesOmitted`
+// holding the rest as a count. `droppedValues` is keyed by bundle path and
+// lists, by key and reason slug and NEVER a value: an unreadable mapped key
+// or a key dropped for an anchor or alias (reason from the parser's
+// `issues`), the reserved `x-llm-wiki-raw` wire key, a non-scalar `status`,
+// ignored `sources` entries (`sources_entry_invalid:<n>`, one entry per
+// concept), a wrong-typed mapped value (`wrong_type`), `verified` entries
+// without `by`/`at` (`verified_entry_invalid:<n>`), a `generated` with no
+// `by`, and `x-llm-wiki-lifecycle` where nothing restores it
+// (`not_applicable`). `importDump` ignores the report.
+describe('parseOkfBundle §B13 — okf_parse_report + §B6 type-less skip', () => {
+  const REPORT_ROOT = `---\nokf_version: 0.3\n---\n${ENTITIES_LINE}`;
+
+  function factFiles(id: string, fm: string, dir: 'facts' | 'tasks' = 'facts'): OkfFile[] {
+    const head =
+      dir === 'facts'
+        ? `type: fact\ntitle: F\nid: ${id}\nentity_id: demo\ncreated_at: 1700000000000\n`
+        : `type: task\ntitle: T\nid: ${id}\nentity_id: demo\ncreated_at: 1700000000000\n`;
+    return [
+      { path: 'index.md', content: REPORT_ROOT },
+      { path: `entities/demo/${dir}/${id}.md`, content: `---\n${head}${fm}---\n\nBody.\n` },
+    ];
+  }
+  const dropped = (dump: ReturnType<typeof parseOkfBundle>) => dump.okf_parse_report?.droppedValues ?? [];
+
+  it('a type-less .md under facts//tasks/ in a v0.3 bundle is skipped in both passes and reported (no_type)', () => {
+    const files: OkfFile[] = [
+      { path: 'index.md', content: REPORT_ROOT },
+      {
+        path: 'entities/demo/facts/kept.md',
+        content:
+          '---\ntype: fact\ntitle: Kept\nid: kept\nentity_id: demo\ncreated_at: 1700000000000\n---\n\n## Related\n\n- [rel](typeless.md)\n',
+      },
+      { path: 'entities/demo/facts/typeless.md', content: '---\ntitle: None\nid: tl\nentity_id: demo\n---\n\nBody.\n' },
+      { path: 'entities/demo/facts/empty-type.md', content: '---\ntype: ""\ntitle: Empty\nid: et\nentity_id: demo\n---\n\nBody.\n' },
+      { path: 'entities/demo/tasks/typeless-task.md', content: '---\ntitle: Task none\nid: tt\nentity_id: demo\n---\n\n' },
+    ];
+    const dump = parseOkfBundle('demo', files);
+    expect(dump.entities.demo.facts.map((f) => f.id)).toEqual(['kept']);
+    expect(dump.entities.demo.tasks).toEqual([]);
+    // No link resolves to a skipped file (the alias pass skips it too).
+    expect(dump.entities.demo.edges).toEqual([]);
+    expect(dump.okf_parse_report?.skippedFiles).toEqual([
+      { path: 'entities/demo/facts/typeless.md', reason: 'no_type' },
+      { path: 'entities/demo/facts/empty-type.md', reason: 'no_type' },
+      { path: 'entities/demo/tasks/typeless-task.md', reason: 'no_type' },
+    ]);
+    expect(dump.okf_parse_report?.droppedValues).toBeUndefined();
+    expect(dump.okf_parse_report?.skippedFilesOmitted).toBeUndefined();
+  });
+
+  it('files outside the allow-list are listed (path_not_allowed) and the 101st is counted', () => {
+    const files: OkfFile[] = [
+      { path: 'index.md', content: REPORT_ROOT },
+      ...Array.from({ length: 101 }, (_, i) => ({
+        path: `entities/demo/extra/f${i}.md`,
+        content: '---\ntype: fact\ntitle: X\n---\n\n',
+      })),
+    ];
+    const dump = parseOkfBundle('demo', files);
+    expect(dump.entities.demo.facts).toEqual([]);
+    const skipped = dump.okf_parse_report?.skippedFiles ?? [];
+    expect(skipped).toHaveLength(100);
+    expect(skipped.every((s) => s.reason === 'path_not_allowed')).toBe(true);
+    expect(skipped[0]).toEqual({ path: 'entities/demo/extra/f0.md', reason: 'path_not_allowed' });
+    expect(skipped[99]).toEqual({ path: 'entities/demo/extra/f99.md', reason: 'path_not_allowed' });
+    expect(dump.okf_parse_report?.skippedFilesOmitted).toBe(1);
+  });
+
+  it('exactly 100 outside files list without an omitted count', () => {
+    const files: OkfFile[] = [
+      { path: 'index.md', content: REPORT_ROOT },
+      ...Array.from({ length: 100 }, (_, i) => ({
+        path: `entities/demo/extra/f${i}.md`,
+        content: '---\ntype: fact\ntitle: X\n---\n\n',
+      })),
+    ];
+    const dump = parseOkfBundle('demo', files);
+    expect(dump.okf_parse_report?.skippedFiles).toHaveLength(100);
+    expect('skippedFilesOmitted' in (dump.okf_parse_report ?? {})).toBe(false);
+  });
+
+  it('verified entries without by/at are counted, one entry per concept (both routes)', () => {
+    const fm = 'verified: [ { by: "human:a", at: "2026-02-01T00:00:00Z" }, { by: "no-at" }, "junk" ]\n';
+    const factDump = parseOkfBundle('demo', factFiles('f_ver', fm));
+    expect(factDump.entities.demo.facts[0]!.okf_verified).toHaveLength(1);
+    expect(dropped(factDump)).toEqual([
+      { path: 'entities/demo/facts/f_ver.md', key: 'verified', reason: 'verified_entry_invalid:2' },
+    ]);
+    const taskDump = parseOkfBundle('demo', factFiles('t_ver', fm, 'tasks'));
+    expect(taskDump.entities.demo.tasks[0]!.okf_verified).toHaveLength(1);
+    expect(dropped(taskDump)).toEqual([
+      { path: 'entities/demo/tasks/t_ver.md', key: 'verified', reason: 'verified_entry_invalid:2' },
+    ]);
+  });
+
+  it('a generated with no by is reported (generated_without_by, both routes)', () => {
+    const fm = 'generated: { at: "2025-03-15T10:00:00Z" }\n';
+    const factDump = parseOkfBundle('demo', factFiles('f_gen', fm));
+    expect(factDump.entities.demo.facts[0]!.generated_by).toBeNull();
+    expect(dropped(factDump)).toEqual([
+      { path: 'entities/demo/facts/f_gen.md', key: 'generated', reason: 'generated_without_by' },
+    ]);
+    const taskDump = parseOkfBundle('demo', factFiles('t_gen', fm, 'tasks'));
+    expect(taskDump.entities.demo.tasks[0]!.generated_by).toBeNull();
+    expect(dropped(taskDump)).toEqual([
+      { path: 'entities/demo/tasks/t_gen.md', key: 'generated', reason: 'generated_without_by' },
+    ]);
+  });
+
+  it('ignored sources entries are counted per concept (sources_entry_invalid:<n>, both routes)', () => {
+    const fm =
+      'sources: [ { resource: "https://example.com/a" }, "junk", { title: "no resource" }, { resource: "" } ]\n';
+    const factDump = parseOkfBundle('demo', factFiles('f_src', fm));
+    expect(factDump.entities.demo.facts[0]!.okf_sources).toEqual([{ resource: 'https://example.com/a' }]);
+    expect(dropped(factDump)).toEqual([
+      { path: 'entities/demo/facts/f_src.md', key: 'sources', reason: 'sources_entry_invalid:3' },
+    ]);
+    const taskDump = parseOkfBundle('demo', factFiles('t_src', fm, 'tasks'));
+    expect(taskDump.entities.demo.tasks[0]!.okf_sources).toEqual([{ resource: 'https://example.com/a' }]);
+    expect(dropped(taskDump)).toEqual([
+      { path: 'entities/demo/tasks/t_src.md', key: 'sources', reason: 'sources_entry_invalid:3' },
+    ]);
+  });
+
+  it('an unreadable mapped key reports the parser issue reason', () => {
+    const dump = parseOkfBundle('demo', factFiles('f_unreadable', 'stale_after: |\n  2026-09-23\n'));
+    expect(dump.entities.demo.facts[0]!.stale_after_raw).toBe('unreadable');
+    expect(dropped(dump)).toEqual([
+      { path: 'entities/demo/facts/f_unreadable.md', key: 'stale_after', reason: 'block_scalar' },
+    ]);
+  });
+
+  it('a key dropped for an anchor or alias is reported, mapped or not', () => {
+    // Unmapped: the value is dropped outright (never kept as raw lines, §A3e).
+    const unmapped = parseOkfBundle('demo', factFiles('f_anchor_x', 'x-note: &anchor value\n'));
+    expect(unmapped.entities.demo.facts[0]!.okf_extra).toBeUndefined();
+    expect(dropped(unmapped)).toEqual([
+      { path: 'entities/demo/facts/f_anchor_x.md', key: 'x-note', reason: 'anchor_or_alias' },
+    ]);
+    // Mapped: dropped with the same parser reason.
+    const mapped = parseOkfBundle('demo', factFiles('f_anchor_m', 'tags: *alias\n'));
+    expect(mapped.entities.demo.facts[0]!.tags).toEqual([]);
+    expect(dropped(mapped)).toEqual([
+      { path: 'entities/demo/facts/f_anchor_m.md', key: 'tags', reason: 'anchor_or_alias' },
+    ]);
+  });
+
+  it('a wire key named x-llm-wiki-raw is reported as reserved, once per file, parsed or unparsed', () => {
+    const parsed = parseOkfBundle('demo', factFiles('f_raw1', 'x-llm-wiki-raw: { a: 1 }\n'));
+    expect(dropped(parsed)).toEqual([
+      { path: 'entities/demo/facts/f_raw1.md', key: 'x-llm-wiki-raw', reason: 'reserved_key' },
+    ]);
+    const unparsed = parseOkfBundle('demo', factFiles('f_raw2', 'x-llm-wiki-raw: |\n  blocked\n'));
+    expect(dropped(unparsed)).toEqual([
+      { path: 'entities/demo/facts/f_raw2.md', key: 'x-llm-wiki-raw', reason: 'reserved_key' },
+    ]);
+  });
+
+  it('a non-scalar status is reported (not_scalar); the bare status: pin rides the same object branch', () => {
+    const list = parseOkfBundle('demo', factFiles('f_status', 'status: [stable]\n'));
+    expect(list.entities.demo.facts[0]!.lifecycle_status).toBe('["stable"]');
+    expect(dropped(list)).toEqual([
+      { path: 'entities/demo/facts/f_status.md', key: 'status', reason: 'not_scalar' },
+    ]);
+    // The T10 review pin: a bare `status:` stores the string '[]' through the
+    // same object branch — the behavior this report is designed against.
+    const bare = parseOkfBundle('demo', factFiles('f_status_bare', 'status:\n'));
+    expect(bare.entities.demo.facts[0]!.lifecycle_status).toBe('[]');
+    expect(dropped(bare)).toEqual([
+      { path: 'entities/demo/facts/f_status_bare.md', key: 'status', reason: 'not_scalar' },
+    ]);
+  });
+
+  it('wrong-typed title and usage_window are dropped and reported (wrong_type)', () => {
+    const title = parseOkfBundle('demo', factFiles('f_wt_title', 'title: [a]\n'));
+    expect(title.entities.demo.facts[0]!.title).toBe('');
+    expect(dropped(title)).toEqual([
+      { path: 'entities/demo/facts/f_wt_title.md', key: 'title', reason: 'wrong_type' },
+    ]);
+    const usageWindow = parseOkfBundle('demo', factFiles('f_wt_uw', 'usage_window: 5\n'));
+    expect(usageWindow.entities.demo.facts[0]!.okf_usage_window).toBeNull();
+    expect(dropped(usageWindow)).toEqual([
+      { path: 'entities/demo/facts/f_wt_uw.md', key: 'usage_window', reason: 'wrong_type' },
+    ]);
+  });
+
+  it('x-llm-wiki-lifecycle where nothing restores it is reported (not_applicable) and never an extra', () => {
+    const dump = parseOkfBundle('demo', factFiles('f_lc', 'status: deprecated\nx-llm-wiki-lifecycle: stable\n'));
+    const f = dump.entities.demo.facts[0]!;
+    expect(f.lifecycle_status).toBe('deprecated');
+    expect(f.okf_extra).toBeUndefined(); // mapped — never an extra
+    expect(dropped(dump)).toEqual([
+      { path: 'entities/demo/facts/f_lc.md', key: 'x-llm-wiki-lifecycle', reason: 'not_applicable' },
+    ]);
+  });
+
+  it('the root index is covered: an anchor root key is reported by its bundle path', () => {
+    const files: OkfFile[] = [
+      { path: 'index.md', content: '---\nokf_version: 0.3\nx-note: &a value\n---\n' },
+      ...factFiles('f_root', '').slice(1),
+    ];
+    const dump = parseOkfBundle('demo', files);
+    expect(dropped(dump)).toEqual([
+      { path: 'index.md', key: 'x-note', reason: 'anchor_or_alias' },
+    ]);
+  });
+
+  it('no report when nothing was dropped', () => {
+    const dump = parseOkfBundle('demo', factFiles('f_clean', 'status: stable\n'));
+    expect(dump.okf_parse_report).toBeUndefined();
+  });
+
+  it('the report carries slugs, never values (hostile-marker absence)', () => {
+    const dump = parseOkfBundle(
+      'demo',
+      factFiles('f_hostile', 'stale_after: |\n  SECRET-HOSTILE-VALUE\nsources: [ "SECRET-ENTRY" ]\n'),
+    );
+    expect(dump.entities.demo.facts[0]!.stale_after_raw).toBe('unreadable');
+    const report = JSON.stringify(dump.okf_parse_report);
+    expect(report).not.toContain('SECRET-HOSTILE');
+    expect(report).not.toContain('SECRET-ENTRY');
+    expect(dropped(dump)).toEqual([
+      { path: 'entities/demo/facts/f_hostile.md', key: 'stale_after', reason: 'block_scalar' },
+      { path: 'entities/demo/facts/f_hostile.md', key: 'sources', reason: 'sources_entry_invalid:1' },
+    ]);
+  });
+
+  it('importDump ignores the report: it imports cleanly and the re-export carries none', async () => {
+    const db = openTestDatabase();
+    const wiki = new WikiMemory(db, {
+      llmProvider: {
+        generateText: vi.fn(async () => JSON.stringify({ facts: [], tasks: [] })),
+        embed: vi.fn(async () => [0]),
+      },
+      config: { indexStrategy: 'minisearch', librarian: { strategy: 'ops' }, maintenance: 'deferred' },
+    } as unknown as WikiOptions);
+    await wiki.setup();
+    const dump = parseOkfBundle('demo', factFiles('f_imp', 'status: [stable]\n'));
+    expect(dump.okf_parse_report).toBeDefined();
+    await wiki.importDump(dump);
+    const back = await wiki.exportDump();
+    expect(back.entities.demo?.facts.map((f) => f.id)).toEqual(['f_imp']);
+    expect(back.okf_parse_report).toBeUndefined();
   });
 });

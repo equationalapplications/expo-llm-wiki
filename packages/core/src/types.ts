@@ -1375,6 +1375,36 @@ export interface ImportDumpResult {
 /** A dump entity: the bundle plus its stored sources (dump-only; `MemoryBundle` stays the read shape). */
 export type MemoryDumpEntity = MemoryBundle & { storedSources?: StoredSourceDump[] };
 
+/**
+ * OKF parse report (spec okf-v03 §B13): the files `parseOkfBundle` skipped and
+ * the values it dropped at parse — bundle paths, key names and reason slugs,
+ * never a value. Present only when it has entries.
+ */
+export interface OkfParseReport {
+  /**
+   * Files the importer skipped: a type-less/empty-`type` `.md` under
+   * `facts/`/`tasks/` in a v0.3 bundle (`no_type`, §B6) and a file outside
+   * the path allow-list (`path_not_allowed`). Capped at 100 entries;
+   * `skippedFilesOmitted` holds the rest as a count.
+   */
+  skippedFiles?: Array<{ path: string; reason: string }>;
+  /** How many skipped files beyond the cap are not listed. */
+  skippedFilesOmitted?: number;
+  /**
+   * Values dropped at parse, keyed by bundle path (covers the root
+   * `index.md`): an unreadable mapped key or a key dropped for an anchor or
+   * alias (reason from the parser's `issues`), the reserved `x-llm-wiki-raw`
+   * wire key (`reserved_key`), a non-scalar `status` (`not_scalar`, §B4),
+   * `sources` entries ignored for a missing `resource`
+   * (`sources_entry_invalid:<n>`, §B5), a mapped key with a wrong-typed
+   * value (`wrong_type`), `verified` entries without `by`/`at`
+   * (`verified_entry_invalid:<n>`), a `generated` with no `by`
+   * (`generated_without_by`), and `x-llm-wiki-lifecycle` on a bundle where
+   * it is not restored (`not_applicable`, §B9).
+   */
+  droppedValues?: Array<{ path: string; key: string; reason: string }>;
+}
+
 export interface MemoryDump {
   generatedAt: number;
   entities: Record<string, MemoryDumpEntity>;
@@ -1387,6 +1417,12 @@ export interface MemoryDump {
    * `importDump` ignores it.
    */
   dropped_pointer_values?: Array<{ factId: string; reason: string }>;
+  /**
+   * OKF parse report (spec okf-v03 §B13): the files and values the importer
+   * skipped or dropped at parse — see {@link OkfParseReport}. Present ONLY
+   * when it has entries. Export-only metadata; `importDump` ignores it.
+   */
+  okf_parse_report?: OkfParseReport;
   /**
    * Programmatic emission override (§B7): when set on a dump handed to
    * `formatOkfBundle`, this record is emitted on the bundle-root index in

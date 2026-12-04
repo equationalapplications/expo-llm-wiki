@@ -1,4 +1,4 @@
-import type { MemoryDump, WikiFact, WikiTask, WikiEvent, WikiEdge } from '../types';
+import type { MemoryDump, OkfParseReport, WikiFact, WikiTask, WikiEvent, WikiEdge } from '../types';
 import { validateSourcePointerValue } from './sourcePointer';
 import { validateDerivedEventsValue } from './derivedEvents';
 import type {
@@ -377,6 +377,104 @@ function extractOkfExtra(
   return Object.keys(extras).length > 0 ? extras : undefined;
 }
 
+/** §B13 (refinement 40): the `skippedFiles` cap — at most this many entries
+ *  listed; the rest ride `skippedFilesOmitted` as a count. */
+const SKIPPED_FILES_CAP = 100;
+
+/**
+ * §B13: the droppedValues entries one concept's frontmatter produces, shared
+ * by both routes (§B13's report channel, following the `dropped_pointer_values`
+ * precedent: paths, keys and reason slugs — never a value). The slugs not
+ * pinned verbatim by the spec/brief, chosen here and pinned by tests:
+ * `reserved_key` for the reserved `x-llm-wiki-raw` wire key and `not_scalar`
+ * for the §B4 non-scalar `status`.
+ *
+ * - An unreadable MAPPED key keeps nothing (§B8); a key dropped for an anchor
+ *   or alias keeps nothing even unmapped (§A3e — never kept as raw lines).
+ *   Both report with the reason the parser's `issues` carry. Every other
+ *   unreadable unmapped key rides the raw slot: kept, not a drop.
+ * - A non-scalar `status` (§B4): compact JSON text, or nothing at all under
+ *   the v0.1 task rule — reported either way, including the empty list the
+ *   object branch stringifies to `'[]'` (the T10 pin).
+ * - `sources` entries ignored for a missing `resource` (§B5) and `verified`
+ *   entries without `by`/`at`: one entry per concept, the count in the slug.
+ *   The `verified` count is the wire's entry count minus what
+ *   `parseVerifiedFlexible` kept, so the kept-shape predicate cannot drift.
+ * - Wrong-typed mapped values the route drops whole (`wrong_type`): the
+ *   spec's examples — `title`, `usage_window`, `generated`. A non-empty list
+ *   `title` and a non-object `usage_window`/`generated` scalar drop; a
+ *   `null`, `''` or empty list is absent (§11.2 rule 1), and a `usage_window`
+ *   list is stored verbatim — none of those is a drop.
+ * - A `generated` mapping with no `by` stores no actor (§B11): reported
+ *   `generated_without_by`; a non-mapping `generated` is `wrong_type`.
+ */
+function reportDroppedValues(
+  mapped: ReadonlySet<string>,
+  filePath: string,
+  frontmatter: OkfFrontmatter,
+  unparsed: UnparsedFrontmatter,
+  droppedValues: Array<{ path: string; key: string; reason: string }>,
+): void {
+  for (const issue of unparsed.issues) {
+    if (issue.key === RAW_SLOT_KEY) continue; // reported as reserved below
+    // Report only what was actually not kept, mirroring `isUnreadable`'s
+    // belt-and-suspenders: a mapped key with no parsed value and no raw
+    // lines keeps nothing; an anchor- or alias-rejected key keeps nothing
+    // even unmapped (§A3e); an unmapped key whose lines ride the raw slot
+    // is kept, not a drop.
+    if (Object.prototype.hasOwnProperty.call(frontmatter, issue.key)) continue;
+    if (issue.reason !== 'anchor_or_alias' && !mapped.has(issue.key)) continue;
+    if (issue.reason === 'anchor_or_alias' && Object.prototype.hasOwnProperty.call(unparsed.raw, issue.key)) continue;
+    droppedValues.push({ path: filePath, key: issue.key, reason: issue.reason });
+  }
+  // The reserved slot's own name on the wire — parsed or handed back raw —
+  // is never stored as an extra (§B8).
+  if (
+    Object.prototype.hasOwnProperty.call(frontmatter, RAW_SLOT_KEY) ||
+    Object.prototype.hasOwnProperty.call(unparsed.raw, RAW_SLOT_KEY)
+  ) {
+    droppedValues.push({ path: filePath, key: RAW_SLOT_KEY, reason: 'reserved_key' });
+  }
+  // §B4: a list or mapping is not a status.
+  const statusRaw = (frontmatter as Record<string, unknown>).status;
+  if (statusRaw !== null && statusRaw !== undefined && typeof statusRaw === 'object') {
+    droppedValues.push({ path: filePath, key: 'status', reason: 'not_scalar' });
+  }
+  // §B5: entries ignored for a missing `resource`.
+  const { ignored } = parseSourcesFlexible((frontmatter as Record<string, unknown>).sources);
+  if (ignored > 0) {
+    droppedValues.push({ path: filePath, key: 'sources', reason: `sources_entry_invalid:${ignored}` });
+  }
+  // `verified` entries without `by`/`at`: counted against the kept result.
+  const rawVerified = (frontmatter as Record<string, unknown>).verified;
+  const verifiedTotal = Array.isArray(rawVerified)
+    ? rawVerified.length
+    : rawVerified !== null && typeof rawVerified === 'object'
+      ? 1
+      : 0;
+  const verifiedInvalid = verifiedTotal - parseVerifiedFlexible(rawVerified).length;
+  if (verifiedInvalid > 0) {
+    droppedValues.push({ path: filePath, key: 'verified', reason: `verified_entry_invalid:${verifiedInvalid}` });
+  }
+  // Wrong-typed values the route drops whole.
+  const title = (frontmatter as Record<string, unknown>).title;
+  if (title !== null && title !== undefined && typeof title !== 'string' && !(Array.isArray(title) && title.length === 0)) {
+    droppedValues.push({ path: filePath, key: 'title', reason: 'wrong_type' });
+  }
+  const usageWindow = (frontmatter as Record<string, unknown>).usage_window;
+  if (usageWindow !== null && usageWindow !== undefined && usageWindow !== '' && typeof usageWindow !== 'object') {
+    droppedValues.push({ path: filePath, key: 'usage_window', reason: 'wrong_type' });
+  }
+  const generated = (frontmatter as Record<string, unknown>).generated;
+  if (generated !== null && generated !== undefined && !(Array.isArray(generated) && generated.length === 0)) {
+    if (typeof generated !== 'object' || Array.isArray(generated)) {
+      droppedValues.push({ path: filePath, key: 'generated', reason: 'wrong_type' });
+    } else if ((generated as Record<string, unknown>).by == null) {
+      droppedValues.push({ path: filePath, key: 'generated', reason: 'generated_without_by' });
+    }
+  }
+}
+
 function frontmatterToFact(
   entityId: string,
   id: string,
@@ -386,7 +484,19 @@ function frontmatterToFact(
   droppedPointerValues: Array<{ factId: string; reason: string }>,
   isV3Bundle: boolean,
   unparsed: UnparsedFrontmatter,
+  filePath: string,
+  droppedValues: Array<{ path: string; key: string; reason: string }>,
 ): WikiFact {
+  // §B13: the shared droppedValues checks run on both routes; the fact route
+  // adds its projection key below.
+  reportDroppedValues(FACT_MAPPED, filePath, frontmatter, unparsed, droppedValues);
+  // §B9/§B13: the projection key is mapped (never an extra). Its restore —
+  // wire `deprecated` + a non-empty string on a v0.3 bundle — is §B9's rule;
+  // until that restore is wired, and on every bundle where the rule does not
+  // apply, a carried value reaches no column: reported.
+  if (Object.prototype.hasOwnProperty.call(frontmatter, 'x-llm-wiki-lifecycle')) {
+    droppedValues.push({ path: filePath, key: 'x-llm-wiki-lifecycle', reason: 'not_applicable' });
+  }
   const created_at = parseFrontmatterTimestamp(frontmatter.created_at, now);
   // Precedence (spec §2.4): v0.2 `generated.at` -> v0.1 `timestamp` -> legacy
   // `updated_at` -> `now` — the first usable value wins (the previous order
@@ -546,7 +656,11 @@ function frontmatterToTask(
   // profile with okf_version 0.2) uses the v0.2 rename rule.
   usesV1StatusRule: boolean,
   unparsed: UnparsedFrontmatter,
+  filePath: string,
+  droppedValues: Array<{ path: string; key: string; reason: string }>,
 ): WikiTask {
+  // §B13: the shared droppedValues checks (symmetric with the fact route).
+  reportDroppedValues(TASK_MAPPED, filePath, frontmatter, unparsed, droppedValues);
   const created_at = parseFrontmatterTimestamp(frontmatter.created_at, now);
   // Precedence (spec §2.4, §B11 refinements 18/24) — same chain as
   // frontmatterToFact: `generated.at` through §5's `parseOkfTimestamp`, then
@@ -809,6 +923,14 @@ export function parseOkfBundle(
 
   const allowlistedFiles = normalizedFiles.filter(f => isAllowedOkfPath(f.path));
 
+  // §B13 (refinement 40): a file outside the allow-list imports as nothing
+  // today — the whole of a foreign bundle without a word. Listed instead
+  // (paths as normalized, matching what `isAllowedOkfPath` judged).
+  const skippedFiles: Array<{ path: string; reason: string }> = [];
+  for (const f of normalizedFiles) {
+    if (!isAllowedOkfPath(f.path)) skippedFiles.push({ path: f.path, reason: 'path_not_allowed' });
+  }
+
   const entityDirs = new Set(
     allowlistedFiles
       .map(f => /^entities\/([^/]+)\//.exec(f.path)?.[1])
@@ -841,6 +963,32 @@ export function parseOkfBundle(
   // explicit `llm-wiki/3` declaring ≤0.2; §B5's tags/sources fixes apply to
   // every version.
   const { isProfile1, isProfile2, isLegacyV1, isV3Bundle, summaryEligible } = detectOkfBundleLayout(profileMeta);
+
+  // §B13: the droppedValues accumulator, keyed by bundle path — covers the
+  // root `index.md` too: an anchor- or alias-rejected root key is dropped
+  // outright there (§A5, never kept as raw lines); every other unreadable
+  // root key rides `metadata["x-llm-wiki-raw"]`, kept, not a drop.
+  const droppedValues: Array<{ path: string; key: string; reason: string }> = [];
+  if (rootIndex) {
+    for (const issue of profileMeta.issues ?? []) {
+      if (issue.reason === 'anchor_or_alias') {
+        droppedValues.push({ path: rootIndex.path, key: issue.key, reason: issue.reason });
+      }
+    }
+  }
+
+  // §B6 (refinement 21): in a v0.3 bundle a `.md` file under `facts/` or
+  // `tasks/` whose type is absent or empty is not a concept — skipped in both
+  // passes and reported (`no_type`). The parser synthesizes `type: ''` for a
+  // file with no usable type (no key, an empty one, or a non-string value),
+  // so the explicit test covers absent and empty alike. A bundle declaring
+  // ≤0.2 or no version keeps today's behavior: the file imports with
+  // `okf_type: ''`.
+  const isTypeLessConcept = (filePath: string, type: unknown): boolean =>
+    isV3Bundle &&
+    (filePath.includes('/facts/') || filePath.includes('/tasks/')) &&
+    (type === undefined || type === '');
+
   let entitySummary: string | undefined;
   const entityIndex = allowedFiles.find(f => f.path === `${entityPrefix}index.md`);
   if (summaryEligible && entityIndex) {
@@ -858,6 +1006,12 @@ export function parseOkfBundle(
   for (const file of allowedFiles) {
     if (!isConceptFile(file.path)) continue;
     const { frontmatter } = parseConcept(file.content);
+    // §B6: the type-less skip runs first — the alias pass must not register
+    // the file, so no link resolves to it (reported once, here).
+    if (isTypeLessConcept(file.path, frontmatter.type)) {
+      skippedFiles.push({ path: file.path, reason: 'no_type' });
+      continue;
+    }
     const route = resolveRoute(file.path, frontmatter.type ?? '', options);
     if (route === 'ignore') continue;
     const resolvedId =
@@ -886,6 +1040,9 @@ export function parseOkfBundle(
     // frontmatter into the route builders — the unreadable-key rules and the
     // reserved raw slot read from them.
     const { frontmatter, body, raw: unparsedRaw, issues } = parseConcept(file.content);
+    // §B6: the row pass skips the type-less file too (already reported in
+    // the alias pass above — one entry per file).
+    if (isTypeLessConcept(file.path, frontmatter.type)) continue;
     const route = resolveRoute(file.path, frontmatter.type ?? '', options);
     if (route === 'ignore') continue;
 
@@ -908,14 +1065,14 @@ export function parseOkfBundle(
         frontmatterToFact(entityId, resolvedId, frontmatter, storedBody, now, droppedPointerValues, isV3Bundle, {
           raw: unparsedRaw,
           issues,
-        }),
+        }, file.path, droppedValues),
       );
     } else {
       tasks.push(
         frontmatterToTask(entityId, resolvedId, frontmatter, now, usesV1StatusRule, {
           raw: unparsedRaw,
           issues,
-        }),
+        }, file.path, droppedValues),
       );
     }
 
@@ -1010,6 +1167,17 @@ export function parseOkfBundle(
     }
   }
 
+  // §B13: the parse report rides the result only when it has entries; at
+  // most SKIPPED_FILES_CAP files listed, the rest counted.
+  const okfParseReport: OkfParseReport = {};
+  if (skippedFiles.length > 0) {
+    okfParseReport.skippedFiles = skippedFiles.slice(0, SKIPPED_FILES_CAP);
+    if (skippedFiles.length > SKIPPED_FILES_CAP) {
+      okfParseReport.skippedFilesOmitted = skippedFiles.length - SKIPPED_FILES_CAP;
+    }
+  }
+  if (droppedValues.length > 0) okfParseReport.droppedValues = droppedValues;
+
   return {
     generatedAt: now,
     entities: {
@@ -1027,5 +1195,8 @@ export function parseOkfBundle(
       },
     },
     ...(droppedPointerValues.length > 0 ? { dropped_pointer_values: droppedPointerValues } : {}),
+    ...(okfParseReport.skippedFiles || okfParseReport.droppedValues
+      ? { okf_parse_report: okfParseReport }
+      : {}),
   };
 }

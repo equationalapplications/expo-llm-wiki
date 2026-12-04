@@ -327,3 +327,50 @@ describe('parseOkfBundle §B2 — ≤0.2 legacy resolution regression', () => {
     expect(dump.entities.demo.events[0]!.related_entry_id).toBe('x_id');
   });
 });
+// §B13: the parse report runs on every bundle version — the drops it lists
+// are version-independent parses. The type-less skip itself is §B6's
+// v0.3-only gate: a type-less file here imports as today (`okf_type: ''`)
+// and is not reported. Also pins the T10 review find: bare `status:` stores
+// the string '[]' through parseLifecycleStatus's object branch — the
+// behavior the report is designed against.
+describe('parseOkfBundle §B13 — v0.2 report behavior', () => {
+  function v2FactFiles(entries: Array<{ path: string; fm: string }>): OkfFile[] {
+    return [
+      { path: 'index.md', content: V2_ROOT },
+      ...entries.map(({ path, fm }) => ({
+        path,
+        content: `---\n${fm}---\n\nBody.\n`,
+      })),
+    ];
+  }
+
+  it('bare status: stores the string [] (object branch)', () => {
+    const files = v2FactFiles([
+      {
+        path: 'entities/demo/facts/f_bare.md',
+        fm: 'type: fact\ntitle: F\nid: f_bare\nentity_id: demo\ncreated_at: 1700000000000\nstatus:\n',
+      },
+    ]);
+    const f = parseOkfBundle('demo', files).entities.demo.facts[0]!;
+    expect(f.lifecycle_status).toBe('[]');
+  });
+
+  it('a list status stores JSON text and reports not_scalar; a type-less file imports as today and is not reported', () => {
+    const files = v2FactFiles([
+      {
+        path: 'entities/demo/facts/f_v2st.md',
+        fm: 'type: fact\ntitle: F\nid: f_v2st\nentity_id: demo\ncreated_at: 1700000000000\nstatus: [stable]\n',
+      },
+      { path: 'entities/demo/facts/typeless.md', fm: 'title: None\nid: tl_v2\nentity_id: demo\n' },
+    ]);
+    const dump = parseOkfBundle('demo', files);
+    const st = dump.entities.demo.facts.find((f) => f.id === 'f_v2st')!;
+    expect(st.lifecycle_status).toBe('["stable"]');
+    const tl = dump.entities.demo.facts.find((f) => f.id === 'tl_v2')!;
+    expect(tl.okf_type).toBe('');
+    expect(dump.okf_parse_report?.droppedValues).toEqual([
+      { path: 'entities/demo/facts/f_v2st.md', key: 'status', reason: 'not_scalar' },
+    ]);
+    expect(dump.okf_parse_report?.skippedFiles).toBeUndefined();
+  });
+});
