@@ -18,7 +18,7 @@ function walkMd(dir: string, prefix = ''): string[] {
   });
 }
 
-function loadFixture(name: 'golden-v1' | 'golden-v2' | 'legacy-profile-0'): OkfFile[] {
+function loadFixture(name: 'golden-v1' | 'golden-v2' | 'golden-v3' | 'edited-v3' | 'legacy-profile-0'): OkfFile[] {
   const root = path.join(FIXTURES_ROOT, name);
   return walkMd(root).map(rel => ({
     path: rel,
@@ -312,5 +312,96 @@ describe('OKF bundle metadata round-trip (§B7)', () => {
     };
     const { files } = formatOkfBundle(dump);
     expect(parseRootIndexMd(rootIndexOf(files)).metadata).toEqual({ override: 'yes' });
+  });
+});
+
+describe('OKF profile conformance — golden-v3 (§B8/§B3 export round-trip, plan T19 scope)', () => {
+  /** The fidelity projection this task owns; the §B9 wire-projection rows land with T20. */
+  const rowProjection = (f: {
+    id: string;
+    okf_type?: string | null;
+    title?: string;
+    lifecycle_status?: unknown;
+    stale_after?: number | null;
+    stale_after_raw?: string | null;
+    generated_by?: string | null;
+    okf_extra?: Record<string, unknown> | null;
+    okf_verified?: unknown;
+    okf_sources?: unknown;
+    superseded_by?: string | null;
+  }) => ({
+    id: f.id,
+    okf_type: f.okf_type,
+    title: f.title,
+    lifecycle_status: f.lifecycle_status,
+    stale_after: f.stale_after,
+    stale_after_raw: f.stale_after_raw,
+    generated_by: f.generated_by,
+    okf_extra: f.okf_extra,
+    okf_verified: f.okf_verified,
+    okf_sources: f.okf_sources,
+    superseded_by: f.superseded_by,
+  });
+
+  it('round-trips losslessly across the fidelity table', () => {
+    const imported = parseOkfBundle('demo', loadFixture('golden-v3'));
+    const a = imported.entities.demo;
+
+    // The fixture's own import covers the fidelity rows this task emits.
+    const extrasFact = a.facts.find((f) => f.id === 'f_extra')!;
+    expect(extrasFact.okf_extra).toEqual({ description: 'Financial reporting domain notes from the close process.', 'x-review-cycle': 14 });
+    expect(extrasFact.okf_verified?.[1]).toEqual({ by: 'process:close-check', at: '2026-11-21T02:00:00Z', 'x-run': 'close-2026-11' });
+    expect(extrasFact.okf_sources?.[0]).toEqual({ resource: 'https://example.com/methodology', 'x-checked': '2026-11-01' });
+
+    const teamFact = a.facts.find((f) => f.id === 'f_team')!;
+    expect(teamFact.okf_verified?.[0]?.by).toBe('team:finance');
+
+    const freshness = a.facts.find((f) => f.id === 'f_freshness')!;
+    expect(freshness.stale_after).toBe(new Date('2026-09-23T18:00:00Z').getTime());
+    expect(freshness.stale_after_raw).toBeNull();
+
+    const wip = a.facts.find((f) => f.id === 'f_wip')!;
+    expect(wip.lifecycle_status).toBe('wip');
+    expect(wip.stale_after).toBeNull();
+    expect(wip.stale_after_raw).toBe('2026-13-45');
+
+    expect(a.bundleMetadata).toEqual({
+      title: 'Demo v0.3 conformance bundle',
+      description: 'Serializer-output conformance bundle for the llm-wiki/3 profile.',
+    });
+
+    // The default profile is llm-wiki/3 now (plan T19's flip).
+    const { files } = formatOkfBundle(imported);
+    const rootIndex = parseRootIndexMd(files.find((f) => f.path === 'index.md')!.content);
+    expect(rootIndex.okf_version).toBe('0.3');
+    expect(rootIndex.profile).toBe('llm-wiki/3');
+    expect(rootIndex.metadata).toEqual(a.bundleMetadata);
+
+    const reimported = parseOkfBundle('demo', files);
+    const b = reimported.entities.demo;
+
+    expect(b.facts.map(rowProjection)).toEqual(a.facts.map(rowProjection));
+    expect(b.tasks.map((t) => ({ id: t.id, lifecycle_status: t.lifecycle_status, status: t.status, generated_by: t.generated_by })))
+      .toEqual(a.tasks.map((t) => ({ id: t.id, lifecycle_status: t.lifecycle_status, status: t.status, generated_by: t.generated_by })));
+    // `/`-rooted (f_successor's Related link) and relative links produce identical edges.
+    expect(b.edges.map((e) => [e.source_id, e.target_id, e.edge_type].sort().join('|')).sort())
+      .toEqual(a.edges.map((e) => [e.source_id, e.target_id, e.edge_type].sort().join('|')).sort());
+    expect(b.summary).toBe(a.summary);
+    expect(b.bundleMetadata).toEqual(a.bundleMetadata);
+    expect(b.events.map((e) => ({ id: e.id, event_type: e.event_type, summary: e.summary, related_entry_id: e.related_entry_id })))
+      .toEqual(a.events.map((e) => ({ id: e.id, event_type: e.event_type, summary: e.summary, related_entry_id: e.related_entry_id })));
+
+    // §B9 rows (f_superseded, f_expired): pre-T20 the wire `status: deprecated`
+    // wins on import and `x-llm-wiki-lifecycle` is mapped, so nothing restores
+    // it yet and re-export drops the key — byte parity for those two files
+    // lands with T20's reversible projection. Pin today's storage so T20's
+    // diff is visible.
+    const superseded = b.facts.find((f) => f.id === 'f_superseded')!;
+    expect(superseded.lifecycle_status).toBe('deprecated');
+    expect(superseded.superseded_by).toBe('/entities/demo/facts/f_successor.md');
+    expect(superseded.okf_extra).toBeUndefined();
+    const exportedSuperseded = files.find((f) => f.path.endsWith('f_superseded.md'))!.content;
+    expect(exportedSuperseded).toContain('status: deprecated');
+    expect(exportedSuperseded).not.toContain('x-llm-wiki-lifecycle');
   });
 });

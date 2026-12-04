@@ -15,16 +15,30 @@ import {
   type OkfLogEntry,
 } from '@equationalapplications/core-okf';
 import { createdAtValue, isUsableDate } from '../services/importEventStamps';
+import { FACT_MAPPED_KEYS, TASK_MAPPED_KEYS } from './parseOkfBundle';
 import { sanitizeConceptId, sanitizeForFilename } from './sanitizeForFilename';
 
-export type OkfFormatProfile = 'llm-wiki/1' | 'llm-wiki/2';
+export type OkfFormatProfile = 'llm-wiki/1' | 'llm-wiki/2' | 'llm-wiki/3';
 
 export interface FormatOkfBundleOptions {
-  /** Defaults to 'llm-wiki/2'. Pass 'llm-wiki/1' to force the v0.1 subset. */
+  /** Defaults to 'llm-wiki/3'. Pass 'llm-wiki/1' or 'llm-wiki/2' to force the older subsets. */
   profile?: OkfFormatProfile;
 }
 
-const DEFAULT_PROFILE: OkfFormatProfile = 'llm-wiki/2';
+const DEFAULT_PROFILE: OkfFormatProfile = 'llm-wiki/3';
+
+/**
+ * §B8: the per-route mapped-key constants — verbatim the sets import keeps
+ * `okf_extra` free of — are also the export filter's skip list (refinement
+ * 43): a key of `okf_extra` or of the raw slot that is in the constant is
+ * never written, so a hand-built extra cannot smuggle an omitted mapped key
+ * (`verified`, `stale_after`, …) onto the wire.
+ */
+const FACT_MAPPED = new Set<string>(FACT_MAPPED_KEYS);
+const TASK_MAPPED = new Set<string>(TASK_MAPPED_KEYS);
+
+/** §B8's reserved `okf_extra` slot: verbatim raw lines keyed by wire key. */
+const RAW_SLOT_KEY = 'x-llm-wiki-raw';
 
 /**
  * Format an epoch-ms timestamp as ISO 8601 with a double fallback:
@@ -50,6 +64,91 @@ function isoDateOrOmit(ms: number | null | undefined): string | undefined {
 }
 
 /**
+ * §B3 (llm-wiki/3 only): the freshness pair exports under the single
+ * `stale_after` wire key. The stored raw text rides verbatim when set (an
+ * unparseable value must survive the round trip — an absent key would read
+ * as never stale, §5.5); otherwise the epoch column at the precision it
+ * holds: `YYYY-MM-DD` exactly at UTC midnight (the form whose meaning v0.3
+ * pins to start-of-day UTC, which is what our comparison implements), the
+ * full RFC 3339 UTC date-time otherwise. `stale_after_raw` is a column
+ * name, not a wire key. `llm-wiki/2` keeps `isoDateOrOmit` unchanged — a
+ * v0.2 reader accepts only the date form, and an early cutoff is the safe
+ * direction.
+ */
+function staleAfterFrontmatterV3(
+  staleAfter: number | null | undefined,
+  staleAfterRaw: string | null | undefined,
+): { stale_after?: string } {
+  if (staleAfterRaw != null && staleAfterRaw !== '') return { stale_after: staleAfterRaw };
+  if (staleAfter == null || !Number.isFinite(staleAfter)) return {};
+  const d = new Date(staleAfter);
+  if (!Number.isFinite(d.getTime())) return {};
+  const utcMidnight =
+    d.getUTCHours() === 0 && d.getUTCMinutes() === 0 && d.getUTCSeconds() === 0 && d.getUTCMilliseconds() === 0;
+  return { stale_after: utcMidnight ? d.toISOString().slice(0, 10) : d.toISOString() };
+}
+
+/** What a v0.3 row's `okf_extra` contributes to emission (§B8, refinements 39/43). */
+interface OkfExtraEmission {
+  /** Top-level extras: route-mapped keys and the two reserved slots excluded. */
+  extras: Record<string, OkfFrontmatterValue>;
+  /** The reserved `generated` slot's unknown nested keys, `by`/`at` excluded. */
+  generatedNested: Record<string, OkfFrontmatterValue>;
+  /** Verbatim raw-line blocks (§A7), slot entries keyed by the constant excluded. */
+  rawBlocks: string[];
+}
+
+function plainObjectOrNull(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+/**
+ * §B8 (refinement 43): filter a row's `okf_extra` by the route's mapped-key
+ * constant — the same constant import filled the column against — not by
+ * the keys this row's builder happens to emit, so a hand-built extra cannot
+ * shadow a mapped key on the wire. The two reserved slots never spread as
+ * keys: the raw slot's entries become `rawBlocks` (§A7) unless their key is
+ * in the constant, and the `generated` slot's unknown nested keys are
+ * re-attached only inside a `generated` the builder emits, with `by`/`at`
+ * kept column-owned (`generated_by`/`updated_at`).
+ */
+function okfExtraEmission(
+  okfExtra: Record<string, unknown> | null | undefined,
+  mapped: ReadonlySet<string>,
+): OkfExtraEmission {
+  const emission: OkfExtraEmission = { extras: {}, generatedNested: {}, rawBlocks: [] };
+  const extra = plainObjectOrNull(okfExtra);
+  if (!extra) return emission;
+  for (const [key, value] of Object.entries(extra)) {
+    if (key === RAW_SLOT_KEY) {
+      const slot = plainObjectOrNull(value);
+      if (slot) {
+        for (const [blockKey, lines] of Object.entries(slot)) {
+          if (mapped.has(blockKey)) continue;
+          if (typeof lines === 'string' && lines.length > 0) emission.rawBlocks.push(lines);
+        }
+      }
+      continue;
+    }
+    if (key === 'generated') {
+      const nested = plainObjectOrNull(value);
+      if (nested) {
+        for (const [k, v] of Object.entries(nested)) {
+          if (k === 'by' || k === 'at') continue;
+          emission.generatedNested[k] = v as OkfFrontmatterValue;
+        }
+      }
+      continue;
+    }
+    if (mapped.has(key)) continue;
+    emission.extras[key] = value as OkfFrontmatterValue;
+  }
+  return emission;
+}
+
+/**
  * Source-pointer frontmatter map (specs/source-pointers §Export, import, and
  * OKF): emitted only when the pointer is non-null; null slots are omitted.
  * An all-null pointer therefore emits an empty map, which parses back to a
@@ -69,7 +168,7 @@ function sourcePointerFrontmatter(
 
 function factFrontmatterV2(f: WikiFact): OkfFrontmatter {
   return {
-    type: f.okf_type ?? 'fact',
+    type: f.okf_type || 'fact',
     title: f.title,
     tags: f.tags,
     // `timestamp` rides along deliberately even on the v0.2 path — a naive
@@ -118,7 +217,7 @@ function factFrontmatterV2(f: WikiFact): OkfFrontmatter {
 
 function taskFrontmatterV2(t: WikiTask): OkfFrontmatter {
   return {
-    type: t.okf_type ?? 'task',
+    type: t.okf_type || 'task',
     title: t.description,
     timestamp: isoOrFallback(t.updated_at), // see factFrontmatterV2 comment — deliberate back-compat duplication
     id: t.id,
@@ -140,9 +239,39 @@ function taskFrontmatterV2(t: WikiTask): OkfFrontmatter {
   };
 }
 
+/**
+ * §B8 (refinements 39/43): the v0.3 builders add extras, nested extras and
+ * the `stale_after` precision form on top of the v0.2 shape. Extras spread
+ * after the mapped keys (the golden-v3 key order), the freshness pair
+ * overrides the v0.2 date form in place, and the reserved `generated` slot
+ * rides only inside a `generated` the builder emits — a row with an actor
+ * never mints one from the slot alone.
+ */
+function factFrontmatterV3(f: WikiFact, emission: OkfExtraEmission): OkfFrontmatter {
+  return {
+    ...factFrontmatterV2(f),
+    ...staleAfterFrontmatterV3(f.stale_after, f.stale_after_raw),
+    ...(f.generated_by
+      ? { generated: { by: f.generated_by, at: isoOrFallback(f.updated_at), ...emission.generatedNested } }
+      : {}),
+    ...emission.extras,
+  };
+}
+
+function taskFrontmatterV3(t: WikiTask, emission: OkfExtraEmission): OkfFrontmatter {
+  return {
+    ...taskFrontmatterV2(t),
+    ...staleAfterFrontmatterV3(t.stale_after, t.stale_after_raw),
+    ...(t.generated_by
+      ? { generated: { by: t.generated_by, at: isoOrFallback(t.updated_at), ...emission.generatedNested } }
+      : {}),
+    ...emission.extras,
+  };
+}
+
 function factFrontmatterV1(f: WikiFact): OkfFrontmatter {
   return {
-    type: f.okf_type ?? 'fact',
+    type: f.okf_type || 'fact',
     title: f.title,
     tags: f.tags,
     timestamp: isoOrFallback(f.updated_at),
@@ -167,7 +296,7 @@ function factFrontmatterV1(f: WikiFact): OkfFrontmatter {
 
 function taskFrontmatterV1(t: WikiTask): OkfFrontmatter {
   return {
-    type: t.okf_type ?? 'task',
+    type: t.okf_type || 'task',
     title: t.description,
     timestamp: isoOrFallback(t.updated_at),
     id: t.id,
@@ -236,9 +365,10 @@ export function formatOkfBundle(
   options?: FormatOkfBundleOptions,
 ): { files: OkfFile[] } {
   const profile: OkfFormatProfile = options?.profile ?? DEFAULT_PROFILE;
-  const okfVersion = profile === 'llm-wiki/2' ? '0.2' : '0.1';
-  const factFm = profile === 'llm-wiki/2' ? factFrontmatterV2 : factFrontmatterV1;
-  const taskFm = profile === 'llm-wiki/2' ? taskFrontmatterV2 : taskFrontmatterV1;
+  const isV3 = profile === 'llm-wiki/3';
+  const okfVersion = profile === 'llm-wiki/1' ? '0.1' : profile === 'llm-wiki/2' ? '0.2' : '0.3';
+  const factFm = profile === 'llm-wiki/1' ? factFrontmatterV1 : factFrontmatterV2;
+  const taskFm = profile === 'llm-wiki/1' ? taskFrontmatterV1 : taskFrontmatterV2;
 
   const files: OkfFile[] = [];
   const rootEntries: OkfIndexEntry[] = [];
@@ -300,10 +430,21 @@ export function formatOkfBundle(
     for (const f of bundle.facts) {
       const factPath = `entities/${dir}/facts/${factIdToFilename.get(f.id)!}.md`;
       const factBody = appendRelatedSection(f.body, relatedLinksFor(factPath, f.id));
-      files.push({
-        path: factPath,
-        content: buildConceptDocument(factFm(f), factBody),
-      });
+      let content: string;
+      if (isV3) {
+        const emission = okfExtraEmission(f.okf_extra, FACT_MAPPED);
+        content = buildConceptDocument(
+          factFrontmatterV3(f, emission),
+          factBody,
+          // §A7/§B8: the stored raw lines go out verbatim, after the builder's
+          // keys; the option is omitted so an extras-free row keeps the exact
+          // pre-v0.3 bytes.
+          emission.rawBlocks.length > 0 ? { rawBlocks: emission.rawBlocks } : undefined,
+        );
+      } else {
+        content = buildConceptDocument(factFm(f), factBody);
+      }
+      files.push({ path: factPath, content });
     }
 
     const taskEntries: OkfIndexEntry[] = bundle.tasks.map(t => ({
@@ -313,10 +454,18 @@ export function formatOkfBundle(
     for (const t of bundle.tasks) {
       const taskPath = `entities/${dir}/tasks/${sanitizeConceptId(t.id)}.md`;
       const taskBody = appendRelatedSection('', relatedLinksFor(taskPath, t.id));
-      files.push({
-        path: taskPath,
-        content: buildConceptDocument(taskFm(t), taskBody),
-      });
+      let content: string;
+      if (isV3) {
+        const emission = okfExtraEmission(t.okf_extra, TASK_MAPPED);
+        content = buildConceptDocument(
+          taskFrontmatterV3(t, emission),
+          taskBody,
+          emission.rawBlocks.length > 0 ? { rawBlocks: emission.rawBlocks } : undefined,
+        );
+      } else {
+        content = buildConceptDocument(taskFm(t), taskBody);
+      }
+      files.push({ path: taskPath, content });
     }
 
     files.push({

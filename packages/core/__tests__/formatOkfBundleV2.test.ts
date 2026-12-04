@@ -37,16 +37,16 @@ const dump: MemoryDump = {
   entities: { demo: { facts: [factV2], tasks: [taskV2], events: [], edges: [], summary: 'Demo summary.' } },
 };
 
-describe('formatOkfBundle v0.2 (default)', () => {
+describe('formatOkfBundle v0.2 (explicit profile; the default flipped to llm-wiki/3 in v0.3)', () => {
   it('writes okf_version 0.2 and profile llm-wiki/2', () => {
-    const { files } = formatOkfBundle(dump);
+    const { files } = formatOkfBundle(dump, { profile: 'llm-wiki/2' });
     const root = files.find((f) => f.path === 'index.md')!;
     expect(root.content).toContain('okf_version: "0.2"');
     expect(root.content).toContain('profile: llm-wiki/2');
   });
 
   it('emits generated, verified, status, stale_after, sources, usage_window on facts', () => {
-    const { files } = formatOkfBundle(dump);
+    const { files } = formatOkfBundle(dump, { profile: 'llm-wiki/2' });
     const fact = files.find((f) => f.path.endsWith('facts/f1.md'))!;
     expect(fact.content).toContain('generated: { by: "reference_agent/gemini-2.5-pro"');
     expect(fact.content).toContain('status: stable');
@@ -58,20 +58,20 @@ describe('formatOkfBundle v0.2 (default)', () => {
   });
 
   it('emits status (lifecycle) AND execution_status on tasks', () => {
-    const { files } = formatOkfBundle(dump);
+    const { files } = formatOkfBundle(dump, { profile: 'llm-wiki/2' });
     const task = files.find((f) => f.path.endsWith('tasks/t1.md'))!;
     expect(task.content).toContain('status: stable');
     expect(task.content).toContain('execution_status: in_progress');
   });
 
   it('preserves footnote body verbatim (no synthesis)', () => {
-    const { files } = formatOkfBundle(dump);
+    const { files } = formatOkfBundle(dump, { profile: 'llm-wiki/2' });
     const fact = files.find((f) => f.path.endsWith('facts/f1.md'))!;
     expect(fact.content).toContain('[^a]: definition');
   });
 
   it('round-trips back to identical WikiFact/WikiTask fields', () => {
-    const { files } = formatOkfBundle(dump);
+    const { files } = formatOkfBundle(dump, { profile: 'llm-wiki/2' });
     const reimported = parseOkfBundle('demo', files);
     const f = reimported.entities.demo.facts.find((x) => x.id === 'f1')!;
     expect(f.lifecycle_status).toBe('stable');
@@ -82,6 +82,41 @@ describe('formatOkfBundle v0.2 (default)', () => {
     const t = reimported.entities.demo.tasks.find((x) => x.id === 't1')!;
     expect(t.lifecycle_status).toBe('stable');
     expect(t.status).toBe('in_progress'); // execution_status round-trip
+  });
+
+  it('output for a row with extras is unchanged (§B8 refinement 39: extras and raw lines are v0.3-only)', () => {
+    const extrasDump: MemoryDump = {
+      generatedAt: 1_700_000_000_000,
+      entities: {
+        demo: {
+          facts: [
+            {
+              ...factV2,
+              stale_after: null,
+              okf_extra: {
+                description: 'Domain notes.',
+                generated: { trace_id: 't-1' },
+                'x-llm-wiki-raw': { x_note: 'x_note: verbatim\n  indented' },
+              },
+              stale_after_raw: '2026-13-45',
+            } as WikiFact,
+          ],
+          tasks: [],
+          events: [],
+          edges: [],
+        },
+      },
+    };
+    const { files } = formatOkfBundle(extrasDump, { profile: 'llm-wiki/2' });
+    const factFile = files.find((f) => f.path.endsWith('facts/f1.md'))!;
+    // No extras keys, no raw blocks, no freshness pair (the raw column never
+    // rides /2 and the epoch is absent) — the pre-v0.3 bytes for this row.
+    expect(factFile.content).not.toContain('description: Domain notes.');
+    expect(factFile.content).not.toContain('x_note');
+    expect(factFile.content).not.toContain('x-llm-wiki-raw');
+    expect(factFile.content).not.toContain('trace_id');
+    expect(factFile.content).not.toContain('stale_after');
+    expect(factFile.content).not.toContain('2026-13-45');
   });
 });
 
