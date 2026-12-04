@@ -245,11 +245,13 @@ export class TaskRepository extends BaseRepository {
           okf_sources: parseJsonArray<NonNullable<WikiTask['okf_sources']>[number]>(existingRow.okf_sources, []),
           okf_verified: parseJsonArray<NonNullable<WikiTask['okf_verified']>[number]>(existingRow.okf_verified, []),
           okf_usage_window: parseJsonObject<NonNullable<WikiTask['okf_usage_window']>>(existingRow.okf_usage_window),
-          ...(existingRow.stale_after_raw != null ? { stale_after_raw: existingRow.stale_after_raw } : {}),
-          ...((() => {
-            const stored = parseJsonObject<Record<string, unknown>>(existingRow.okf_extra);
-            return stored ? { okf_extra: stored } : {};
-          })()),
+          // Always report the stored values, null when the column is NULL
+          // (review 2026-12-04): the conditional spreads left the caller's
+          // `task.stale_after_raw`/`task.okf_extra` in the payload when the
+          // stored column was NULL — publishing metadata the row does not
+          // contain, against the mirror rule the overlay exists for.
+          stale_after_raw: existingRow.stale_after_raw,
+          okf_extra: parseJsonObject<Record<string, unknown>>(existingRow.okf_extra),
           last_verified_at: existingRow.last_verified_at != null ? Number(existingRow.last_verified_at) : null,
           last_verified_by: existingRow.last_verified_by ?? null,
         }

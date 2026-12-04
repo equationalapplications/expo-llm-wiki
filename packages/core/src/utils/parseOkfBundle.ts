@@ -733,8 +733,13 @@ function frontmatterToTask(
   //   execution state (`execution_status` absent or not an execution value +
   //   an execution-valued `status`), the lifecycle is `stable` too; any other
   //   out-of-vocabulary value is stored raw (parseLifecycleStatus).
+  // String-and-membership, never String() coercion (review 2026-12-04):
+  // String(['done']) === 'done', so an array passed the old guard and was
+  // then assigned whole — an array riding `task.status`.
+  const isExecutionStatus = (v: unknown): v is WikiTask['status'] =>
+    typeof v === 'string' && TASK_STATUSES.has(v);
   const executionFromWire =
-    !TASK_STATUSES.has(String(executionRaw)) && TASK_STATUSES.has(String(lifecycleRaw));
+    !isExecutionStatus(executionRaw) && isExecutionStatus(lifecycleRaw);
   // §B8 (refinement 37): a `status` the parser could not read stores the
   // unknown string `unreadable` — not `stable` (§5.4). Under the v0.1 rule
   // the wire `status` is never a lifecycle value at all (refinement 34), so
@@ -765,14 +770,14 @@ function frontmatterToTask(
   //   or non-execution value falls back to an execution-valued wire `status`.
   let executionState: WikiTask['status'];
   if (usesV1StatusRule) {
-    executionState = TASK_STATUSES.has(String(lifecycleRaw))
-      ? (lifecycleRaw as WikiTask['status']) : 'pending';
+    executionState = isExecutionStatus(lifecycleRaw)
+      ? lifecycleRaw : 'pending';
   } else {
     // v0.2 (or unknown profile — best-effort per spec §6 "profile key unknown").
-    executionState = TASK_STATUSES.has(String(executionRaw))
-      ? (executionRaw as WikiTask['status'])
-      : TASK_STATUSES.has(String(lifecycleRaw))
-        ? (lifecycleRaw as WikiTask['status'])
+    executionState = isExecutionStatus(executionRaw)
+      ? executionRaw
+      : isExecutionStatus(lifecycleRaw)
+        ? lifecycleRaw
         : 'pending';
   }
 

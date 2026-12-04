@@ -195,6 +195,23 @@ describe('parseOkfBundle §B4 — task route on v0.2/v0.3 bundles', () => {
     });
   });
 
+  it('v0.2 task with array-valued status: ["done"] stores the compact JSON lifecycle, pending execution (review 2026-12-04)', () => {
+    // String(['done']) === 'done' passed the old guard and assigned the whole
+    // array to `task.status`; the string-and-membership guard routes the
+    // array through the out-of-vocabulary path instead.
+    expect(v2TaskWithStatus('---\nokf_version: 0.2\n---\n', ['done'])).toEqual({
+      lifecycle_status: '["done"]',
+      status: 'pending',
+    });
+  });
+
+  it('v0.2 task with an array-valued execution_status ignores it; the scalar wire status still wins', () => {
+    expect(v2TaskWithStatus('---\nokf_version: 0.2\n---\n', 'done', { execution_status: ['pending'] })).toEqual({
+      lifecycle_status: 'stable',
+      status: 'done',
+    });
+  });
+
   it('v0.2 task with execution_status present stores an execution-valued wire status raw', () => {
     // The fallback only consumes the wire `status` when `execution_status`
     // does not already provide one; otherwise `done` is just an

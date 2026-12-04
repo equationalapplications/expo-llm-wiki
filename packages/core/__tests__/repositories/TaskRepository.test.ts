@@ -185,6 +185,25 @@ describe('TaskRepository', () => {
       expect(outboxRows[0].operation).toBe('UPDATE');
     });
 
+    it('an existing-row update reports the stored (NULL) okf metadata in the payload, never caller values (review 2026-12-04)', async () => {
+      const task = makeTask({ id: 'task_meta' });
+      await db.withTransactionAsync(async () => {
+        await repo.upsert(task, db);
+      });
+      await db.runAsync(`DELETE FROM ${PREFIX}outbox`);
+
+      // The caller claims okf metadata the stored row does not carry (NULL columns).
+      const claimed = { ...task, description: 'Updated', okf_extra: { spoof: 'x' }, stale_after_raw: 'spoof' } as any;
+      await db.withTransactionAsync(async () => {
+        await repo.upsert(claimed, db);
+      });
+
+      const row = await db.getFirstAsync<any>(`SELECT payload FROM ${PREFIX}outbox WHERE operation = 'UPDATE'`);
+      const payload = JSON.parse(row!.payload) as Record<string, unknown>;
+      expect(payload.okf_extra).toBeNull();
+      expect(payload.stale_after_raw).toBeNull();
+    });
+
     it('upsert binds the updatedAt param as updated_at in place of its own clock read (§C5 shared write instant)', async () => {
       const T = 1_700_000_000_000;
       const task = makeTask({ id: 'task_shared_instant' });
