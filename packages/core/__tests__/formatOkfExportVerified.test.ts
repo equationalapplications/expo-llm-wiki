@@ -291,6 +291,19 @@ describe('#519 export keeps going on unserializable okf_verified elements', () =
     expect(reimported.entities.demo.facts[0].okf_verified).toEqual([tricky, GOOD]);
   });
 
+  it('a well-formed event with a depth-1 ctx survives the filter and round-trips (T3 c2 minor 2 — writer-regression guard)', () => {
+    // A valid §5.3 event: ctx is one nested mapping (depth 1, inside the
+    // budget). If a future writer change wrongly rejects valid events, the
+    // probe starts dropping them — this test fails in CI instead of the
+    // drops surfacing as okf_verified_corrupt_dropped warnings.
+    const withCtx = { by: 'human:dee', at: '2026-01-04T00:00:00.000Z', ctx: { a: 1 } };
+    const dump = dumpOf([fact({ okf_verified: [withCtx] })]);
+    const { files } = formatOkfBundle(dump);
+    const reimported = parseOkfBundle('demo', files);
+    expect(reimported.entities.demo.facts[0].okf_verified).toEqual([withCtx]);
+    expect(reimported.okf_parse_report?.droppedValues ?? []).toEqual([]);
+  });
+
   it('writer/parser fidelity boundary: exotic keys and apostrophes inside a kept element (T4 c1 m1 — reproduced)', () => {
     // REPRODUCED (T4 c1 m1): the writer accepts a key holding `,` and a
     // flow value holding an apostrophe; the parser's splitFlowEntries then

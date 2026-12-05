@@ -343,12 +343,17 @@ TS-only.
    payloads inside otherwise-well-formed elements (e.g. a `NaN` value),
    and writer-accepted flow values/keys the parser then rejects
    (reproduced; follow-up **#521**), are the writer's general fidelity
-   domain, not this lane's.
+   domain, not this lane's. Same scoping for non-plain-data objects at
+   depth 1 (a `Date`, `Map`, `Set`, or class instance passes the #510
+   predicate and serializes through `Object.entries` as `{}` silently) —
+   also filed under **#521** (T3 c2 minor 1: scoped out explicitly).
 6. **v2 profile**: the same fact exports under `llm-wiki/2` with the same
    filter and a clean parse (the v2 builder shares the `:235` path).
 7. **Clean dump regression**: an all-clean dump emits zero diagnostics and
-   byte-identical output to today (no behavior change for well-formed
-   rows).
+   is byte-identical with and without `onDiagnostic`; format-level
+   conformance for well-formed rows is covered by the existing V2/V3
+   suites (a golden snapshot of a clean file was judged unnecessary —
+   T3 c2 minor 3).
 8. **No-callback path**: omitting `onDiagnostic` still exports cleanly
    (filtering is unconditional; the callback only reports).
 9. **Return receipt (owner pin, 2026-12-05)**: `droppedVerified` is always
