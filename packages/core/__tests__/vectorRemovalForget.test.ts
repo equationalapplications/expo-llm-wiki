@@ -120,11 +120,19 @@ describe('forget on the ledger', () => {
       () => null,
       (e) => e,
     );
+    // Flush the forget pipeline's microtasks FIRST so the deletion-hook
+    // deadline and the hook's sleep register at fake-clock 0 before the
+    // clock moves. The count pins the race is fully wired (deadline + sleep
+    // = 2); without it, a pipeline that never reached the deadline would
+    // hang the await below until the test timeout instead of failing here.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(2);
     // Advance exactly to the deletion-hook deadline: the timeout rejects
     // while the hook's 200ms sleep is still pending, so the timeout is the
     // race winner by construction — with fake timers, clock order is
     // deterministic regardless of host speed.
     await vi.advanceTimersByTimeAsync(20);
+    expect(vi.getTimerCount()).toBe(1); // deadline fired; the sleep remains
     const err: any = await forgetPromise;
     // Flush the hook's still-pending 200ms sleep so no real-timer work
     // leaks past the test.
