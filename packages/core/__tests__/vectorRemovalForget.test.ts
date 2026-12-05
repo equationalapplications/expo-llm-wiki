@@ -93,27 +93,24 @@ describe('forget on the ledger', () => {
     expect(t.calls.map((c) => c.factId)).toEqual(['mine']);
   });
 
-  // #515: this race was flaky on real timers. The timeout wins the race
-  // itself even under load (Node fires expired timers in expiry order), but
-  // callFor (VectorRemovalService.callFor) budgets left() = end -
-  // Date.now() and passes it to the hook — a millisecond tickover between
-  // the two reads handed the hook a 19ms deadline, the error message read
-  // "timed out after 19ms", and the /after 20ms/ assertion failed on a
-  // loaded runner (CI run 47527276797, 1 of 3779; the runner's exact
-  // message is no longer retrievable — mechanism verified in source).
-  // Fake timers freeze Date.now(), so the budget is exactly 20ms and the
-  // whole outcome is forced by clock order. (Sibling audit: no other test
-  // in this file depends on a timer deadline — the rest settle their hooks
-  // via immediate microtask resolutions or rejections.)
+  // #515: the timeout must win while the hook's sleep is still pending.
+  // Real timers made the message assertion flaky: callFor budgets
+  // left() = end - Date.now(), so a millisecond tickover could hand the
+  // hook a 19ms deadline, and the /after 20ms/ match below would fail on a
+  // loaded runner. Fake timers freeze Date.now(), pinning the budget at
+  // exactly 20ms and forcing the winner by clock order. (Sibling audit: no
+  // other test in this file depends on a timer deadline.)
   afterEach(() => {
     vi.useRealTimers();
   });
 
   it('the timeout message wins over a rejection', async () => {
+    let hookSleepSettled = false;
     const t = await make(
       async (c) => {
         if (c.factId === 'a') throw new Error('nope');
         await new Promise((r) => setTimeout(r, 200));
+        hookSleepSettled = true;
       },
       { deletionHookTimeoutMs: 20 },
     );
@@ -123,23 +120,22 @@ describe('forget on the ledger', () => {
       () => null,
       (e) => e,
     );
-    // Flush the forget pipeline's microtasks FIRST so the deletion-hook
-    // deadline and the hook's sleep register at fake-clock 0 before the
-    // clock moves. The count pins the race is fully wired (deadline + sleep
-    // = 2); without it, a pipeline that never reached the deadline would
-    // hang the await below until the test timeout instead of failing here.
+    // Flush the forget pipeline's microtasks so both hooks have been
+    // invoked (b's 20ms deadline + its 200ms sleep armed) before the clock
+    // moves — otherwise the advance below fires nothing and the await
+    // stalls until the test timeout instead of failing here.
     await vi.advanceTimersByTimeAsync(0);
-    expect(vi.getTimerCount()).toBe(2);
+    expect(t.calls.map((c) => c.factId)).toContain('b');
     // Advance exactly to the deletion-hook deadline: the timeout rejects
-    // while the hook's 200ms sleep is still pending, so the timeout is the
-    // race winner by construction — with fake timers, clock order is
-    // deterministic regardless of host speed.
+    // while the hook's sleep is still pending — the winner is forced by
+    // clock order, not host speed.
     await vi.advanceTimersByTimeAsync(20);
-    expect(vi.getTimerCount()).toBe(1); // deadline fired; the sleep remains
+    expect(hookSleepSettled).toBe(false);
     const err: any = await forgetPromise;
-    // Flush the hook's still-pending 200ms sleep so no real-timer work
+    // Flush the hook's still-pending 200ms sleep so no fake-timer work
     // leaks past the test.
     await vi.advanceTimersByTimeAsync(200);
+    expect(hookSleepSettled).toBe(true);
     expect(err).toBeInstanceOf(WikiExternalDeletionError);
     expect(err.timedOut).toBe(true);
     expect(err.message).toMatch(/^forget\(e1\/b\) failed: onEmbeddingPersisted timed out after 20ms/);
