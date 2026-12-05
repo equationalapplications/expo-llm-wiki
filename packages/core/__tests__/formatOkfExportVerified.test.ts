@@ -312,6 +312,21 @@ describe('#519 export keeps going on unserializable okf_verified elements', () =
     expect(reimported.entities.demo.facts[0].id).toBe('f1');
   });
 
+  it('a throwing onDiagnostic handler cannot abort the export (receipt is unconditional, T4 c3 minor 7)', () => {
+    const dump = dumpOf([fact({ okf_verified: [GOOD, ...BAD] })]);
+    const result = formatOkfBundle(dump, {
+      onDiagnostic: () => {
+        throw new Error('host handler bug');
+      },
+    });
+    expect(result.files.length).toBeGreaterThan(0);
+    expect(result.droppedVerified).toEqual([{ entityId: 'demo', factId: 'f1', count: 4 }]);
+    // ...and the bytes are unaffected: the throw was contained, not eaten
+    // into the output.
+    const without = formatOkfBundle(dump);
+    expect(result.files).toEqual(without.files);
+  });
+
   it('the llm-wiki/1 profile stays untouched: no diagnostics, no verified key', () => {
     const dump = dumpOf([fact({ okf_verified: [GOOD, ...BAD] })]);
     const diagnostics: WikiDiagnostic[] = [];

@@ -481,6 +481,11 @@ function exportSanitizedVerified(
       // `verified` value ignores `type` (frontmatter.ts:96-139); the
       // comment keeps a future type-dependent writer rule from drifting
       // (T4 c2 minor 6 — same probe serves task rows).
+      // NOTE: this catch is deliberately TOTAL (T4 c3 minor 8): any
+      // writer exception — not only the depth bound — marks the element
+      // unexportable and drops it with a diagnostic. The probe cannot
+      // distinguish writer bugs from contract violations; err on the side
+      // of keeping the export alive.
       serializeFrontmatter({
         type: 'fact',
         id: 'probe',

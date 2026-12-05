@@ -3,13 +3,14 @@
 **Status:** Implemented (2026-12-05, PR #520). Owner ruling recorded in
 §2.2 (2026-12-05, thread 1578057465407213717, message `1578851279340577000`);
 owner spec pass folded two accuracy/contract fixes (§3.4 callback type +
-hydration, §6 importDump premise). Ladder: independent reviewer PASS;
-T1.5 converged (r1/r3 nits + r2 MAJOR folded); T3 Opus cycle 1 no
-blocker/major, nits folded; T4 Fable cycle 1 APPROVE WITH CHANGES (M1
-wording + minors folded, follow-ups #521/#522 filed) and cycle 2 delta
-minors folded — M1's standing owner call (opt-in reporting vs an additive
-return field) is recorded in the spec intent check and rides the merge
-ask. Merge held for the owner's final word.
+hydration, §6 importDump premise). M1 (T4 cycle 2) is RESOLVED by the
+owner's `droppedVerified` receipt ruling (§3.6, message
+`1578880855412056299`) — nothing rides the merge ask. Ladder: independent
+reviewer PASS; T1.5 converged (r1/r3 nits + r2 MAJOR folded); T3 Opus
+cycle 1 no blocker/major, nits folded; T4 Fable cycle 1 APPROVE WITH
+CHANGES (folded; follow-ups #521/#522 filed), cycle 2 minors folded,
+cycle 3 APPROVE WITH NITS (nits folded) — converged. Merge held for the
+owner's final word.
 
 **Date:** 2026-12-05
 **Issue:** #519. Follow-up from PR #518 (merged `6aa957bb`, closes #513);
@@ -218,12 +219,13 @@ no `exportDump`-to-files convenience to auto-wire. Hosts pass their
 existing `(d: WikiDiagnostic) => void` handler directly:
 
 ```ts
-const { files } = formatOkfBundle(dump, { onDiagnostic }); // same handler as engine options
+const { files, droppedVerified } = formatOkfBundle(dump, { onDiagnostic });
 ```
 
 The formatter emits through the callback when present; without it, export
-still keeps going (the drops are filtered regardless — the callback only
-controls reporting). The docs' practical-router example already routes by
+still keeps going (the drops are filtered regardless — the callback
+controls only the hydrated diagnostic stream; §3.6's receipt reports
+unconditionally). The docs' practical-router example already routes by
 `code`/`severity`, and §8 adds this pass-through snippet to the export
 guidance.
 
@@ -277,7 +279,7 @@ stays as ruled; `{ files }` destructuring callers are unaffected
 
 - `packages/core/src/utils/formatOkfBundle.ts` — export sanitize pass,
   `onDiagnostic` option, `droppedVerified` return receipt, emission at
-  both `:235` and `:271` paths.
+  the fact and task `verified` paths.
 - `packages/core/src/index.ts` — the `OkfVerifiedDropReceipt` type export.
 - `packages/core/src/utils/diagnostics.ts` — the fixed message template
   generalized to name all three surfaces (§3.3).
@@ -290,8 +292,9 @@ stays as ruled; `{ files }` destructuring callers are unaffected
 - `apps/docs/src/content/docs/guides/diagnostics.md` — §8.
 - `apps/docs/src/content/docs/guides/okf.md` — the `onDiagnostic`
   pass-through example in the export guide (T3 minor 2).
-- `apps/docs/src/content/docs/concepts/trust-and-provenance.md` — the
-  export sentence, if it repeats the verbatim claim (impl verifies).
+- `apps/docs/src/content/docs/concepts/trust-and-provenance.md` — checked:
+  carries no verbatim-export claim, no change needed (closed, T4 c3
+  item 9's `okf-profile.md` does not exist in the docs tree).
 - `specs/okf-verified-export-depth/spec.md` — this spec.
 - `specs/okf-verified-read-surface/spec.md` — one-line supersession note
   on the export half (T4 c1 m5).
@@ -337,8 +340,10 @@ TS-only.
    `okf_verified` equals `[validEntry]`. Scope note: the guarantee covers
    the #519 element-shape contract — contract-violating elements are
    excluded, kept plain-object elements round-trip. Exotic scalar
-   payloads inside otherwise-well-formed elements (e.g. a `NaN` value) are
-   the frontmatter writer's general fidelity domain, not this lane's.
+   payloads inside otherwise-well-formed elements (e.g. a `NaN` value),
+   and writer-accepted flow values/keys the parser then rejects
+   (reproduced; follow-up **#521**), are the writer's general fidelity
+   domain, not this lane's.
 6. **v2 profile**: the same fact exports under `llm-wiki/2` with the same
    filter and a clean parse (the v2 builder shares the `:235` path).
 7. **Clean dump regression**: an all-clean dump emits zero diagnostics and

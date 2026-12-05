@@ -74,9 +74,9 @@ describe('formatOkfBundle', () => {
     expect(factFile.content).not.toContain('verified: [ null');
     expect(factDiagnostics.map(d => d.detail)).toEqual([{ factId: 'fact_aaa', count: 1 }]);
 
-    // T3 delta cycle 3 minor 3 carried over: the task emission (`:284`
-    // in the #520 head) is a separate code path — pin it too, so a filter
-    // added only on the fact side fails.
+    // T3 delta cycle 3 minor 3 carried over: the task emission is a
+    // separate code path (the taskFrontmatterV2 `verified` key) — pin it
+    // too, so a filter added only on the fact side fails.
     const taskDiagnostics: WikiDiagnostic[] = [];
     const task = makeTask({
       okf_verified: [null, { by: 'human:bob', at: '1970-01-01T00:00:02.000Z' }],

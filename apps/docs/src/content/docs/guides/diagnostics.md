@@ -137,10 +137,13 @@ One more export-time consequence: a dropped event is gone from the
 restored row's verification history, so a dropped `human:*` event can
 lower a re-imported row's trust tier (for example `human-reviewed` →
 `unverified`) — the safe direction, and reported by the same diagnostic.
-And an element that survives the export filter can still lose the whole
-`verified` list at parse when its strings hold characters the writer does
-not quote — see
+Two fidelity notes: an element that survives the export filter can still
+lose the whole `verified` list at parse when its strings hold characters
+the writer does not quote — see
 [#521](https://github.com/equationalapplications/expo-llm-wiki/issues/521).
+And a stored **bare-object** `okf_verified` (a single event, not a list —
+a hand-built dump can hold one) was silently omitted by exports before
+#519 and is now wrapped to a one-element list and emitted.
 
 The one remaining exception is by design:
 
