@@ -498,4 +498,21 @@ describe('EntryRepository OKF v0.3 columns (specs/okf-v03 §F, §B11)', () => {
     expect(byId.get('c_arr')?.trustTier).toBe('unverified');
     expect(byId.get('c_scalar')?.trustTier).toBe('unverified');
   });
+
+  it('#513: a corrupt okf_verified element reads back RAW on the DTO (keep-raw contract)', async () => {
+    // Owner ruling 2026-12-05 (specs/okf-verified-read-surface §2.2): reads
+    // return the stored list verbatim — no read-time stripping. The corrupt
+    // element rides the DTO typed as OkfVerifiedEntry; consumers filter with
+    // the #510 plain-object rule (v !== null && typeof v === 'object' &&
+    // !Array.isArray(v)). Stripping here would silently drop the element on
+    // every bundle export (INTENT rule 6).
+    const stored = [null, { by: 'human:bob', at: '1970-01-01T00:00:02.000Z' }];
+    const base = `INSERT INTO llm_wiki_entries (id, entity_id, title, body, tags, confidence, source_type, created_at, updated_at, access_count, okf_verified)
+      VALUES (?, 'e_g', 'T', 'B', '[]', 'certain', 'user_stated', 1000, 2000, 0, ?)`;
+    await db.runAsync(base, ['raw_mix', JSON.stringify(stored)]);
+
+    const [fact] = await repo.findByIds(['raw_mix']);
+    expect(fact?.okf_verified).toEqual(stored);
+    expect(fact?.okf_verified?.[0]).toBeNull();
+  });
 });

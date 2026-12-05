@@ -674,7 +674,16 @@ export interface WikiFact {
   generated_by?: string | null;
   /** Full list of OKF v0.2 sources (provenance). */
   okf_sources?: OkfSource[];
-  /** Chronological list of verification events. */
+  /**
+   * Chronological list of verification events.
+   *
+   * #513 contract: elements are STORED AND READ RAW. Rows written before the
+   * #510 write guards (or by a non-engine writer) can still hold corrupt
+   * (non-object) elements wearing this entry type. The trust helpers
+   * (`deriveTrustTier`, `latestVerified`) ignore corrupt elements, but a
+   * host that touches elements directly must apply the #510 plain-object
+   * rule itself: `v !== null && typeof v === 'object' && !Array.isArray(v)`.
+   */
   okf_verified?: OkfVerifiedEntry[];
   /** Sibling-of-sources usage window object. */
   okf_usage_window?: OkfSourceUsageWindow | null;
@@ -764,6 +773,14 @@ export interface WikiTask {
   stale_after?: number | null;
   generated_by?: string | null;
   okf_sources?: OkfSource[];
+  /**
+   * Mirrors {@link WikiFact.okf_verified}: elements are STORED AND READ RAW.
+   * Rows written before the #510 write guards (or by a non-engine writer) can
+   * still hold corrupt (non-object) elements wearing this entry type; the
+   * trust helpers ignore them. A host touching elements directly must apply
+   * the #510 plain-object rule itself:
+   * `v !== null && typeof v === 'object' && !Array.isArray(v)`.
+   */
   okf_verified?: OkfVerifiedEntry[];
   okf_usage_window?: OkfSourceUsageWindow | null;
   /** Mirrors {@link WikiFact.stale_after_raw} (specs/okf-v03 §B3). */
