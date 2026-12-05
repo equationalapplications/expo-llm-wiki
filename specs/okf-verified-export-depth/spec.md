@@ -10,14 +10,19 @@ without another spec stop. Merge is held for the owner's final word.
 **Issue:** #519. Follow-up from PR #518 (merged `6aa957bb`, closes #513);
 filed by T4 Fable cycle 1 m2 on that PR.
 
-**Intent check:** Rule 6 ("Honest reporting") is satisfied by the
-diagnostic — the export now drops contract-violating elements, but never
-silently: each drop is reported with the row identity and a count, and the
-message template is content-free per the detail-field contract. Rule 13
-("clean portability") is the ruling's own stated ground: one foreign-written
-row must not brick a vault backup/export. No `INTENT.md` amendment is
-needed: unlike the rejected read-path option in the #513 spec, this drop
-path carries a diagnostic, so no new silent-drop surface is created.
+**Intent check:** Rule 6 ("Honest reporting") is satisfied on the export
+surface through the diagnostic — a contract-violating element is omitted
+and reported with the row identity and a count, content-free per the
+detail-field contract, **when the export call carries `onDiagnostic`**.
+Reporting on the formatter is opt-in by the owner-reviewed §3.4 shape
+(the formatter has no engine access; this mirrors every other
+`formatOkfBundle` option): the bare `formatOkfBundle(dump)` call omits
+without reporting. Whether opt-in reporting fully satisfies rule 6 —
+versus an additive return field in the style of `parseOkfBundle`'s
+`dropped_pointer_values` — is an owner call recorded at the merge ask
+(T4 Fable cycle 1, M1). Rule 13 ("clean portability") is the ruling's own
+stated ground: one foreign-written row must not brick a vault
+backup/export. No `INTENT.md` amendment is made in this lane.
 
 ## 1. Problem
 
@@ -87,8 +92,10 @@ Three owner directives for the spec, and where each is answered:
    the filter covers `:235` and `:271` via one shared sanitize pass, and
    catches every element that violates the writer contract *or* the OKF
    element contract (over-nested objects, nested arrays, `null`,
-   primitives), so no bad element can crash export or emit unparseable OKF
-   output.
+   primitives), so no bad element can crash export. Kept elements
+   serialize through the real writer; writer/parser fidelity for exotic
+   string payloads inside them is the writer's general domain (§7.5,
+   follow-up #521).
 2. **Diagnostic shape & semver** — answered in §3.3/§3.4: reuse
    `okf_verified_corrupt_dropped`; the export surface rides
    `operation: 'exportDump'`, so no new code and no new detail field.
@@ -250,15 +257,22 @@ failures than before.
 
 - `packages/core/src/utils/formatOkfBundle.ts` — export sanitize pass,
   `onDiagnostic` option, emission at both `:235` and `:271` paths.
+- `packages/core/src/utils/diagnostics.ts` — the fixed message template
+  generalized to name all three surfaces (§3.3).
+- `packages/core/__tests__/formatOkfExportVerified.test.ts` — the §7 pins.
+- `packages/core/__tests__/formatOkfBundle.test.ts` — the superseded #513
+  keep-raw export pin, rewritten to the new contract (§3.3).
 - `packages/core/src/types.ts` — no change expected
   (`WikiDiagnosticDetail` and both unions already carry what §3.3 needs);
   touched only if the impl proves otherwise.
-- `packages/core/__tests__/formatOkfBundleV3.test.ts` (or a sibling
-  `formatOkfExportVerified.test.ts`) — the §7 pins.
 - `apps/docs/src/content/docs/guides/diagnostics.md` — §8.
+- `apps/docs/src/content/docs/guides/okf.md` — the `onDiagnostic`
+  pass-through example in the export guide (T3 minor 2).
 - `apps/docs/src/content/docs/concepts/trust-and-provenance.md` — the
   export sentence, if it repeats the verbatim claim (impl verifies).
 - `specs/okf-verified-export-depth/spec.md` — this spec.
+- `specs/okf-verified-read-surface/spec.md` — one-line supersession note
+  on the export half (T4 c1 m5).
 
 ## 6. Import-parity note
 

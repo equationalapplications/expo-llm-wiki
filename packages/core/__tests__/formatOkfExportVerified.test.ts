@@ -169,7 +169,35 @@ describe('#519 export keeps going on unserializable okf_verified elements', () =
     expect(reimported.entities.demo.facts[0].okf_verified).toEqual([GOOD]);
   });
 
-  it('a clean dump emits zero diagnostics and byte-identical output', () => {
+  it('attributes each drop diagnostic to its own entity (multi-entity dump, T4 c1 m7)', () => {
+    const dump = {
+      generatedAt: 1_700_000_000_000,
+      entities: {
+        alpha: {
+          facts: [fact({ id: 'fa', entity_id: 'alpha', okf_verified: [GOOD, null] })],
+          tasks: [],
+          events: [],
+          edges: [],
+        },
+        beta: {
+          facts: [fact({ id: 'fb', entity_id: 'beta', okf_verified: [null] })],
+          tasks: [],
+          events: [],
+          edges: [],
+        },
+      },
+    } as unknown as MemoryDump;
+    const diagnostics: WikiDiagnostic[] = [];
+    const { files } = formatOkfBundle(dump, { onDiagnostic: (d) => diagnostics.push(d) });
+    expect(diagnostics.map((d) => [d.entityId, d.detail])).toEqual([
+      ['alpha', { factId: 'fa', count: 1 }],
+      ['beta', { factId: 'fb', count: 1 }],
+    ]);
+    // Both entities still export, bad elements omitted per row.
+    expect(files.filter((f) => f.path.includes('/facts/')).length).toBe(2);
+  });
+
+  it('callback-independence: onDiagnostic changes no bytes of the output', () => {
     const dump = dumpOf(
       [fact({ okf_verified: [GOOD] })],
       [task({ okf_verified: [{ by: 'human:cara', at: '2026-01-03T00:00:00.000Z' }] })],
@@ -221,6 +249,24 @@ describe('#519 export keeps going on unserializable okf_verified elements', () =
     const { files } = formatOkfBundle(dump);
     const reimported = parseOkfBundle('demo', files);
     expect(reimported.entities.demo.facts[0].okf_verified).toEqual([tricky, GOOD]);
+  });
+
+  it('writer/parser fidelity boundary: exotic keys and apostrophes inside a kept element (T4 c1 m1 — reproduced)', () => {
+    // REPRODUCED (T4 c1 m1): the writer accepts a key holding `,` and a
+    // flow value holding an apostrophe; the parser's splitFlowEntries then
+    // rejects the whole `verified` value on re-import (reported through the
+    // parse report, no throw). The probe proves WRITER acceptance only —
+    // the round-trip fidelity of exotic shapes is the writer's general
+    // domain and is filed as a follow-up issue (`sources` shares the path).
+    // This test pins the current boundary so a writer fix shows up here.
+    const exotic = { by: 'human:bob', at: '2026-01-01T00:00:00.000Z', note: "Bob's review", 'a,b': 1 };
+    const dump = dumpOf([fact({ okf_verified: [exotic] })]);
+    const { files } = formatOkfBundle(dump);
+    expect(() => parseOkfBundle('demo', files)).not.toThrow();
+    const reimported = parseOkfBundle('demo', files);
+    // The exotic element does not survive the parser today (follow-up issue);
+    // the row itself still round-trips.
+    expect(reimported.entities.demo.facts[0].id).toBe('f1');
   });
 
   it('the llm-wiki/1 profile stays untouched: no diagnostics, no verified key', () => {

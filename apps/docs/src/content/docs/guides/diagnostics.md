@@ -66,7 +66,7 @@ const wiki = createWiki(db, {
 | `derived_events_invalid` | A dump import met a malformed `derived_events` value and stored null (`detail.factId` only; OKF frontmatter reports it through `dropped_pointer_values` with the reason `derived_events_malformed`) |
 | `source_pointer_invalid` | A dump import met a malformed source pointer value and stored a null pointer (OKF frontmatter reports malformed pointers differently: check `dropped_pointer_values` on the `parseOkfBundle` result) |
 | `okf_extra_invalid` (`warn`) | `importDump` met a malformed or oversized `okf_extra` and stored null, or dropped one raw-block entry no parse could have produced (`detail.factId` or `detail.taskId`, plus `detail.reason`: `not_object`, `too_large`, `not_serializable`, `raw_block_invalid` — ids and a slug, never the value). Unmapped OKF frontmatter keys report through `okf_parse_report.droppedValues` instead |
-| `okf_verified_corrupt_dropped` (`warn`) | Corrupt (non-object) or unserializable `okf_verified` elements were dropped under the #510 plain-object rule instead of being persisted or exported: on `importDump` from a dump's fact or task row, on `write` when an append filters the caller's batch or rewrites stored history over corrupt elements, and on `formatOkfBundle` export (#519) when a stored element violates the export contract — a non-plain-object entry, or one nested past the OKF §2.6 one-level bound, which the frontmatter writer rejects. On export the element is omitted from that row's wire `verified` list and the export keeps going (`operation: 'exportDump'`; `detail.factId` or `detail.taskId` names the row; `detail.count` aggregates; ids and a count, never the values). Accepted bounds: two concurrent appends on one corrupt row can double-report the same stored drops, and a drop appended inside a **host-owned transaction that later rolls back** stays delivered — the engine cannot see the host's rollback; only engine-owned transactions (e.g. `promoteDraft`) suppress delivery on rollback |
+| `okf_verified_corrupt_dropped` (`warn`) | `okf_verified` elements that violate the element contract were dropped instead of being persisted or exported — a non-object entry under the #510 plain-object rule, or (on export only) a plain object nested past the OKF §2.6 one-level bound: on `importDump` from a dump's fact or task row, on `write` when an append filters the caller's batch or rewrites stored history over corrupt elements, and on `formatOkfBundle` export (#519). On export the element is omitted from that row's wire `verified` list and the export keeps going (`operation: 'exportDump'`; `detail.factId` or `detail.taskId` names the row; `detail.count` aggregates; ids and a count, never the values). Accepted bounds: two concurrent appends on one corrupt row can double-report the same stored drops, and a drop appended inside a **host-owned transaction that later rolls back** stays delivered — the engine cannot see the host's rollback; only engine-owned transactions (e.g. `promoteDraft`) suppress delivery on rollback |
 | `okf_bundle_metadata_invalid` (`warn`) | `importDump` met a malformed or oversized root-index metadata record and treated it as absent (a replace-mode import then deletes the stored key), or dropped one raw-block entry no parse could have produced (`detail.reason`; same slugs) |
 | `llm_usage` | Token usage per LLM call (requires `config.reportLlmUsage: true`) |
 | `read_budget` | How many facts a `tokenBudget` read packed |
@@ -112,17 +112,28 @@ but it runs when entries are written or parsed, never on a repository read:
 `last_verified_at` and
 `last_verified_by` are stored columns, and a row written by a non-engine
 writer can carry values that disagree with the entries in the list.
-Nothing is stripped at read time. Exports re-emit the stored list
-verbatim **except** for the #519 export filter: an element that violates
-the OKF element contract (a `null`, primitive, or array entry) or is
-nested past the §2.6 one-level bound is omitted from that row's exported
-`verified` list, the export keeps going, and the engine fires
-`okf_verified_corrupt_dropped` (see the table above) so no drop is ever
-silent. Hand the export your `onDiagnostic` handler to see the drops:
+Nothing is stripped at read time. Exports re-emit the stored `verified`
+list verbatim **except** for the #519 export filter (scoped to
+`verified` — a stored `sources` or `usage_window` entry that the writer
+rejects still fails the export; tracked in
+[#522](https://github.com/equationalapplications/expo-llm-wiki/issues/522)):
+an element that violates the OKF element contract (a `null`, primitive, or
+array entry) or is nested past the §2.6 one-level bound is omitted from
+that row's exported `verified` list, and the export keeps going. The drop
+is reported through `okf_verified_corrupt_dropped` (see the table above)
+**when the export call carries your `onDiagnostic` handler** — the
+formatter has no engine access, so the bare `formatOkfBundle(dump)` call
+omits without reporting:
 
 ```ts
+// Pass the callback so export drops are reported:
 const { files } = formatOkfBundle(dump, { onDiagnostic }); // same handler as engine options
 ```
+
+One more export-time consequence: a dropped event is gone from the
+restored row's verification history, so a dropped `human:*` event can
+lower a re-imported row's trust tier (for example `human-reviewed` →
+`unverified`) — the safe direction, and reported by the same diagnostic.
 
 The one remaining exception is by design:
 

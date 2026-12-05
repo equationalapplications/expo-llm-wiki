@@ -16,7 +16,10 @@ v0.1 (`llm-wiki/1`) and older bundles.
 import { formatOkfBundle } from '@equationalapplications/core-llm-wiki';
 
 const dump = await wiki.exportDump(['user-123']);
-const { files } = formatOkfBundle(dump);
+// Pass your engine onDiagnostic handler (WikiOptions.onDiagnostic) so
+// export drops are reported
+// (`okf_verified_corrupt_dropped`, one per offending row, ids + count):
+const { files } = formatOkfBundle(dump, { onDiagnostic });
 // files: Array<{ path: string; content: string }>
 // e.g. { path: 'entities/user-123/facts/fact_abc.md', content: '---\n…' }
 

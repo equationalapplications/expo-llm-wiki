@@ -549,6 +549,12 @@ export function formatOkfBundle(
         ? carried[0]
         : undefined;
 
+  // #519: the diagnostic target is built ONCE per export (hoisted above
+  // the entity loop, T4 c1 m2): emitDiagnostic dedups its non-function-hook
+  // warning per options object, so a per-entity literal would fire the
+  // warning once per offending entity instead of once per export.
+  const diagnosticTarget: DiagnosticTarget = { onDiagnostic: options?.onDiagnostic };
+
   for (const [entityId, bundle] of Object.entries(dump.entities)) {
     const dir = sanitizeForFilename(entityId);
     // #519: drop contract-violating `okf_verified` elements up front, per
@@ -557,9 +563,6 @@ export function formatOkfBundle(
     // llm-wiki/1 profile omits `verified` from the wire entirely (by
     // design), so there is nothing to drop or report there — the pass is
     // skipped and v1 behaves exactly as before, diagnostics included.
-    // The diagnostic target is built once per export so emitDiagnostic's
-    // non-function-hook warning fires once, not once per row (T3 minor 1).
-    const diagnosticTarget: DiagnosticTarget = { onDiagnostic: options?.onDiagnostic };
     const { facts, tasks } =
       profile === 'llm-wiki/1'
         ? bundle

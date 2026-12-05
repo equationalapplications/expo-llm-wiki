@@ -4,6 +4,12 @@
 §2.2: option (b); no predicate export; the predicate rides the docs inline.
 Core suite 283 files / 3809 tests green at the fold head; typecheck exit 0.
 
+**Superseded in part (2026-12-05):** the EXPORT half of premise 5 below —
+"exports re-emit the stored list verbatim" — is superseded by
+`specs/okf-verified-export-depth` (#519, PR #520, owner ruling option 1):
+the export now omits contract-violating `okf_verified` elements with a
+diagnostic. The keep-raw READ DTO ruling in §2.2 stands untouched.
+
 **Review history:** T1.5 Haiku r1 ($0.0091, REQUEST CHANGES → folded) + delta
 r2 ($0.0044, all resolved); T3 Opus delta cycle 2 ($0.36, APPROVE WITH NITS,
 4 nits folded in `ab9e337d`); T4 Fable cycle 1 ($1.96, APPROVE WITH NITS,
