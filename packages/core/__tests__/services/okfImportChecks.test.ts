@@ -112,6 +112,38 @@ describe('importDump okf field checks (§B12)', () => {
 
   const okfDiagnostics = () => diagnostics.filter((d) => d.code === 'okf_extra_invalid' || d.code === 'okf_bundle_metadata_invalid');
 
+  describe('okf_verified sanitization (#510)', () => {
+    it('drops corrupt elements, persists the sanitized list, and emits one diagnostic per record', async () => {
+      await importExportService.importDump(dumpWith([
+        fact('f1', { okf_verified: [null, 42, { by: 'human:x', at: '2026-01-01T00:00:00Z' }, []] }),
+      ]));
+      const upserted = mockEntryRepo.upsertForImport.mock.calls[0][0];
+      expect(upserted.okf_verified).toEqual([{ by: 'human:x', at: '2026-01-01T00:00:00Z' }]);
+      expect(upserted.last_verified_by).toBe('human:x');
+      const hits = diagnostics.filter((d) => d.code === 'okf_verified_corrupt_dropped');
+      expect(hits).toHaveLength(1);
+      expect(hits[0].detail).toEqual({ factId: 'f1', dropped: 3 });
+    });
+
+    it('emits nothing when the list is already clean (no spurious diagnostics)', async () => {
+      await importExportService.importDump(dumpWith([
+        fact('f1', { okf_verified: [{ by: 'human:x', at: '2026-01-01T00:00:00Z' }] }),
+      ]));
+      expect(diagnostics.filter((d) => d.code === 'okf_verified_corrupt_dropped')).toHaveLength(0);
+    });
+
+    it('mirrors the fact-branch diagnostic on the task branch', async () => {
+      await importExportService.importDump(dumpWith([], [
+        task('t1', { okf_verified: ['human:x'] }),
+      ]));
+      const upserted = mockTaskRepo.upsertForImport.mock.calls[0][0];
+      expect(upserted.okf_verified).toEqual([]);
+      const hits = diagnostics.filter((d) => d.code === 'okf_verified_corrupt_dropped');
+      expect(hits).toHaveLength(1);
+      expect(hits[0].detail).toEqual({ taskId: 't1', dropped: 1 });
+    });
+  });
+
   describe('okf_extra forwarding', () => {
     it('forwards a valid okf_extra with reserved raw and generated slots (fact)', async () => {
       const extras = {

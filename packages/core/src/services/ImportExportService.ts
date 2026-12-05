@@ -30,16 +30,17 @@ import { parseSourceWatermark, planEventStamps } from './importEventStamps';
  * absent. Internal to core: not part of the public okf API surface (kept
  * `fix:`-typed, patch release).
  */
-function sanitizeVerifiedElements(value: unknown): OkfVerified {
+function sanitizeVerifiedElements(value: unknown): { verified: OkfVerified; dropped: number } {
   // DRIFT PIN (#510 review r2 M3): this predicate MUST stay identical to the
   // private `isPlainObjectElement` in packages/okf/src/v02-helpers.ts (and to
   // the Rust `v.is_object()` filter in crates/graphrag-core/src/okf.rs). It is
   // duplicated here, not exported, to keep the lane fix:-typed (patch release).
   const isPlainObjectElement = (v: unknown): v is OkfVerifiedEntry =>
     v !== null && typeof v === 'object' && !Array.isArray(v);
-  if (isPlainObjectElement(value)) return [value];
-  if (!Array.isArray(value)) return [];
-  return value.filter(isPlainObjectElement) as OkfVerified;
+  if (isPlainObjectElement(value)) return { verified: [value], dropped: 0 };
+  if (!Array.isArray(value)) return { verified: [], dropped: 0 };
+  const verified = value.filter(isPlainObjectElement) as OkfVerified;
+  return { verified, dropped: value.length - verified.length };
 }
 
 const MAX_EMBEDDING_BLOB_BYTES = 32 * 1024; // 8192-dim float32 ceiling
@@ -1012,7 +1013,19 @@ export class ImportExportService {
         const stalePair = sanitizeStaleAfterPair(fact.stale_after_raw, fact.stale_after);
         // Sanitized once; the object literal and its derived mirrors share it
         // (T1.5 r1: the two-call form could drift apart on a future edit).
-        const sanitizedVerified = sanitizeVerifiedElements(fact.okf_verified);
+        // A non-empty drop emits a diagnostic — corrupt trust events must not
+        // vanish without a trace (T1.5 r3).
+        const sanitizedFact = sanitizeVerifiedElements(fact.okf_verified);
+        const sanitizedVerified = sanitizedFact.verified;
+        if (sanitizedFact.dropped > 0) {
+          refusalDiagnostics.push({
+            code: 'okf_verified_corrupt_dropped',
+            operation: 'importDump',
+            trigger: 'call',
+            entityId,
+            detail: { factId: fact.id, dropped: sanitizedFact.dropped },
+          });
+        }
 
         const factObj: WikiFact = {
           id: fact.id,
@@ -1159,8 +1172,18 @@ export class ImportExportService {
         }
         const taskStalePair = sanitizeStaleAfterPair(task.stale_after_raw, task.stale_after);
         // Sanitized once; shared by the literal and its derived mirrors (see
-        // the fact branch).
-        const sanitizedTaskVerified = sanitizeVerifiedElements(task.okf_verified);
+        // the fact branch). Drops emit the same diagnostic.
+        const sanitizedTask = sanitizeVerifiedElements(task.okf_verified);
+        const sanitizedTaskVerified = sanitizedTask.verified;
+        if (sanitizedTask.dropped > 0) {
+          refusalDiagnostics.push({
+            code: 'okf_verified_corrupt_dropped',
+            operation: 'importDump',
+            trigger: 'call',
+            entityId,
+            detail: { taskId: task.id, dropped: sanitizedTask.dropped },
+          });
+        }
 
         await this.taskRepo.upsertForImport(
           {
