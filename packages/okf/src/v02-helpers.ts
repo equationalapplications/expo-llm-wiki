@@ -21,18 +21,6 @@ function isPlainObjectElement(v: unknown): v is Record<string, unknown> {
 }
 
 /**
- * #510 (import-side companion to the read guard): an import payload's
- * `okf_verified` list is cleaned through the same plain-object rule before
- * it is persisted, so engine write paths never store a corrupt element
- * (null / scalar / array) even when the dump carries one. A non-array value
- * reads as absent — the payload contract already types this field as a list.
- */
-export function sanitizeVerifiedElements(value: unknown): OkfVerified {
-  if (!Array.isArray(value)) return [];
-  return value.filter(isPlainObjectElement) as OkfVerified;
-}
-
-/**
  * OKF v0.3 §5.3 trust currency (spec okf-v03 §A2, ruling R2). Optional second
  * parameter `generatedAt`: epoch ms or a parseable timestamp string. When
  * provided, only events whose parsed `at >= generatedAt` are current (an

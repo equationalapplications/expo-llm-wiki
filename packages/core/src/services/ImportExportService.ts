@@ -12,13 +12,31 @@ import { clip, normalizeSourceRef, normalizeSourceHash } from '../utils/pure';
 import { FACT_MAPPED_KEYS, TASK_MAPPED_KEYS } from '../utils/parseOkfBundle';
 import { upsertStoredSource } from './sourceStoreUpsert';
 import { DEFAULT_MAX_CHARS_PER_SOURCE, DEFAULT_MAX_TOTAL_CHARS } from './SourceStoreService';
-import { latestVerified, parseOkfTimestamp, sanitizeVerifiedElements, type OkfFrontmatterValue } from '@equationalapplications/core-okf';
+import { latestVerified, parseOkfTimestamp, type OkfFrontmatterValue, type OkfVerified, type OkfVerifiedEntry } from '@equationalapplications/core-okf';
 import { isValidRawBlockEntry, OKF_RAW_SLOT } from '../utils/okfRawBlock';
 import { emitDiagnostic } from '../utils/diagnostics';
 import { validateSourcePointerValue } from '../utils/sourcePointer';
 import { validateDerivedEventsValue } from '../utils/derivedEvents';
 import { seedLegacyWatermark } from './legacyWatermark';
 import { parseSourceWatermark, planEventStamps } from './importEventStamps';
+
+/**
+ * #510 (import-side companion to the okf read guard): an import payload's
+ * `okf_verified` is cleaned through the same plain-object rule the tier
+ * reader uses, so engine write paths never persist a corrupt element (null /
+ * scalar / array) even when a dump carries one. A bare mapping wraps into a
+ * one-element list (§11.2 rule 2 — mirrors `deriveTrustTier`'s own
+ * normalization and `parseVerifiedFlexible`); anything else non-array is
+ * absent. Internal to core: not part of the public okf API surface (kept
+ * `fix:`-typed, patch release).
+ */
+function sanitizeVerifiedElements(value: unknown): OkfVerified {
+  const isPlainObjectElement = (v: unknown): v is OkfVerifiedEntry =>
+    v !== null && typeof v === 'object' && !Array.isArray(v);
+  if (isPlainObjectElement(value)) return [value];
+  if (!Array.isArray(value)) return [];
+  return value.filter(isPlainObjectElement) as OkfVerified;
+}
 
 const MAX_EMBEDDING_BLOB_BYTES = 32 * 1024; // 8192-dim float32 ceiling
 const IMPORT_TITLE_MAX = 500;

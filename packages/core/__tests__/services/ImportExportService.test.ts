@@ -207,6 +207,23 @@ describe('ImportExportService', () => {
       expect(taskCall[0]).toMatchObject({ okf_verified: [] });
     });
 
+    it('#510: wraps a bare-mapping okf_verified instead of dropping it (§11.2 rule 2)', async () => {
+      // deriveTrustTier tiers a bare mapping as one event; the import
+      // sanitizer must agree, not silently drop it.
+      mockDump.entities['user_1'].facts[0].okf_verified = {
+        by: 'human:y',
+        at: '2026-02-01T00:00:00Z',
+      } as never;
+
+      await importExportService.importDump(mockDump);
+
+      const factCall = mockEntryRepo.upsertForImport.mock.calls[0];
+      expect(factCall[0]).toMatchObject({
+        okf_verified: [{ by: 'human:y', at: '2026-02-01T00:00:00Z' }],
+        last_verified_by: 'human:y',
+      });
+    });
+
     it('re-indexes only the facts it wrote (merge: true) (#232)', async () => {
       await importExportService.importDump(mockDump, { merge: true });
 

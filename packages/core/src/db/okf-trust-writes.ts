@@ -64,6 +64,10 @@ export class OkfTrustWritesRepository {
    * explicit `null`; and every extra key the caller passes on an event rides
    * the stored JSON verbatim — inline extras for `verified[]` are the
    * documented §13.4 home, validated only by the §A3c wire bound at import.
+   * #510 (review M2): the stored-history arm keeps only
+   * `json_type(value) = 'object'` elements — merge-patch would otherwise
+   * launder a stored scalar into `{}`, a fake event the unrestricted tier
+   * branch counts. Corrupt elements are absent, never laundered.
    */
   async writeOkfTrust(
     entryId: string,
@@ -84,6 +88,7 @@ export class OkfTrustWritesRepository {
                      json_extract(value, '$.by') AS by_val,
                      json_extract(value, '$.at') AS at_val
               FROM json_each(okf_verified)
+              WHERE json_type(value) = 'object'
               UNION ALL
               SELECT value,
                      json_extract(value, '$.by'),
@@ -195,6 +200,7 @@ export class OkfTrustWritesRepository {
                      json_extract(value, '$.by') AS by_val,
                      json_extract(value, '$.at') AS at_val
               FROM json_each(okf_verified)
+              WHERE json_type(value) = 'object'
               UNION ALL
               SELECT value,
                      json_extract(value, '$.by'),

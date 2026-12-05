@@ -34,10 +34,11 @@ describe('OkfTrustWritesRepository', () => {
     expect(row?.last_verified_by).toBe('human:ahormati');
   });
 
-  it('#510: appending to a row holding corrupt elements pins the merge-patch shape and tier', async () => {
-    // json_patch's null-deletion rewrites a stored scalar element to {} and
-    // keeps a JSON null as null; the appended valid event tiers the row (the
-    // {} element still counts as an event, the null is absent).
+  it('#510: appending to a row holding corrupt elements drops them — no fake events', async () => {
+    // The append SQL keeps only stored elements where json_type = 'object'
+    // (#510 review M2): merge-patch would otherwise rewrite a stored scalar
+    // into `{}` — a fake event the unrestricted branch would count as
+    // machine-confirmed. Corrupt elements are absent, not laundered.
     const { wiki, db } = await makeWiki();
     await insertProbeFact(db, 1_700_000_000_000);
     await db.runAsync(`UPDATE llm_wiki_entries SET okf_verified = '[42,null]' WHERE id = 'probe'`);
@@ -48,11 +49,22 @@ describe('OkfTrustWritesRepository', () => {
       `SELECT okf_verified FROM llm_wiki_entries WHERE id = 'probe'`,
     );
     expect(JSON.parse(row?.okf_verified ?? '[]')).toEqual([
-      {},
-      null,
       { by: 'human:ahormati', at: '2026-01-01T00:00:00Z' },
     ]);
     expect(deriveTrustTier(JSON.parse(row?.okf_verified ?? '[]'))).toBe('human-reviewed');
+  });
+
+  it('#510: a stored plain object without by/at survives an append (json_type object)', async () => {
+    const { wiki, db } = await makeWiki();
+    await insertProbeFact(db, 1_700_000_000_000);
+    await db.runAsync(`UPDATE llm_wiki_entries SET okf_verified = '[{}]' WHERE id = 'probe'`);
+    await wiki.writeOkfTrust('probe', 'e1', [{ by: 'process:x', at: '2026-01-01T00:00:00Z' }]);
+    const row = await db.getFirstAsync<{ okf_verified: string }>(
+      `SELECT okf_verified FROM llm_wiki_entries WHERE id = 'probe'`,
+    );
+    const parsed = JSON.parse(row?.okf_verified ?? '[]');
+    expect(parsed).toEqual([{}, { by: 'process:x', at: '2026-01-01T00:00:00Z' }]);
+    expect(deriveTrustTier(parsed)).toBe('machine-confirmed'); // {} still counts; no human event
   });
 
   it('setLifecycleStatus does not change updated_at', async () => {
