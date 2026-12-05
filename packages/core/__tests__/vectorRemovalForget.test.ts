@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { openTestDatabase } from './helpers/sqliteAdapter';
 import { WikiMemory, WikiExternalDeletionError } from '../src/index';
 
@@ -93,24 +93,57 @@ describe('forget on the ledger', () => {
     expect(t.calls.map((c) => c.factId)).toEqual(['mine']);
   });
 
-  it('the timeout message wins over a rejection', async () => {
-    const t = await make(
-      async (c) => {
-        if (c.factId === 'a') throw new Error('nope');
-        await new Promise((r) => setTimeout(r, 200));
-      },
-      { deletionHookTimeoutMs: 20 },
-    );
-    for (const id of ['a', 'b']) await ins(t.raw, id);
-    let err: any;
-    try {
-      await t.wiki.forget('e1', { sourceRef: 'doc' });
-    } catch (e) {
-      err = e;
-    }
-    expect(err).toBeInstanceOf(WikiExternalDeletionError);
-    expect(err.timedOut).toBe(true);
-    expect(err.message).toMatch(/^forget\(e1\/b\) failed: onEmbeddingPersisted timed out after 20ms/);
+  // #515: the timeout must win while the hook's sleep is still pending.
+  // Real timers made the message assertion flaky: callFor budgets
+  // left() = end - Date.now(), so a millisecond tickover could hand the
+  // hook a 19ms deadline, and the /after 20ms/ match below would fail on a
+  // loaded runner. Fake timers freeze Date.now(), pinning the budget at
+  // exactly 20ms and forcing the winner by clock order.
+  describe('fake-timer deadline (#515)', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('the timeout message wins over a rejection', async () => {
+      let hookSleepSettled = false;
+      const t = await make(
+        async (c) => {
+          if (c.factId === 'a') throw new Error('nope');
+          await new Promise((r) => setTimeout(r, 200));
+          hookSleepSettled = true;
+        },
+        { deletionHookTimeoutMs: 20 },
+      );
+      for (const id of ['a', 'b']) await ins(t.raw, id);
+      vi.useFakeTimers();
+      const forgetPromise = t.wiki.forget('e1', { sourceRef: 'doc' }).then(
+        () => null,
+        (e) => e,
+      );
+      // Flush the forget pipeline's microtasks so both hooks have been
+      // invoked (b's 20ms deadline + its 200ms sleep armed) before the clock
+      // moves — otherwise the advance below fires nothing and the await
+      // stalls until the test timeout instead of failing here.
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.calls.map((c) => c.factId)).toContain('b');
+      // Advance exactly to the deletion-hook deadline: the timeout rejects
+      // while the hook's sleep is still pending — the winner is forced by
+      // clock order, not host speed.
+      await vi.advanceTimersByTimeAsync(20);
+      expect(hookSleepSettled).toBe(false);
+      const err: any = await forgetPromise;
+      // Settle the hook's still-pending 200ms sleep so no fake-timer work
+      // leaks past the test; the flag now flipping proves the sleep really
+      // completed (and that `false` above was a live pending state, not a
+      // dead variable). This advance must cover the sleep's FULL 200ms from
+      // its start (clock is already at 20ms here) — a smaller advance would
+      // leave the sleep unfinished and the assertion below would fail.
+      await vi.advanceTimersByTimeAsync(200);
+      expect(hookSleepSettled).toBe(true);
+      expect(err).toBeInstanceOf(WikiExternalDeletionError);
+      expect(err.timedOut).toBe(true);
+      expect(err.message).toMatch(/^forget\(e1\/b\) failed: onEmbeddingPersisted timed out after 20ms/);
+    });
   });
 
   it('forceDeleteIgnoreRankerHook: forget makes no call and resolves', async () => {
