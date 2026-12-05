@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { formatOkfBundle } from '../src/utils/formatOkfBundle';
-import type { MemoryDump, WikiFact, WikiTask, WikiEvent } from '../src/types';
+import type { MemoryDump, WikiDiagnostic, WikiFact, WikiTask, WikiEvent } from '../src/types';
 
 function makeFact(overrides: Partial<WikiFact> = {}): WikiFact {
   return {
@@ -51,13 +51,16 @@ function makeEvent(overrides: Partial<WikiEvent> = {}): WikiEvent {
 }
 
 describe('formatOkfBundle', () => {
-  it('#513: re-emits a corrupt okf_verified element verbatim on the wire (keep-raw contract)', () => {
-    // Owner ruling 2026-12-05 (specs/okf-verified-read-surface §2.2): nothing
-    // is dropped silently (INTENT rule 6). The export reads the DTO list
-    // verbatim (formatOkfBundle.ts `verified` emission), so the corrupt
-    // element rides the wire — a future strip in the export layer fails
-    // here. Rendering settled empirically: the list rides as one JSON-ish
-    // frontmatter value, `null` included.
+  it('#519: export keeps going on corrupt okf_verified elements — omits them per row, emits the diagnostic', () => {
+    // Owner ruling 2026-12-05 (specs/okf-verified-export-depth §2.2,
+    // option 1): a corrupt element no longer aborts the export and no
+    // longer rides the wire — it is omitted from that row's `verified`
+    // list with one `okf_verified_corrupt_dropped` per row (INTENT rule
+    // 6). This supersedes the #513 keep-raw EXPORT pin (the #513 keep-raw
+    // ruling itself governed the read DTO, which stays untouched); the
+    // old pin anticipated exactly this strip ("a future strip in the
+    // export layer fails here").
+    const factDiagnostics: WikiDiagnostic[] = [];
     const fact = makeFact({
       okf_verified: [null, { by: 'human:bob', at: '1970-01-01T00:00:02.000Z' }],
     });
@@ -65,14 +68,16 @@ describe('formatOkfBundle', () => {
       generatedAt: 0,
       entities: { alice: { facts: [fact], tasks: [], events: [], edges: [] } },
     };
-    const { files } = formatOkfBundle(dump);
+    const { files } = formatOkfBundle(dump, { onDiagnostic: (d) => factDiagnostics.push(d) });
     const factFile = files.find(f => f.path === 'entities/alice/facts/fact_aaa.md')!;
-    expect(factFile.content).toContain(
-      'verified: [ null, { by: "human:bob", at: "1970-01-01T00:00:02.000Z" } ]',
-    );
+    expect(factFile.content).toContain('verified: [ { by: "human:bob", at: "1970-01-01T00:00:02.000Z" } ]');
+    expect(factFile.content).not.toContain('verified: [ null');
+    expect(factDiagnostics.map(d => d.detail)).toEqual([{ factId: 'fact_aaa', count: 1 }]);
 
-    // T3 delta cycle 3 minor 3: the task emission (`:271`) is a separate
-    // code path — pin it too, so a strip added only on the task side fails.
+    // T3 delta cycle 3 minor 3 carried over: the task emission (`:271`)
+    // is a separate code path — pin it too, so a filter added only on the
+    // fact side fails.
+    const taskDiagnostics: WikiDiagnostic[] = [];
     const task = makeTask({
       okf_verified: [null, { by: 'human:bob', at: '1970-01-01T00:00:02.000Z' }],
     });
@@ -80,11 +85,11 @@ describe('formatOkfBundle', () => {
       generatedAt: 0,
       entities: { alice: { facts: [], tasks: [task], events: [], edges: [] } },
     };
-    const taskFiles = formatOkfBundle(taskDump).files;
+    const taskFiles = formatOkfBundle(taskDump, { onDiagnostic: (d) => taskDiagnostics.push(d) }).files;
     const taskFile = taskFiles.find(f => f.path === 'entities/alice/tasks/task_bbb.md')!;
-    expect(taskFile.content).toContain(
-      'verified: [ null, { by: "human:bob", at: "1970-01-01T00:00:02.000Z" } ]',
-    );
+    expect(taskFile.content).toContain('verified: [ { by: "human:bob", at: "1970-01-01T00:00:02.000Z" } ]');
+    expect(taskFile.content).not.toContain('verified: [ null');
+    expect(taskDiagnostics.map(d => d.detail)).toEqual([{ taskId: 'task_bbb', count: 1 }]);
   });
 
   it('produces no files for an empty dump except the root index.md', () => {

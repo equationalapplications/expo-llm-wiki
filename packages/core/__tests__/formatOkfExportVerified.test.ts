@@ -1,0 +1,189 @@
+/**
+ * Spec okf-verified-export-depth (#519, owner ruling 2026-12-05, option 1):
+ * bundle export keeps going when a stored `okf_verified` element violates
+ * the frontmatter writer / OKF element contract. The element is omitted
+ * from that row's exported `verified` list and one hydrated
+ * `okf_verified_corrupt_dropped` diagnostic fires per offending row
+ * (operation `exportDump`, row id + count, never the values). The
+ * exported bundle must re-import cleanly under the strict §2.6 parser.
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { formatOkfBundle } from '../src/utils/formatOkfBundle';
+import { parseOkfBundle } from '../src/utils/parseOkfBundle';
+import { WikiMemory } from '../src/WikiMemory';
+import { openTestDatabase } from './helpers/sqliteAdapter';
+import type { MemoryDump, WikiDiagnostic, WikiFact, WikiTask } from '../src/types';
+
+beforeEach(() => vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000));
+afterEach(() => vi.restoreAllMocks());
+
+const GOOD = { by: 'human:bob', at: '2026-01-01T00:00:00.000Z' };
+const OVER_NESTED = { by: 'human:ann', at: '2026-01-02T00:00:00.000Z', ctx: { x: { y: 1 } } };
+const BAD = [OVER_NESTED, null, 42, [1, [2]]];
+
+const fact = (patch: Partial<WikiFact> = {}): WikiFact =>
+  ({
+    id: 'f1',
+    entity_id: 'demo',
+    title: 'Fact one',
+    body: 'Body.',
+    tags: ['demo'],
+    confidence: 'certain',
+    source_type: 'user_stated',
+    source_hash: null,
+    source_ref: null,
+    created_at: 1_700_000_000_000,
+    updated_at: 1_700_000_000_000,
+    last_accessed_at: null,
+    access_count: 0,
+    deleted_at: null,
+    okf_type: 'fact',
+    lifecycle_status: 'stable',
+    stale_after: null,
+    stale_after_raw: null,
+    generated_by: null,
+    okf_sources: [],
+    okf_verified: [],
+    okf_usage_window: null,
+    ...patch,
+  }) as WikiFact;
+
+const task = (patch: Partial<WikiTask> = {}): WikiTask =>
+  ({
+    id: 't1',
+    entity_id: 'demo',
+    description: 'Task one',
+    status: 'pending',
+    priority: 1,
+    created_at: 1_700_000_000_000,
+    updated_at: 1_700_000_000_000,
+    resolved_at: null,
+    deleted_at: null,
+    okf_type: 'task',
+    lifecycle_status: 'stable',
+    stale_after: null,
+    stale_after_raw: null,
+    generated_by: null,
+    okf_sources: [],
+    okf_verified: [],
+    okf_usage_window: null,
+    ...patch,
+  }) as WikiTask;
+
+const dumpOf = (facts: WikiFact[] = [], tasks: WikiTask[] = []): MemoryDump =>
+  ({ generatedAt: 1_700_000_000_000, entities: { demo: { facts, tasks, events: [], edges: [] } } }) as unknown as MemoryDump;
+
+const file = (files: { path: string; content: string }[], suffix: string) =>
+  files.find((f) => f.path.endsWith(suffix))!;
+
+const freshWiki = async () => {
+  const db = openTestDatabase();
+  const wiki = new WikiMemory(db, { llmProvider: { generateText: async () => '{}' } });
+  await wiki.setup();
+  return { db, wiki };
+};
+
+describe('#519 export keeps going on unserializable okf_verified elements', () => {
+  it('does not throw when a stored element is over-nested, null, a primitive, or a nested array', () => {
+    const dump = dumpOf([fact({ okf_verified: [GOOD, ...BAD] })]);
+    expect(() => formatOkfBundle(dump)).not.toThrow();
+  });
+
+  it('emits one hydrated okf_verified_corrupt_dropped per offending row (fact path)', () => {
+    const diagnostics: WikiDiagnostic[] = [];
+    const dump = dumpOf([fact({ okf_verified: [GOOD, ...BAD] })]);
+    formatOkfBundle(dump, { onDiagnostic: (d) => diagnostics.push(d) });
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]).toMatchObject({
+      code: 'okf_verified_corrupt_dropped',
+      operation: 'exportDump',
+      trigger: 'call',
+      entityId: 'demo',
+      severity: 'warn',
+      detail: { factId: 'f1', count: 4 },
+    });
+    expect(diagnostics[0].message).toBe(
+      'Append, import or export dropped corrupt okf_verified elements (non-object entries) under the #510 plain-object rule instead of persisting them; count aggregates the drop.',
+    );
+  });
+
+  it('keeps the good element and omits the bad ones from the wire (fact path)', () => {
+    const dump = dumpOf([fact({ okf_verified: [GOOD, ...BAD] })]);
+    const { files } = formatOkfBundle(dump);
+    const content = file(files, 'facts/f1.md').content;
+    expect(content).toContain('verified: [ { by: "human:bob", at: "2026-01-01T00:00:00.000Z" } ]');
+    expect(content).not.toContain('verified: [ null');
+    expect(content).not.toContain('human:ann');
+  });
+
+  it('omits the verified key entirely when every element is bad', () => {
+    const dump = dumpOf([fact({ okf_verified: [null, 1] })]);
+    const { files } = formatOkfBundle(dump);
+    const content = file(files, 'facts/f1.md').content;
+    expect(content).not.toContain('verified:');
+  });
+
+  it('task path parity: the filter and the diagnostic cover the task emission too', () => {
+    const diagnostics: WikiDiagnostic[] = [];
+    const dump = dumpOf([], [task({ okf_verified: [GOOD, ...BAD] })]);
+    formatOkfBundle(dump, { onDiagnostic: (d) => diagnostics.push(d) });
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0].detail).toEqual({ taskId: 't1', count: 4 });
+  });
+
+  it('round-trips: the exported bundle parses clean and keeps only the good element', () => {
+    const dump = dumpOf([fact({ okf_verified: [GOOD, ...BAD] })]);
+    const { files } = formatOkfBundle(dump);
+    const reimported = parseOkfBundle('demo', files);
+    expect(reimported.entities.demo.facts[0].okf_verified).toEqual([GOOD]);
+  });
+
+  it('end to end: a non-engine row in a real store exports with a diagnostic and re-imports clean', async () => {
+    const { db, wiki } = await freshWiki();
+    // A non-engine writer put a corrupt list straight into the column —
+    // exactly the #519 hazard: the engine's write guards never saw it.
+    await db.runAsync(
+      `INSERT INTO llm_wiki_entries (id, entity_id, title, body, source_type, confidence, created_at, updated_at, okf_verified)
+       VALUES (?, ?, ?, 'body', 'user_stated', 'certain', 100, 100, ?)`,
+      ['f1', 'demo', 'Fact one', JSON.stringify([GOOD, OVER_NESTED, null])],
+    );
+    const dump = await wiki.exportDump(['demo']);
+    const diagnostics: WikiDiagnostic[] = [];
+    const { files } = formatOkfBundle(dump, { onDiagnostic: (d) => diagnostics.push(d) });
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0].detail).toEqual({ factId: 'f1', count: 2 });
+
+    const reimported = parseOkfBundle('demo', files);
+    const { db: db2, wiki: wiki2 } = await freshWiki();
+    await wiki2.importDump(reimported, { merge: false });
+    const stored = await db2.getFirstAsync<{ okf_verified: string | null }>(
+      `SELECT okf_verified FROM llm_wiki_entries WHERE id = 'f1'`,
+    );
+    expect(JSON.parse(stored!.okf_verified!)).toEqual([GOOD]);
+  });
+
+  it('the llm-wiki/2 profile filters the same way and its bundle parses clean', () => {
+    const dump = dumpOf([fact({ okf_verified: [GOOD, ...BAD] })]);
+    const { files } = formatOkfBundle(dump, { profile: 'llm-wiki/2' });
+    const reimported = parseOkfBundle('demo', files);
+    expect(reimported.entities.demo.facts[0].okf_verified).toEqual([GOOD]);
+  });
+
+  it('a clean dump emits zero diagnostics and byte-identical output', () => {
+    const dump = dumpOf(
+      [fact({ okf_verified: [GOOD] })],
+      [task({ okf_verified: [{ by: 'human:cara', at: '2026-01-03T00:00:00.000Z' }] })],
+    );
+    const diagnostics: WikiDiagnostic[] = [];
+    const withCb = formatOkfBundle(dump, { onDiagnostic: (d) => diagnostics.push(d) });
+    const without = formatOkfBundle(dump);
+    expect(diagnostics).toHaveLength(0);
+    expect(withCb.files).toEqual(without.files);
+  });
+
+  it('omitting onDiagnostic still exports cleanly (filtering is unconditional)', () => {
+    const dump = dumpOf([fact({ okf_verified: [GOOD, ...BAD] })]);
+    const { files } = formatOkfBundle(dump);
+    expect(file(files, 'facts/f1.md').content).toContain('human:bob');
+  });
+});

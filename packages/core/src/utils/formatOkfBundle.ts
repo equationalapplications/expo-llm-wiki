@@ -1,4 +1,4 @@
-import type { MemoryDump, WikiEdge, WikiFact, WikiSourcePointer, WikiTask, WikiEvent } from '../types';
+import type { MemoryDump, WikiDiagnostic, WikiEdge, WikiFact, WikiSourcePointer, WikiTask, WikiEvent } from '../types';
 import {
   appendEventIdComment,
   appendRelatedSection,
@@ -7,13 +7,17 @@ import {
   buildRootIndexMd,
   buildLogMd,
   serializeActorString,
+  serializeFrontmatter,
   type OkfFile,
   type OkfFrontmatter,
   type OkfFrontmatterValue,
   type OkfIndexEntry,
   type OkfIndexSection,
   type OkfLogEntry,
+  type OkfVerifiedEntry,
 } from '@equationalapplications/core-okf';
+import { emitDiagnostic } from './diagnostics';
+import { isPlainObjectElement } from './okfVerified';
 import { createdAtValue, isUsableDate } from '../services/importEventStamps';
 import { FACT_MAPPED_KEYS, TASK_MAPPED_KEYS } from './parseOkfBundle';
 import { isValidRawBlockEntry } from './okfRawBlock';
@@ -24,6 +28,15 @@ export type OkfFormatProfile = 'llm-wiki/1' | 'llm-wiki/2' | 'llm-wiki/3';
 export interface FormatOkfBundleOptions {
   /** Defaults to 'llm-wiki/3'. Pass 'llm-wiki/1' or 'llm-wiki/2' to force the older subsets. */
   profile?: OkfFormatProfile;
+  /**
+   * #519: receives one hydrated `okf_verified_corrupt_dropped` per stored
+   * row whose `okf_verified` list held elements the export had to omit
+   * (same shape as the engine's `onDiagnostic` option, so a host's
+   * existing handler wires here directly). Omitting it changes nothing
+   * about the exported bytes — the filter is unconditional; the callback
+   * only controls reporting.
+   */
+  onDiagnostic?: (diagnostic: WikiDiagnostic) => void;
 }
 
 const DEFAULT_PROFILE: OkfFormatProfile = 'llm-wiki/3';
@@ -429,6 +442,65 @@ function buildEventLogEntries(
 const OKF_DATE_MIN = -62167219200000;
 const OKF_DATE_MAX = 253402300799999;
 
+/**
+ * #519 (owner ruling 2026-12-05, option 1 — spec
+ * `specs/okf-verified-export-depth`): a stored `okf_verified` element the
+ * frontmatter writer cannot serialize (nested past the §2.6 one-level
+ * bound) — or that violates the OKF element contract (non-plain-object:
+ * `null`, a primitive, an array; the #510 rule) — is omitted from that
+ * row's exported `verified` list, and the export keeps going. One bad
+ * element used to abort the WHOLE bundle export (no try/catch on this
+ * path). Each offending row emits one hydrated
+ * `okf_verified_corrupt_dropped` (operation `exportDump`, row id + count,
+ * never the values; INTENT rule 6 — no silent drop). The serializability
+ * probe runs each element through the REAL writer, so the filter cannot
+ * drift from the writer's contract. Direct-JSON `importDump` calls are
+ * not parser-bounded, so post-#512 stores can still hold these shapes.
+ */
+function exportSanitizedVerified(
+  bundle: { facts: WikiFact[]; tasks: WikiTask[] },
+  entityId: string,
+  onDiagnostic: FormatOkfBundleOptions['onDiagnostic'],
+): { facts: WikiFact[]; tasks: WikiTask[] } {
+  const serializable = (element: OkfVerifiedEntry): boolean => {
+    try {
+      serializeFrontmatter({
+        type: 'fact',
+        id: 'probe',
+        title: 'probe',
+        timestamp: '1970-01-01T00:00:00.000Z',
+        verified: [element],
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const sanitize = <T extends WikiFact | WikiTask>(row: T, key: 'factId' | 'taskId'): T => {
+    const list = row.okf_verified;
+    if (!list || list.length === 0) return row;
+    const verified = list.filter((element) => isPlainObjectElement(element) && serializable(element));
+    const dropped = list.length - verified.length;
+    if (dropped > 0) {
+      emitDiagnostic(
+        { onDiagnostic },
+        {
+          code: 'okf_verified_corrupt_dropped',
+          operation: 'exportDump',
+          trigger: 'call',
+          entityId,
+          detail: key === 'factId' ? { factId: row.id, count: dropped } : { taskId: row.id, count: dropped },
+        },
+      );
+    }
+    return dropped > 0 ? { ...row, okf_verified: verified } : row;
+  };
+  return {
+    facts: bundle.facts.map((f) => sanitize(f, 'factId')),
+    tasks: bundle.tasks.map((t) => sanitize(t, 'taskId')),
+  };
+}
+
 export function formatOkfBundle(
   dump: MemoryDump,
   options?: FormatOkfBundleOptions,
@@ -463,15 +535,19 @@ export function formatOkfBundle(
 
   for (const [entityId, bundle] of Object.entries(dump.entities)) {
     const dir = sanitizeForFilename(entityId);
+    // #519: drop contract-violating `okf_verified` elements up front, per
+    // row, with a diagnostic — every later use (paths, index entries,
+    // frontmatter, v2 and v3 builders) sees the sanitized rows.
+    const { facts, tasks } = exportSanitizedVerified(bundle, entityId, options?.onDiagnostic);
     const factIdToFilename = new Map(
-      bundle.facts.map(f => [f.id, sanitizeConceptId(f.id)] as const),
+      facts.map(f => [f.id, sanitizeConceptId(f.id)] as const),
     );
 
     const idToConceptPath = new Map<string, string>();
-    for (const f of bundle.facts) {
+    for (const f of facts) {
       idToConceptPath.set(f.id, `entities/${dir}/facts/${factIdToFilename.get(f.id)!}.md`);
     }
-    for (const t of bundle.tasks) {
+    for (const t of tasks) {
       idToConceptPath.set(t.id, `entities/${dir}/tasks/${sanitizeConceptId(t.id)}.md`);
     }
 
@@ -492,11 +568,11 @@ export function formatOkfBundle(
         .filter((link): link is { edge_type: string; path: string } => link != null);
     }
 
-    const factEntries: OkfIndexEntry[] = bundle.facts.map(f => ({
+    const factEntries: OkfIndexEntry[] = facts.map(f => ({
       path: `facts/${factIdToFilename.get(f.id)!}.md`,
       title: f.title,
     }));
-    for (const f of bundle.facts) {
+    for (const f of facts) {
       const factPath = `entities/${dir}/facts/${factIdToFilename.get(f.id)!}.md`;
       const factBody = appendRelatedSection(f.body, relatedLinksFor(factPath, f.id));
       let content: string;
@@ -516,11 +592,11 @@ export function formatOkfBundle(
       files.push({ path: factPath, content });
     }
 
-    const taskEntries: OkfIndexEntry[] = bundle.tasks.map(t => ({
+    const taskEntries: OkfIndexEntry[] = tasks.map(t => ({
       path: `tasks/${sanitizeConceptId(t.id)}.md`,
       title: t.description,
     }));
-    for (const t of bundle.tasks) {
+    for (const t of tasks) {
       const taskPath = `entities/${dir}/tasks/${sanitizeConceptId(t.id)}.md`;
       const taskBody = appendRelatedSection('', relatedLinksFor(taskPath, t.id));
       let content: string;
