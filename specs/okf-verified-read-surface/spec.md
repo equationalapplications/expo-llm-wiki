@@ -51,7 +51,7 @@ Premises, all verified on `origin/main` at `e4b29ae2`:
 5. The bundle export re-emits the DTO list verbatim as the wire `verified`
    key (`packages/core/src/utils/formatOkfBundle.ts:235` and `:271`).
 
-## 2. Deciding question (owner gate — needs your ruling)
+## 2. Deciding question (ruled 2026-12-05 — see §2.2)
 
 Does OKF v0.3 require read-time stripping of non-object `okf_verified`
 elements, or is keeping the raw stored list on the DTO and documenting the
@@ -66,7 +66,8 @@ unless read-path diagnostics get built. Stripping TS-side only also breaks
 the TS↔Rust DTO parity that PR #509 just converged; restoring it widens the
 lane into graphrag-core plus a new parity fixture.
 
-**Option (b) — keep raw, document the contract. RECOMMENDED.** The read DTO
+**Option (b) — keep raw, document the contract. CHOSEN (owner ruling,
+§2.2).** The read DTO
 returns the stored list verbatim; the docs state the contract: elements are
 stored raw, `deriveTrustTier` ignores non-objects on both engines (the crate
 mirrors it as `derive_trust_tier`, `crates/graphrag-core/src/okf.rs:231`),

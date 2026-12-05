@@ -89,6 +89,12 @@ const wiki = createWiki(db, {
 | `erase_tombstones_remaining` (`error`) | Erase stopped: soft-deleted rows remain in the database file after the erase pipeline (step 9 tombstone gate); the erase is incomplete and unverified. Re-run `erase()` after quiescing the store |
 | `erase_retired_read_failed` (`error`) | Erase stopped: the retired-FTS-table inventory read failed (step 4 re-run check); the erase is incomplete and unverified. Re-run `erase()` after quiescing the store |
 
+The five `source_store_*` codes are all `warn`. `storeSource` refusals carry them in the returned
+`{ stored: false, diagnostics }` and fire them on the hook with `operation: 'sourceStore'`;
+`importDump` fires them with `operation: 'importDump'` for stored sources it skipped — check
+`skippedSources` on the [import result](/expo-llm-wiki/guides/source-store/#delete-and-dump).
+See [Source text store](/expo-llm-wiki/guides/source-store/).
+
 ### Reading `okf_verified` off a fact or task
 
 Repository reads return the stored verification list **raw** (#513 contract).
@@ -111,12 +117,6 @@ const valid = (fact.okf_verified ?? []).filter(
 
 The engine never fires `okf_verified_corrupt_dropped` on a read — that code
 reports drops on the write paths (`importDump`, trust append) only.
-
-The five `source_store_*` codes are all `warn`. `storeSource` refusals carry them in the returned
-`{ stored: false, diagnostics }` and fire them on the hook with `operation: 'sourceStore'`;
-`importDump` fires them with `operation: 'importDump'` for stored sources it skipped — check
-`skippedSources` on the [import result](/expo-llm-wiki/guides/source-store/#delete-and-dump).
-See [Source text store](/expo-llm-wiki/guides/source-store/).
 
 ## A practical router
 
