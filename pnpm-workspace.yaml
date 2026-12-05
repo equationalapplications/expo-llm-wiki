@@ -269,3 +269,11 @@ overrides:
   # 14-day gate 2026-11-26). Resolves in-range — no major forcing.
   ws@>=7.0.0 <7.5.14: 7.5.14
   ws@>=8.0.0 <8.23.0: 8.23.0
+  # Dependabot #211 (MEDIUM, GHSA-6jpm-p5cq-9q44): terser >=5.0.0 <5.51.3
+  # leaks input source code via sourcemap sourcesContent. Fixed 5.51.3 /
+  # 5.51.4 (both published 2026-11-20, 15.7 days old — clears the 14-day
+  # gate); adopting the newest mature in-range 5.51.4. Reach: build tooling
+  # only (metro-minify-terser ^5.15.0 for the RN bundler, vite's optional
+  # minifier peer) — never shipped; `pnpm audit --prod` emits nothing.
+  # Drop once every parent floats past 5.51.4 on a routine lockfile regen.
+  'terser@>=5.0.0 <5.51.4': 5.51.4
