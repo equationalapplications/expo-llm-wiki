@@ -97,6 +97,14 @@ Documented in module doc comments and pinned by fixtures in `tests/fixtures/`:
     the same blob gives `NaN`. The crate returns `None` and reads the fact
     stale either way. Where the string form is not a number, core gets
     `NaN` and both results match.
+- **A non-TEXT `generated_by` on a row with an actor.** Core passes
+  `row.generated_by ?? null` through unchanged, so an INTEGER, REAL or BLOB
+  actor stays on the fact with its own type
+  (`packages/core/src/repositories/EntryRepository.ts:107`). The crate's
+  DTO is `Option<String>`: any non-NULL `generated_by` turns the currency
+  cutoff on, but only TEXT decodes (lossily) into the DTO — INTEGER, REAL
+  and BLOB actors restrict the tier while `generated_by` reads `None`. No
+  engine writer puts a non-TEXT storage class in this column.
 - **A non-INTEGER `updated_at` on a row with an actor.** The column is
   `INTEGER NOT NULL` (`packages/core/src/db/schema.ts:16`). Core passes
   `Number(updated_at)` as the cutoff. The crate passes the hydrated DTO

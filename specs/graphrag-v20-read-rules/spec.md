@@ -138,7 +138,7 @@ This section defines two terms.
    - The mapper must read `generated_by` (index 17) as a raw SQLite value for this rule.
    - A non-NULL value of any storage class, including empty text, applies the restriction. A NULL value applies no restriction.
    - Under the restriction, the mapper must pass `generated_at = updated_at`. The value is the `i64` that the mapper hydrates into `WikiFact.updated_at`.
-   - The `WikiFact.generated_by` DTO coercion does not change.
+   - The `WikiFact.generated_by` DTO coercion decodes TEXT lossily (2026-12-04 review fold R2, so an actor that restricts the tier is also present on the DTO). INTEGER, REAL and BLOB actors turn the currency cutoff on but leave the DTO `None` (Declared differences, item 4).
 5. **Comments.** The module and mapper comments must cite `EntryRepository.ts` `mapRowToFact` by its current lines (60-142). They must state both v0.3 rules. The stale `findByIds` citations in the module comment (`hydrate.rs:3-5`, which cite lines 115-146 and "line 109") must move to the current `mapRowToFact` lines, and the same stale citations at the top of `tests/hydrate_tests.rs:3-4` must move with them.
 
 ### 3. `crates/graphrag-core/src/schema_check.rs`
@@ -225,8 +225,32 @@ This investigation found three places where the crate's `isStale`, `trustTier` o
 1. **A `null` element in `okf_verified` on a row with an actor.** Core's filter evaluates `v.at` with no null guard (`v02-helpers.ts:38`). `parseJsonArray` keeps `null` elements (`packages/core/src/repositories/rowMappers.ts:11-22`). Core's `mapRowToFact` therefore throws a `TypeError`. The crate must treat that element as a non-current event and continue. The JSON dump import cannot write such an element. It calls `latestVerified`, which also reads `e.at` and throws first (`packages/core/src/services/ImportExportService.ts:1030`, `v02-helpers.ts:160-161`). A host's own SQL can write one.
 2. **TEXT or BLOB in the `stale_after` column.** Core reads the column through `Number(value)` (`EntryRepository.ts:74`). The crate must read every TEXT and every BLOB value as stale, with a `stale_after` value of `None` (Proposed change §2). No engine writer puts either storage class in this column.
    - *TEXT.* A date string or prose gives `NaN` in core. `NaN` reads stale and serializes as `null`, so both crate results match for those values. A text that JavaScript reads as a finite number differs in two ways. Core returns that number as `stale_after`, where the crate returns `None`. If the number is in the future, core also reads the fact fresh, where the crate reads it stale. Hexadecimal such as `0xFFFFFFFFFFFF` is one example, because SQLite's INTEGER affinity keeps it as text.
-   - *BLOB.* Core's `Number(blob)` converts the blob through its string form. A one-byte blob that holds the byte `5` therefore becomes the number `5`. Core returns `5` as `stale_after` and compares `now >= 5`. The crate returns `None` and reads the fact stale. Where the string form is not a number, core gets `NaN` and both results match.
-3. **A non-INTEGER `updated_at` on a row with an actor.** The column is `INTEGER NOT NULL` (`packages/core/src/db/schema.ts:16`). Core passes `Number(updated_at)` as the cutoff. The crate passes the hydrated DTO value, which is `0` for any REAL, TEXT or BLOB value (`hydrate.rs:164`). With a cutoff of `0`, every event with a parseable `at` ≥ epoch 0 is current. An event dated before 1970 stays non-current. Core gets a fractional cutoff from a REAL value, and a `NaN` cutoff from most text, which makes no event current. The crate must not add a second `updated_at` coercion for this rule.
+   - *BLOB.* Core's `Number(blob)` converts the blob through its string
+    form, and the result depends on the driver's return type. A driver that
+    returns a `Uint8Array` stringifies by joining the bytes, so a one-byte
+    blob holding `5` becomes the number `5`: core returns `5` as
+    `stale_after` and compares `now >= 5`. A driver that returns a Node
+    `Buffer` (as `better-sqlite3` does) decodes the bytes as UTF-8 text, so
+    the same blob gives `NaN`. The crate returns `None` and reads the fact
+    stale either way. Where the string form is not a number, core gets
+    `NaN` and both results match.
+3. **A non-INTEGER `updated_at` on a row with an actor.** The column is
+   `INTEGER NOT NULL` (`packages/core/src/db/schema.ts:16`). Core passes
+   `Number(updated_at)` as the cutoff. The crate passes the hydrated DTO
+   value, which is `0` for any REAL, TEXT or BLOB value (computed in
+   `map_row_to_fact`). With a cutoff of `0`, every event with a parseable
+   `at` ≥ epoch 0 is current. An event dated before 1970 stays non-current.
+   Core gets a fractional cutoff from a REAL value, and a `NaN` cutoff from
+   most text, which makes no event current. The crate must not add a second
+   `updated_at` coercion for this rule.
+4. **A non-TEXT `generated_by` on a row with an actor.** Core passes
+   `row.generated_by ?? null` through unchanged, so an INTEGER, REAL or BLOB
+   actor stays on the fact with its own type
+   (`packages/core/src/repositories/EntryRepository.ts:107`). The crate's
+   DTO is `Option<String>`: any non-NULL `generated_by` turns the currency
+   cutoff on, but only TEXT decodes (lossily) into the DTO — INTEGER, REAL
+   and BLOB actors restrict the tier while `generated_by` reads `None`. No
+   engine writer puts a non-TEXT storage class in this column.
 
 One existing difference stays as it is: a finite REAL `stale_after` hydrates into the `i64` DTO field by truncation (`hydrate.rs:144`). Its `is_stale` result now matches core, because the comparison uses the `f64` value.
 
