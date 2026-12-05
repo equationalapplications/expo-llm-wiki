@@ -110,6 +110,7 @@ describe('forget on the ledger', () => {
         async (c) => {
           if (c.factId === 'a') throw new Error('nope');
           await new Promise((r) => setTimeout(r, 200));
+          hookSleepSettled = true;
         },
         { deletionHookTimeoutMs: 20 },
       );
@@ -132,8 +133,11 @@ describe('forget on the ledger', () => {
       expect(hookSleepSettled).toBe(false);
       const err: any = await forgetPromise;
       // Settle the hook's still-pending 200ms sleep so no fake-timer work
-      // leaks past the test.
+      // leaks past the test; the flag now flipping proves the sleep really
+      // completed (and that `false` above was a live pending state, not a
+      // dead variable).
       await vi.advanceTimersByTimeAsync(200);
+      expect(hookSleepSettled).toBe(true);
       expect(err).toBeInstanceOf(WikiExternalDeletionError);
       expect(err.timedOut).toBe(true);
       expect(err.message).toMatch(/^forget\(e1\/b\) failed: onEmbeddingPersisted timed out after 20ms/);
