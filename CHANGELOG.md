@@ -1,3 +1,48 @@
+## [9.22.0](https://github.com/equationalapplications/expo-llm-wiki/compare/v9.21.2...v9.22.0) (2026-12-05)
+
+### Features
+
+* **core),docs,docs(spec:** droppedVerified return receipt — owner ruling resolves T4 c2 M1 ([#519](https://github.com/equationalapplications/expo-llm-wiki/issues/519)) ([72b44b6](https://github.com/equationalapplications/expo-llm-wiki/commit/72b44b6490962a4903f5e971bc12acd1210d57c7))
+* **core:** export keeps going on unserializable okf_verified elements — per-element filter + okf_verified_corrupt_dropped ([#519](https://github.com/equationalapplications/expo-llm-wiki/issues/519)) ([8859697](https://github.com/equationalapplications/expo-llm-wiki/commit/885969721026e91dde071242bc9b921e11175063)), references [#510](https://github.com/equationalapplications/expo-llm-wiki/issues/510) [post-#512](https://github.com/post-/issues/512)
+
+### Bug Fixes
+
+* **core),docs,docs(spec:** fold T4 Fable cycle 1 (full PR, $3.62) — APPROVE WITH CHANGES, no blockers ([#519](https://github.com/equationalapplications/expo-llm-wiki/issues/519)) ([2504b92](https://github.com/equationalapplications/expo-llm-wiki/commit/2504b925ae066e6510f47ba19894c7cda054a7e8)), references [#521](https://github.com/equationalapplications/expo-llm-wiki/issues/521) [#522](https://github.com/equationalapplications/expo-llm-wiki/issues/522) [#522](https://github.com/equationalapplications/expo-llm-wiki/issues/522) [#513](https://github.com/equationalapplications/expo-llm-wiki/issues/513) [#510](https://github.com/equationalapplications/expo-llm-wiki/issues/510) [#510](https://github.com/equationalapplications/expo-llm-wiki/issues/510)
+* **core),docs(spec:** fold independent review — gate the export sanitize pass off llm-wiki/1; commit spec clarifications ([#519](https://github.com/equationalapplications/expo-llm-wiki/issues/519)) ([105a6ca](https://github.com/equationalapplications/expo-llm-wiki/commit/105a6ca19b2f9f68680dea3a0d77bb4f766582c1)), references [superseded-#513-pin](https://github.com/superseded-/issues/513-pin)
+
+### Documentation
+
+* **core:** [#513](https://github.com/equationalapplications/expo-llm-wiki/issues/513) read-surface okf_verified contract — keep raw + document (owner ruling b) ([0366956](https://github.com/equationalapplications/expo-llm-wiki/commit/0366956fa4323dc7075385d9d5d3dfd566db4742))
+* fold CodeRabbit minor — llm-wiki/1 exports omit verified by design ([4508cce](https://github.com/equationalapplications/expo-llm-wiki/commit/4508ccef8fc40b6b4020d7d3d1253f5ffc24b6b3)), references [#519](https://github.com/equationalapplications/expo-llm-wiki/issues/519)
+* fold review r1 — last_verified_* are stored columns, not read-derived; spec names the crate's raw columns ([781ee4a](https://github.com/equationalapplications/expo-llm-wiki/commit/781ee4a163d7adc23a067dfdcd1ca016e7cf9fee))
+* okf_verified_corrupt_dropped export surface — [#519](https://github.com/equationalapplications/expo-llm-wiki/issues/519) export filter contract + onDiagnostic pass-through snippet ([a3b885c](https://github.com/equationalapplications/expo-llm-wiki/commit/a3b885c79a3b9adcfcc81cab505bc6a6959d260d))
+* **spec:** cleanup — okf-verified-export-depth Status: Implemented; plan.md + LEDGER.md removed (repo lifecycle step 4, before the ready flip) ([#519](https://github.com/equationalapplications/expo-llm-wiki/issues/519)) ([c445c10](https://github.com/equationalapplications/expo-llm-wiki/commit/c445c1000e154450f33a16f8383bd6be930bab9b))
+* **spec:** fold CodeRabbit — supersede the read-surface export pin statements (§3/§5) explicitly; document the receipt/diagnostic split and the llm-wiki/1 skip ([#519](https://github.com/equationalapplications/expo-llm-wiki/issues/519)) ([d881906](https://github.com/equationalapplications/expo-llm-wiki/commit/d8819060d4a69eb1a52e3d74c4548cfaa62dec8b))
+* **spec:** fold owner rulings into [#513](https://github.com/equationalapplications/expo-llm-wiki/issues/513) spec — keep raw + document, no predicate export; Status: Reviewed ([b4f3165](https://github.com/equationalapplications/expo-llm-wiki/commit/b4f3165b97c6641f7d92a7d4f2c7af50d593b324))
+* **spec:** fold owner spec pass — hydrated WikiDiagnostic callback (§3.4), direct-JSON importDump premise (§6); Status: Reviewed ([34f249e](https://github.com/equationalapplications/expo-llm-wiki/commit/34f249ebef6dd3eae87576eb3d9f7ab594c24af6))
+* **spec:** fold T1.5 r1 (haiku high, $0.015) — ledger RED-count accuracy + round-trip scope note ([#519](https://github.com/equationalapplications/expo-llm-wiki/issues/519)) ([452d193](https://github.com/equationalapplications/expo-llm-wiki/commit/452d193d57ac73f6a74cc74da4c7018477a7a234))
+* **spec:** ledger — Tasks 1-3 ticked with real run evidence ([642b788](https://github.com/equationalapplications/expo-llm-wiki/commit/642b78817a4e7cf767121bfea94059d4ced2e445))
+* **spec:** okf-verified read-surface spec ([#513](https://github.com/equationalapplications/expo-llm-wiki/issues/513)) — decide read-time strip vs keep-raw+document ([24ac45d](https://github.com/equationalapplications/expo-llm-wiki/commit/24ac45d29f1be0ffeb80cc4b7d71cf1584764286))
+* **spec:** okf-verified-export-depth — export filter + diagnostic ([#519](https://github.com/equationalapplications/expo-llm-wiki/issues/519), owner ruling option 1) ([abb017f](https://github.com/equationalapplications/expo-llm-wiki/commit/abb017f570bcd5d03db0e092867fb6d9e38a2d7a))
+* **spec:** plan + ledger for [#513](https://github.com/equationalapplications/expo-llm-wiki/issues/513) implementation ([a00eb2c](https://github.com/equationalapplications/expo-llm-wiki/commit/a00eb2c3cd787e7137a4117ec1199f278367d9e4))
+* **spec:** plan + ledger for okf-verified-export-depth implementation ([fd8ec38](https://github.com/equationalapplications/expo-llm-wiki/commit/fd8ec38e4d8abe18031ed2ed66786b330ce39355))
+* **test:** pin the settling-advance budget in the comment (Opus delta r2 fold) ([de0bbb8](https://github.com/equationalapplications/expo-llm-wiki/commit/de0bbb8b699ad6a7b40f0268e5d2121866ea9a9e))
+
+### Miscellaneous Chores
+
+* **spec:** [#513](https://github.com/equationalapplications/expo-llm-wiki/issues/513) cleanup — spec flips to Implemented; plan and ledger deleted (pre-ready) ([9af9668](https://github.com/equationalapplications/expo-llm-wiki/commit/9af9668c0bde85fbd19f75d4d11eb1691f4c5e49))
+
+### Tests
+
+* **core),docs,docs(spec:** fold T3 Opus cycle 2 (delta, $0.74) — APPROVE WITH NITS, no blockers/majors ([#519](https://github.com/equationalapplications/expo-llm-wiki/issues/519)) ([b8dcb9a](https://github.com/equationalapplications/expo-llm-wiki/commit/b8dcb9a9207989525e3135790aae40a43c0f879c)), references [#510](https://github.com/equationalapplications/expo-llm-wiki/issues/510) [#521](https://github.com/equationalapplications/expo-llm-wiki/issues/521)
+* **core),docs(spec:** fold T1.5 r3 (haiku max, $0.017) — flow-breaking round-trip case + wire-change note + ledger counts ([#519](https://github.com/equationalapplications/expo-llm-wiki/issues/519)) ([63ee99c](https://github.com/equationalapplications/expo-llm-wiki/commit/63ee99cccda7e00d30cc49fcdcee45981cf78bdc))
+* **core:** assert the timeout-wins outcome behaviorally (T1.5 r3 fold) ([46f14c0](https://github.com/equationalapplications/expo-llm-wiki/commit/46f14c0e91c674667e3bf9953ccfad63eb5d527b)), references [#515](https://github.com/equationalapplications/expo-llm-wiki/issues/515)
+* **core:** correct the [#515](https://github.com/equationalapplications/expo-llm-wiki/issues/515) flake mechanism in the comment (T1.5 r2 fold) ([9cfcf86](https://github.com/equationalapplications/expo-llm-wiki/commit/9cfcf8684297e93d57722a73d4a254b1a6918d3c))
+* **core:** flush microtasks + pin the fake-timer race wiring ([#515](https://github.com/equationalapplications/expo-llm-wiki/issues/515) T1.5 r1 fold) ([fcf01e4](https://github.com/equationalapplications/expo-llm-wiki/commit/fcf01e491670c09f4979ae91c211ee3aae1b3483))
+* **core:** force the forget timeout race winner with fake timers ([#515](https://github.com/equationalapplications/expo-llm-wiki/issues/515)) ([7fb03db](https://github.com/equationalapplications/expo-llm-wiki/commit/7fb03dbc63345f2f681a87cc51957b98a89fcac7)), references [#514](https://github.com/equationalapplications/expo-llm-wiki/issues/514)
+* **core:** reconnect hookSleepSettled to the hook's completion (CodeRabbit fold) ([cb3b23f](https://github.com/equationalapplications/expo-llm-wiki/commit/cb3b23f7e149b52f3807b30f2af63448dadc636d)), references [#517](https://github.com/equationalapplications/expo-llm-wiki/issues/517)
+* **core:** T3 Opus tidies — scoped afterEach, review note out of code ([ae5c2d5](https://github.com/equationalapplications/expo-llm-wiki/commit/ae5c2d5abdcf4bfe8afe6ad74d5fea42af937954))
+
 ## [9.21.2](https://github.com/equationalapplications/expo-llm-wiki/compare/v9.21.1...v9.21.2) (2026-12-05)
 
 ### Bug Fixes
