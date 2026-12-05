@@ -5,10 +5,17 @@
 Core suite 283 files / 3809 tests green at the fold head; typecheck exit 0.
 
 **Superseded in part (2026-12-05):** the EXPORT half of premise 5 below —
-"exports re-emit the stored list verbatim" — is superseded by
+"exports re-emit the stored list verbatim" — together with the export-pin
+statements that follow from it (§3 and §5) is superseded by
 `specs/okf-verified-export-depth` (#519, PR #520, owner ruling option 1):
-the export now omits contract-violating `okf_verified` elements with a
-diagnostic. The keep-raw READ DTO ruling in §2.2 stands untouched.
+the export now omits contract-violating `okf_verified` elements. The
+supersession is scoped to export behavior; premise 5's READ half and the
+keep-raw READ DTO ruling in §2.2 stand untouched. How export reports the
+drops: reporting is unconditional through `formatOkfBundle`'s
+`droppedVerified` return receipt (`[]` when nothing dropped); the hydrated
+`okf_verified_corrupt_dropped` diagnostic is emitted only when the export
+call carries `onDiagnostic`; the `llm-wiki/1` profile skips the sanitize
+pass entirely and returns an empty receipt.
 
 **Review history:** T1.5 Haiku r1 ($0.0091, REQUEST CHANGES → folded) + delta
 r2 ($0.0044, all resolved); T3 Opus delta cycle 2 ($0.36, APPROVE WITH NITS,
