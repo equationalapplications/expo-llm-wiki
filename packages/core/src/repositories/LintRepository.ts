@@ -9,7 +9,19 @@ export class LintRepository extends BaseRepository {
          SUM(CASE WHEN lifecycle_status = 'draft' THEN 1 ELSE 0 END) AS drafts,
          SUM(CASE WHEN lifecycle_status NOT IN ('stable','draft','deprecated') THEN 1 ELSE 0 END) AS unknown_status,
          SUM(CASE WHEN source_type = 'librarian_inferred'
-                   AND COALESCE(json_array_length(CASE WHEN json_valid(okf_verified) THEN okf_verified END), 0) = 0
+                   AND NOT EXISTS (
+                     -- #510 T1.5 r2: count a row unverified unless its list
+                     -- holds at least one OBJECT element — the same
+                     -- plain-object rule the readers apply. json_type must
+                     -- gate array-ness before json_each (a bare mapping
+                     -- would otherwise iterate its VALUES); invalid JSON
+                     -- stays unverified via the NULL CASE, as before.
+                     SELECT 1
+                       FROM json_each(CASE WHEN json_valid(okf_verified)
+                                            AND json_type(okf_verified) = 'array'
+                                           THEN okf_verified END)
+                      WHERE type = 'object'
+                   )
                   THEN 1 ELSE 0 END) AS unverified
        FROM ${this.prefix}entries
        WHERE entity_id = ? AND deleted_at IS NULL`,

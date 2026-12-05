@@ -111,21 +111,82 @@ describe('OkfTrustWritesRepository', () => {
     expect(parsed.some((e: { by?: string }) => e.by === 'ghost')).toBe(false);
   });
 
-  it('#510 T1.5 r1: a corrupt STRING element inside a stored list still fails the append loudly', async () => {
-    // json_type(value) parses each element value as JSON text; a non-JSON
-    // string element throws "malformed JSON" — loud, pre-existing, and the
-    // row is untouched. (This was the real mechanism behind the r2-era
-    // bare-mapping pin; it lives on the list path, not the bare-mapping one.)
+  it('#510 T1.5 r2: a corrupt STRING element inside a stored list is DROPPED on append', async () => {
+    // json_each's `type` column reports each element's ACTUAL type — unlike
+    // json_type(value), which RE-PARSES the element text (probe-verified
+    // 2026-12-05: json_type('{"by":"x"}') = 'object'). The r1-era
+    // loud-throw pin rested on that re-parse; the type-column filter
+    // removes both the throw and the laundering it hid: string elements
+    // drop, exactly like the stored-row readers read them (absent).
     const { wiki, db } = await makeWiki();
     await insertProbeFact(db, 1_700_000_000_000);
     await db.runAsync(`UPDATE llm_wiki_entries SET okf_verified = '["human:x"]' WHERE id = 'probe'`);
-    await expect(
-      wiki.writeOkfTrust('probe', 'e1', [{ by: 'process:y', at: '2026-02-01T00:00:00Z' }]),
-    ).rejects.toThrow(/malformed JSON/);
+    await wiki.writeOkfTrust('probe', 'e1', [{ by: 'process:y', at: '2026-02-01T00:00:00Z' }]);
     const row = await db.getFirstAsync<{ okf_verified: string }>(
       `SELECT okf_verified FROM llm_wiki_entries WHERE id = 'probe'`,
     );
-    expect(row?.okf_verified).toBe('["human:x"]');
+    expect(JSON.parse(row?.okf_verified ?? '[]')).toEqual([
+      { by: 'process:y', at: '2026-02-01T00:00:00Z' },
+    ]);
+  });
+
+  it('#510 T1.5 r2: a DOUBLE-ENCODED element is not laundered into an event', async () => {
+    // The laundering shape json_type(value) missed: a stored string holding
+    // JSON re-parses as 'object' through json_type(value) and json_patch
+    // then turns it into a REAL event (probe: ghost event incorporated).
+    // With the type-column filter the string drops instead.
+    const { wiki, db } = await makeWiki();
+    await insertProbeFact(db, 1_700_000_000_000);
+    await db.runAsync(
+      `UPDATE llm_wiki_entries SET okf_verified = '["{\\"by\\":\\"human:ghost\\",\\"at\\":\\"2025-01-01T00:00:00Z\\"}"]' WHERE id = 'probe'`,
+    );
+    await wiki.writeOkfTrust('probe', 'e1', [{ by: 'human:real', at: '2026-01-01T00:00:00Z' }]);
+    const row = await db.getFirstAsync<{ okf_verified: string }>(
+      `SELECT okf_verified FROM llm_wiki_entries WHERE id = 'probe'`,
+    );
+    const parsed = JSON.parse(row?.okf_verified ?? '[]');
+    expect(parsed).toEqual([{ by: 'human:real', at: '2026-01-01T00:00:00Z' }]);
+    expect(parsed.some((e: { by?: string }) => e.by === 'human:ghost')).toBe(false);
+  });
+
+  it('#510 T1.5 r2: corrupt elements in the INCOMING batch are filtered before the write', async () => {
+    // Engine write paths never persist a corrupt element from the caller's
+    // batch either: json_patch would rewrite a scalar 42 into {} (a fake
+    // machine-confirmed event) and null would ride into storage verbatim
+    // (probe-verified 2026-12-05). Same plain-object rule as the import
+    // sanitizer and the readers.
+    const { wiki, db } = await makeWiki();
+    await insertProbeFact(db, 1_700_000_000_000);
+    await wiki.writeOkfTrust('probe', 'e1', [
+      42,
+      null,
+      { by: 'human:real', at: '2026-01-01T00:00:00Z' },
+    ] as unknown as Parameters<WikiMemory['writeOkfTrust']>[2]);
+    const row = await db.getFirstAsync<{ okf_verified: string }>(
+      `SELECT okf_verified FROM llm_wiki_entries WHERE id = 'probe'`,
+    );
+    expect(JSON.parse(row?.okf_verified ?? '[]')).toEqual([
+      { by: 'human:real', at: '2026-01-01T00:00:00Z' },
+    ]);
+  });
+
+  it('#510 T1.5 r2: a corrupt-only batch is a no-op — no write, mirrors untouched', async () => {
+    const { wiki, db } = await makeWiki();
+    await insertProbeFact(db, 1_700_000_000_000);
+    await db.runAsync(
+      `UPDATE llm_wiki_entries SET okf_verified = '[]', last_verified_by = 'prior', last_verified_at = 1700000000000 WHERE id = 'probe'`,
+    );
+    await wiki.writeOkfTrust('probe', 'e1', [42] as unknown as Parameters<
+      WikiMemory['writeOkfTrust']
+    >[2]);
+    const row = await db.getFirstAsync<{
+      okf_verified: string;
+      last_verified_by: string | null;
+      last_verified_at: number | null;
+    }>(`SELECT okf_verified, last_verified_by, last_verified_at FROM llm_wiki_entries WHERE id = 'probe'`);
+    expect(row?.okf_verified).toBe('[]');
+    expect(row?.last_verified_by).toBe('prior');
+    expect(row?.last_verified_at).toBe(1_700_000_000_000);
   });
 
   it('#510: the tasks append arm drops corrupt elements the same way (SQL parity)', async () => {

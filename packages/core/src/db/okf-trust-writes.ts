@@ -64,21 +64,22 @@ export class OkfTrustWritesRepository {
    * explicit `null`; and every extra key the caller passes on an event rides
    * the stored JSON verbatim — inline extras for `verified[]` are the
    * documented §13.4 home, validated only by the §A3c wire bound at import.
-   * #510 (review M2 + r3 M1; mechanism corrected T1.5 r1): the
-   * stored-history arm keeps only plain-object elements of a stored
-   * LIST — the arm is array-gated (`json_type(...) = 'array'`), so a
-   * non-array stored value (a bare mapping) contributes nothing,
-   * exactly like the stored-row readers (`parseJsonArray` / crate
-   * `parse_json_array` both return `[]`). Array-gating is load-bearing:
-   * `json_each` ACCEPTS a top-level object and iterates its VALUES, so
-   * an unfiltered bare mapping whose values are objects would sail
-   * through the `json_type(value)='object'` element filter and be
-   * laundered into fake events (probe-verified 2026-12-05). Corrupt
-   * elements INSIDE a list — a non-JSON string like `"human:x"` — still
-   * fail the append loudly (`json_type(value)` throws "malformed JSON"
-   * on them; the row is untouched): loud, not silent, pre-existing.
-   * Engine writers never store these shapes — the import sanitizer
-   * normalizes at the boundary.
+   * #510 (review M2 + r3 M1; mechanism corrected T1.5 r1, filter
+   * hardened T1.5 r2): the stored-history arm keeps only elements whose
+   * json_each `type` column is 'object' — the column reports the
+   * element's ACTUAL type, unlike `json_type(value)` which re-parses the
+   * element text (a double-encoded string holding JSON read as 'object'
+   * and json_patch laundered it into a fake event; probe-verified
+   * 2026-12-05). The arm is also array-gated (`json_type(col) =
+   * 'array'`), so a non-array stored value (a bare mapping) contributes
+   * nothing, exactly like the stored-row readers (`parseJsonArray` /
+   * crate `parse_json_array` both return `[]`). The CALLER'S batch is
+   * filtered to plain objects in TypeScript before the write — the same
+   * owner predicate as the import sanitizer and the readers — so a
+   * corrupt-only batch is a no-op and no corrupt element is ever
+   * persisted (json_patch would rewrite a scalar 42 into `{}` and null
+   * would ride into storage verbatim). Engine writers never store these
+   * shapes — the import sanitizer normalizes at the boundary.
    */
   async writeOkfTrust(
     entryId: string,
@@ -87,9 +88,16 @@ export class OkfTrustWritesRepository {
     tx?: SQLiteAdapter,
   ): Promise<void> {
     const executor = this.getExecutor(tx);
-    if (verified.length === 0) return;
-    const latest = latestVerified(verified, Date.now());
-    const newEventsJson = JSON.stringify(verified);
+    // Plain-object filter on the CALLER'S batch (T1.5 r2): the same owner
+    // predicate as the import sanitizer and the readers. json_patch would
+    // rewrite a scalar 42 into {} (a fake machine-confirmed event) and null
+    // would ride into storage verbatim; a corrupt-only batch is a no-op.
+    const batch = verified.filter(
+      (v): v is OkfVerifiedEntry => v !== null && typeof v === 'object' && !Array.isArray(v),
+    );
+    if (batch.length === 0) return;
+    const latest = latestVerified(batch, Date.now());
+    const newEventsJson = JSON.stringify(batch);
     await executor.runAsync(
       `UPDATE ${this.prefix}entries
          SET okf_verified = COALESCE(
@@ -99,7 +107,7 @@ export class OkfTrustWritesRepository {
                      json_extract(value, '$.by') AS by_val,
                      json_extract(value, '$.at') AS at_val
               FROM json_each(CASE json_type(${this.prefix}entries.okf_verified) WHEN 'array' THEN ${this.prefix}entries.okf_verified ELSE '[]' END)
-              WHERE json_type(value) = 'object'
+              WHERE type = 'object'
               UNION ALL
               SELECT value,
                      json_extract(value, '$.by'),
@@ -199,9 +207,16 @@ export class OkfTrustWritesRepository {
     tx?: SQLiteAdapter,
   ): Promise<void> {
     const executor = this.getExecutor(tx);
-    if (verified.length === 0) return;
-    const latest = latestVerified(verified, Date.now());
-    const newEventsJson = JSON.stringify(verified);
+    // Plain-object filter on the CALLER'S batch (T1.5 r2): the same owner
+    // predicate as the import sanitizer and the readers. json_patch would
+    // rewrite a scalar 42 into {} (a fake machine-confirmed event) and null
+    // would ride into storage verbatim; a corrupt-only batch is a no-op.
+    const batch = verified.filter(
+      (v): v is OkfVerifiedEntry => v !== null && typeof v === 'object' && !Array.isArray(v),
+    );
+    if (batch.length === 0) return;
+    const latest = latestVerified(batch, Date.now());
+    const newEventsJson = JSON.stringify(batch);
     await executor.runAsync(
       `UPDATE ${this.prefix}tasks
          SET okf_verified = COALESCE(
@@ -211,7 +226,7 @@ export class OkfTrustWritesRepository {
                      json_extract(value, '$.by') AS by_val,
                      json_extract(value, '$.at') AS at_val
               FROM json_each(CASE json_type(${this.prefix}tasks.okf_verified) WHEN 'array' THEN ${this.prefix}tasks.okf_verified ELSE '[]' END)
-              WHERE json_type(value) = 'object'
+              WHERE type = 'object'
               UNION ALL
               SELECT value,
                      json_extract(value, '$.by'),
