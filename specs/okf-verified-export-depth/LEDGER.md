@@ -14,15 +14,15 @@ Fable). Worktree:
       Commit `88596972` (`feat(core):`, minor). Probe uses the real
       `serializeFrontmatter`; generic `<T>` sanitize (typecheck caught the
       union widening mid-task — fixed before commit).
-- [x] Task 3 — GREEN + docs: targeted files 30/30 then **full core suite
+- [x] Task 3 — GREEN + docs: targeted files green, then **full core suite
       284 files / 3819 tests passed (177.76s)**; typecheck exit 0 after the
       probe-signature fixes (OkfVerifiedEntry + required frontmatter keys).
-      Note: the 3819 run predates two type-only probe edits; a confirmation
-      re-run is logged below. Docs: diagnostics.md row + read-section +
-      router note updated (commit `a3b885c7`); trust-and-provenance.md
-      carries no verbatim-export claim — no change needed (spec §8 check).
-      Confirmation re-run on the committed head: **exit 0, 131.63s** (vitest
-      exits non-zero on any failure; first run's counts: 284/3819 passed).
+      Docs: diagnostics.md row + read-section + router note updated
+      (commit `a3b885c7`); trust-and-provenance.md carries no
+      verbatim-export claim — no change needed (spec §8 check).
+      Final-state confirmations on later heads: 3822 tests after the r2
+      folds (exit 0), then the T1.5 r3 fold's targeted runs — the test
+      file ends at **14 `it` blocks** (RED ran over the original 10).
 - [ ] Task 4 — independent review converged; findings folded.
 - [ ] Task 5 — cleanup commit, ready flip, bots + CI green. **Merge: held for Kurt.**
 

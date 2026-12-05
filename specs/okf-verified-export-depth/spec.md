@@ -132,7 +132,10 @@ the DTO type says array, but §3.1's programmatic dumps are not bound by
 types, and a bare object would throw `list.filter is not a function` on a
 naive `Array` guard); a bare non-object scalar is one dropped element;
 `null`/`undefined` are absent, not a drop. The serializability probe then
-runs on the normalized plain-object entries only.
+runs on the normalized plain-object entries only. Wire note vs `main`: a
+bare-object list was silently omitted before (its `length` is undefined);
+it now wraps and the element is emitted — that emission change is part of
+this contract, not an accident.
 
 After filtering, an empty list omits the `verified` key entirely — the
 existing §5.3 absent-vs-empty rule at `:232-234` already governs the

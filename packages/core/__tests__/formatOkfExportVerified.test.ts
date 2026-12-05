@@ -212,6 +212,17 @@ describe('#519 export keeps going on unserializable okf_verified elements', () =
     expect(file(files, 'facts/f1.md').content).not.toContain('verified:');
   });
 
+  it('round-trips an element whose strings carry flow-breaking characters', () => {
+    // The writer quotes flow scalars containing `,`, `}`, quotes and
+    // brackets; the parser must read them back (T1.5 r3 minor 1 —
+    // writer/parser agreement on the round trip, not just the depth bound).
+    const tricky = { by: 'human:bob, {odd}; [1]', at: '2026-01-01T00:00:00.000Z' };
+    const dump = dumpOf([fact({ okf_verified: [tricky, GOOD] })]);
+    const { files } = formatOkfBundle(dump);
+    const reimported = parseOkfBundle('demo', files);
+    expect(reimported.entities.demo.facts[0].okf_verified).toEqual([tricky, GOOD]);
+  });
+
   it('the llm-wiki/1 profile stays untouched: no diagnostics, no verified key', () => {
     const dump = dumpOf([fact({ okf_verified: [GOOD, ...BAD] })]);
     const diagnostics: WikiDiagnostic[] = [];
