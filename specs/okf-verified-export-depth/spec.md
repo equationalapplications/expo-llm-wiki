@@ -291,7 +291,11 @@ TS-only.
 5. **Round-trip guarantee (owner directive 3)**: run the exported files
    through `parseOkfBundle` — clean parse, no `nested_too_deep`; then
    `importDump` into a fresh engine — the re-imported fact's
-   `okf_verified` equals `[validEntry]`.
+   `okf_verified` equals `[validEntry]`. Scope note: the guarantee covers
+   the #519 element-shape contract — contract-violating elements are
+   excluded, kept plain-object elements round-trip. Exotic scalar
+   payloads inside otherwise-well-formed elements (e.g. a `NaN` value) are
+   the frontmatter writer's general fidelity domain, not this lane's.
 6. **v2 profile**: the same fact exports under `llm-wiki/2` with the same
    filter and a clean parse (the v2 builder shares the `:235` path).
 7. **Clean dump regression**: an all-clean dump emits zero diagnostics and

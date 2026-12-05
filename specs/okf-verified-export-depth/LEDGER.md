@@ -3,10 +3,12 @@
 In flight: Task 1 (RED pin) starting. Worktree:
 `~/.hermes/cache/scratch/expo-llm-wiki-519`, branch `spec/519-export-verified-depth`.
 
-- [x] Task 1 — RED pin: tests written (`formatOkfExportVerified.test.ts`, 10 tests).
-      RED verified on the current writer: **9 failed / 1 passed** (vitest run,
-      5.80s) — no-throw pin fails with the serializer's over-nesting throw;
-      the passing test is the clean-dump regression (option ignored today).
+- [x] Task 1 — RED pin: tests written (`formatOkfExportVerified.test.ts`).
+      RED verified on the current writer: **9 failed / 1 passed of 10 tests**
+      (vitest run, 5.80s) — no-throw pin fails with the serializer's
+      over-nesting throw; the passing test is the clean-dump regression
+      (option ignored today). An 11th test (llm-wiki/1 untouched) was added
+      later during the review folds, after the RED run.
 - [x] Task 2 — export sanitize pass + `onDiagnostic` implemented.
       Commit `88596972` (`feat(core):`, minor). Probe uses the real
       `serializeFrontmatter`; generic `<T>` sanitize (typecheck caught the
