@@ -135,7 +135,9 @@ describe('forget on the ledger', () => {
       // Settle the hook's still-pending 200ms sleep so no fake-timer work
       // leaks past the test; the flag now flipping proves the sleep really
       // completed (and that `false` above was a live pending state, not a
-      // dead variable).
+      // dead variable). This advance must cover the sleep's FULL 200ms from
+      // its start (clock is already at 20ms here) — a smaller advance would
+      // leave the sleep unfinished and the assertion below would fail.
       await vi.advanceTimersByTimeAsync(200);
       expect(hookSleepSettled).toBe(true);
       expect(err).toBeInstanceOf(WikiExternalDeletionError);
