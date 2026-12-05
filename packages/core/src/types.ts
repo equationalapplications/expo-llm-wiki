@@ -1117,8 +1117,6 @@ export interface WikiDiagnosticDetail {
   itemIndex?: number;
   /** Machine-readable sub-reason, e.g. `'target_not_found'`. */
   reason?: string;
-  /** `okf_verified_corrupt_dropped` only: corrupt elements the sanitizer dropped. */
-  dropped?: number;
   /** Aggregated `ingest_chunk_failed` only; the first 20 failed chunk indexes. */
   chunkIndexes?: number[];
   /** Aggregated emissions only. */

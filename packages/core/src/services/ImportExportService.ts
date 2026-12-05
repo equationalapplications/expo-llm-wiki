@@ -26,22 +26,11 @@ import { parseSourceWatermark, planEventStamps } from './importEventStamps';
  * reader uses, so engine write paths never persist a corrupt element (null /
  * scalar / array) even when a dump carries one. A bare mapping wraps into a
  * one-element list (§11.2 rule 2 — mirrors `deriveTrustTier`'s own
- * normalization and `parseVerifiedFlexible`); anything else non-array is
- * absent. Internal to core: not part of the public okf API surface (kept
- * `fix:`-typed, patch release).
+ * normalization and `parseVerifiedFlexible`). Shared single source:
+ * `utils/okfVerified.ts` (T4-R1 m4). Internal to core: not part of the
+ * public okf API surface (kept `fix:`-typed, patch release).
  */
-function sanitizeVerifiedElements(value: unknown): { verified: OkfVerified; dropped: number } {
-  // DRIFT PIN (#510 review r2 M3): this predicate MUST stay identical to the
-  // private `isPlainObjectElement` in packages/okf/src/v02-helpers.ts (and to
-  // the Rust `v.is_object()` filter in crates/graphrag-core/src/okf.rs). It is
-  // duplicated here, not exported, to keep the lane fix:-typed (patch release).
-  const isPlainObjectElement = (v: unknown): v is OkfVerifiedEntry =>
-    v !== null && typeof v === 'object' && !Array.isArray(v);
-  if (isPlainObjectElement(value)) return { verified: [value], dropped: 0 };
-  if (!Array.isArray(value)) return { verified: [], dropped: 0 };
-  const verified = value.filter(isPlainObjectElement) as OkfVerified;
-  return { verified, dropped: value.length - verified.length };
-}
+import { sanitizeOkfVerifiedElements as sanitizeVerifiedElements } from '../utils/okfVerified';
 
 const MAX_EMBEDDING_BLOB_BYTES = 32 * 1024; // 8192-dim float32 ceiling
 const IMPORT_TITLE_MAX = 500;
@@ -1023,7 +1012,7 @@ export class ImportExportService {
             operation: 'importDump',
             trigger: 'call',
             entityId,
-            detail: { factId: fact.id, dropped: sanitizedFact.dropped },
+            detail: { factId: fact.id, count: sanitizedFact.dropped },
           });
         }
 
@@ -1181,7 +1170,7 @@ export class ImportExportService {
             operation: 'importDump',
             trigger: 'call',
             entityId,
-            detail: { taskId: task.id, dropped: sanitizedTask.dropped },
+            detail: { taskId: task.id, count: sanitizedTask.dropped },
           });
         }
 

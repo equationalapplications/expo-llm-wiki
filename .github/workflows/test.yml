@@ -193,7 +193,7 @@ jobs:
           # set in the same PR. Expiry 2026-12-18 is the demolition
           # deadline — this step reds again if the bump PR has not landed.
           # 2026-12-05: +GHSA-9239-v992-p74f — a 20th tar HIGH published
-          # after the bridge landed (advisory DB updated 01:30Z, reding
+          # after the bridge landed (advisory DB updated 01:30Z, reddening
           # main and every open PR mid-flight). Same tar@7.5.22 reach,
           # patched by the same 8.0.x burst; rides the identical
           # 2026-12-16 bump PR and 2026-12-18 demolition deadline.

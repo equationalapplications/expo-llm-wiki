@@ -13,7 +13,7 @@ import type { EdgeDrop } from './ontology';
 /** What a call site supplies; severity, message and timestamp are derived from `code`. */
 export type WikiDiagnosticInput = Omit<WikiDiagnostic, 'severity' | 'message' | 'at'>;
 
-type DiagnosticTarget = Pick<WikiOptions, 'onDiagnostic'>;
+export type DiagnosticTarget = Pick<WikiOptions, 'onDiagnostic'>;
 
 export const SEVERITY: Record<WikiDiagnosticCode, WikiDiagnosticSeverity> = {
   ingest_chunk_failed: 'warn',

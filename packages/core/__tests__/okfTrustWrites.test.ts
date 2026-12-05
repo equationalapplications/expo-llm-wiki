@@ -6,9 +6,14 @@ import type { SQLiteAdapter } from '../src/types';
 
 const stubOptions = { llmProvider: { generateText: async () => '{}' } } as const;
 
-async function makeWiki(): Promise<{ wiki: WikiMemory; db: SQLiteAdapter }> {
+async function makeWiki(
+  onDiagnostic?: (d: unknown) => void,
+): Promise<{ wiki: WikiMemory; db: SQLiteAdapter }> {
   const db = openTestDatabase();
-  const wiki = new WikiMemory(db, stubOptions);
+  const wiki = new WikiMemory(db, {
+    llmProvider: { generateText: async () => '{}' },
+    ...(onDiagnostic ? { onDiagnostic } : {}),
+  } as typeof stubOptions);
   await wiki.setup();
   return { wiki, db };
 }
@@ -35,10 +40,11 @@ describe('OkfTrustWritesRepository', () => {
   });
 
   it('#510: appending to a row holding corrupt elements drops them — no fake events', async () => {
-    // The append SQL keeps only stored elements where json_type = 'object'
-    // (#510 review M2): merge-patch would otherwise rewrite a stored scalar
-    // into `{}` — a fake event the unrestricted branch would count as
-    // machine-confirmed. Corrupt elements are absent, not laundered.
+    // The append SQL keeps only stored elements whose json_each `type`
+    // column is 'object' (#510 review M2; type column per T1.5 r2):
+    // merge-patch would otherwise rewrite a stored scalar into `{}` — a
+    // fake event the unrestricted branch would count as machine-confirmed.
+    // Corrupt elements are absent, not laundered.
     const { wiki, db } = await makeWiki();
     await insertProbeFact(db, 1_700_000_000_000);
     await db.runAsync(`UPDATE llm_wiki_entries SET okf_verified = '[42,null]' WHERE id = 'probe'`);
@@ -54,7 +60,7 @@ describe('OkfTrustWritesRepository', () => {
     expect(deriveTrustTier(JSON.parse(row?.okf_verified ?? '[]'))).toBe('human-reviewed');
   });
 
-  it('#510: a stored plain object without by/at survives an append (json_type object)', async () => {
+  it('#510: a stored plain object without by/at survives an append (object element kept)', async () => {
     const { wiki, db } = await makeWiki();
     await insertProbeFact(db, 1_700_000_000_000);
     await db.runAsync(`UPDATE llm_wiki_entries SET okf_verified = '[{}]' WHERE id = 'probe'`);
@@ -187,6 +193,91 @@ describe('OkfTrustWritesRepository', () => {
     expect(row?.okf_verified).toBe('[]');
     expect(row?.last_verified_by).toBe('prior');
     expect(row?.last_verified_at).toBe(1_700_000_000_000);
+  });
+
+  it('#510 T4-R1 M1: append drops are REPORTED — corrupt stored history + corrupt batch emit one diagnostic', async () => {
+    const diagnostics: Array<{ code: string; detail?: Record<string, unknown> }> = [];
+    const onDiagnostic = (d: unknown) => diagnostics.push(d as { code: string; detail?: Record<string, unknown> });
+    const { wiki, db } = await makeWiki(onDiagnostic);
+    await insertProbeFact(db, 1_700_000_000_000);
+    await db.runAsync(`UPDATE llm_wiki_entries SET okf_verified = '[42,null,"{\\"by\\":\\"ghost\\"}"]' WHERE id = 'probe'`);
+    await wiki.writeOkfTrust('probe', 'e1', [7, { by: 'human:real', at: '2026-01-01T00:00:00Z' }] as unknown as Parameters<
+      WikiMemory['writeOkfTrust']
+    >[2]);
+    const row = await db.getFirstAsync<{ okf_verified: string }>(
+      `SELECT okf_verified FROM llm_wiki_entries WHERE id = 'probe'`,
+    );
+    expect(JSON.parse(row?.okf_verified ?? '[]')).toEqual([{ by: 'human:real', at: '2026-01-01T00:00:00Z' }]);
+    const hits = diagnostics.filter((d) => d.code === 'okf_verified_corrupt_dropped');
+    expect(hits).toHaveLength(1);
+    expect(hits[0].detail).toEqual({ factId: 'probe', count: 4 }); // 2 stored scalars + 1 stored string + 1 batch scalar
+  });
+
+  it('#510 T4-R1 M1: a corrupt-only batch reports its drops even though nothing is written', async () => {
+    const diagnostics: Array<{ code: string; detail?: Record<string, unknown> }> = [];
+    const onDiagnostic = (d: unknown) => diagnostics.push(d as { code: string; detail?: Record<string, unknown> });
+    const { wiki, db } = await makeWiki(onDiagnostic);
+    await insertProbeFact(db, 1_700_000_000_000);
+    await db.runAsync(
+      `UPDATE llm_wiki_entries SET okf_verified = '[]', last_verified_by = 'prior' WHERE id = 'probe'`,
+    );
+    await wiki.writeOkfTrust('probe', 'e1', [42] as unknown as Parameters<WikiMemory['writeOkfTrust']>[2]);
+    const row = await db.getFirstAsync<{ okf_verified: string; last_verified_by: string }>(
+      `SELECT okf_verified, last_verified_by FROM llm_wiki_entries WHERE id = 'probe'`,
+    );
+    expect(row?.okf_verified).toBe('[]');
+    expect(row?.last_verified_by).toBe('prior');
+    const hits = diagnostics.filter((d) => d.code === 'okf_verified_corrupt_dropped');
+    expect(hits).toHaveLength(1);
+    expect(hits[0].detail).toEqual({ factId: 'probe', count: 1 });
+  });
+
+  it('#510 T4-R1 m1: a non-JSON stored value no longer throws — it drops whole (reader parity)', async () => {
+    // json_valid gating (T4-R1 m1): the append previously raised on 'not
+    // json' / '' via json_type; the readers return [] for both. The append
+    // now heals the row the same way, and the drop is counted.
+    const diagnostics: Array<{ code: string; detail?: Record<string, unknown> }> = [];
+    const onDiagnostic = (d: unknown) => diagnostics.push(d as { code: string; detail?: Record<string, unknown> });
+    const { wiki, db } = await makeWiki(onDiagnostic);
+    await insertProbeFact(db, 1_700_000_000_000);
+    await db.runAsync(`UPDATE llm_wiki_entries SET okf_verified = 'not json' WHERE id = 'probe'`);
+    await wiki.writeOkfTrust('probe', 'e1', [{ by: 'human:x', at: '2026-01-01T00:00:00Z' }]);
+    const row = await db.getFirstAsync<{ okf_verified: string }>(
+      `SELECT okf_verified FROM llm_wiki_entries WHERE id = 'probe'`,
+    );
+    expect(JSON.parse(row?.okf_verified ?? '[]')).toEqual([{ by: 'human:x', at: '2026-01-01T00:00:00Z' }]);
+    const hits = diagnostics.filter((d) => d.code === 'okf_verified_corrupt_dropped');
+    expect(hits).toHaveLength(1);
+    expect(hits[0].detail).toEqual({ factId: 'probe', count: 1 });
+  });
+
+  it('#510 T4-R1 M1: no diagnostic on a clean append', async () => {
+    const diagnostics: Array<{ code: string }> = [];
+    const onDiagnostic = (d: unknown) => diagnostics.push(d as { code: string });
+    const { wiki, db } = await makeWiki(onDiagnostic);
+    await insertProbeFact(db, 1_700_000_000_000);
+    await wiki.writeOkfTrust('probe', 'e1', [{ by: 'human:x', at: '2026-01-01T00:00:00Z' }]);
+    expect(diagnostics.filter((d) => d.code === 'okf_verified_corrupt_dropped')).toHaveLength(0);
+  });
+
+  it('#510 T4-R1 nit: the tasks arm reports drops the same way (SQL parity)', async () => {
+    const diagnostics: Array<{ code: string; detail?: Record<string, unknown> }> = [];
+    const onDiagnostic = (d: unknown) => diagnostics.push(d as { code: string; detail?: Record<string, unknown> });
+    const { wiki, db } = await makeWiki(onDiagnostic);
+    await db.runAsync(
+      `INSERT INTO llm_wiki_tasks (id, entity_id, description, created_at, updated_at) VALUES ('probe_t', 'e1', 'T', 1700000000000, 1700000000000)`,
+    );
+    await db.runAsync(
+      `UPDATE llm_wiki_tasks SET okf_verified = '["{\\"by\\":\\"ghost\\"}"]' WHERE id = 'probe_t'`,
+    );
+    await wiki.writeOkfTrustTask('probe_t', 'e1', [{ by: 'human:x', at: '2026-01-01T00:00:00Z' }]);
+    const row = await db.getFirstAsync<{ okf_verified: string }>(
+      `SELECT okf_verified FROM llm_wiki_tasks WHERE id = 'probe_t'`,
+    );
+    expect(JSON.parse(row?.okf_verified ?? '[]')).toEqual([{ by: 'human:x', at: '2026-01-01T00:00:00Z' }]);
+    const hits = diagnostics.filter((d) => d.code === 'okf_verified_corrupt_dropped');
+    expect(hits).toHaveLength(1);
+    expect(hits[0].detail).toEqual({ taskId: 'probe_t', count: 1 });
   });
 
   it('#510: the tasks append arm drops corrupt elements the same way (SQL parity)', async () => {

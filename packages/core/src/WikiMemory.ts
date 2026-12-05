@@ -261,7 +261,7 @@ export class WikiMemory {
       this.entryRepo,
       this.options.config ?? {},
     );
-    this.okfTrustWrites = new OkfTrustWritesRepository(this.db, this.prefix);
+    this.okfTrustWrites = new OkfTrustWritesRepository(this.db, this.prefix, this.options);
   }
 
   /**

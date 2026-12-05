@@ -1,4 +1,8 @@
 import type { SQLiteAdapter } from '../types';
+import type { WikiDiagnosticInput } from '../utils/diagnostics';
+import type { DiagnosticTarget } from '../utils/diagnostics';
+import { emitDiagnostic } from '../utils/diagnostics';
+import { isPlainObjectElement } from '../utils/okfVerified';
 import {
   formatSourcesJson,
   formatVerifiedJson,
@@ -32,10 +36,71 @@ export type OkfVerifiedEntry = { by: string; at: string };
  * next full re-export/re-import — accepted for v0.2.
  */
 export class OkfTrustWritesRepository {
-  constructor(private db: SQLiteAdapter, private prefix: string) {}
+  constructor(
+    private db: SQLiteAdapter,
+    private prefix: string,
+    /** #510 T4-R1 M1: INTENT §6 honest reporting — corrupt-element drops on
+     * the append path emit a typed, content-free diagnostic when the caller
+     * wired `onDiagnostic`. */
+    private diagnostics?: DiagnosticTarget,
+  ) {}
 
   private getExecutor(tx?: SQLiteAdapter): SQLiteAdapter {
     return tx ?? this.db;
+  }
+
+  /**
+   * #510 T4-R1 M1 (INTENT §6 honest reporting): emit one content-free
+   * `okf_verified_corrupt_dropped` diagnostic when this append drops
+   * corrupt elements from the stored history and/or the caller's batch.
+   * `count` aggregates both; `factId`/`taskId` names the row; no corrupt
+   * value content ever rides the diagnostic.
+   */
+  private emitDroppedDiagnostic(
+    idField: 'factId' | 'taskId',
+    rowId: string,
+    entityId: string,
+    totalDropped: number,
+  ): void {
+    if (!this.diagnostics || totalDropped <= 0) return;
+    const input: WikiDiagnosticInput = {
+      code: 'okf_verified_corrupt_dropped',
+      operation: 'write',
+      trigger: 'call',
+      entityId,
+      detail: { [idField]: rowId, count: totalDropped },
+    };
+    emitDiagnostic(this.diagnostics, input);
+  }
+
+  /**
+   * Count what this append will DROP from one row's stored history — the
+   * json_group_array rewrite silently removes non-object elements, so
+   * INTENT §6 requires the drop to be counted before it happens. json_valid
+   * + array handling mirrors the append's own filter: invalid JSON or a
+   * non-array stored value (bare mapping) drops the WHOLE stored value
+   * (counted as one).
+   */
+  private async countStoredDropped(
+    executor: SQLiteAdapter,
+    table: string,
+    rowId: string,
+    entityId: string,
+  ): Promise<number> {
+    const shapeRow = await executor.getFirstAsync<{ okf_verified: string | null }>(
+      `SELECT ${table}.okf_verified FROM ${table} WHERE ${table}.id = ? AND ${table}.entity_id = ?`,
+      [rowId, entityId],
+    );
+    const raw = shapeRow?.okf_verified ?? null;
+    if (raw === null) return 0; // nothing stored → nothing dropped
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return 1; // non-JSON stored value drops whole
+    }
+    if (!Array.isArray(parsed)) return 1; // bare mapping / scalar drops whole
+    return parsed.filter((e) => !isPlainObjectElement(e)).length;
   }
 
   /**
@@ -70,16 +135,23 @@ export class OkfTrustWritesRepository {
    * element's ACTUAL type, unlike `json_type(value)` which re-parses the
    * element text (a double-encoded string holding JSON read as 'object'
    * and json_patch laundered it into a fake event; probe-verified
-   * 2026-12-05). The arm is also array-gated (`json_type(col) =
-   * 'array'`), so a non-array stored value (a bare mapping) contributes
-   * nothing, exactly like the stored-row readers (`parseJsonArray` /
-   * crate `parse_json_array` both return `[]`). The CALLER'S batch is
-   * filtered to plain objects in TypeScript before the write — the same
-   * owner predicate as the import sanitizer and the readers — so a
+   * 2026-12-05). The arm is also gated on `json_valid` + array-ness
+   * (T4-R1 m1), so a non-array stored value (a bare mapping) or a
+   * non-JSON stored value contributes nothing — true parity with the
+   * stored-row readers (`parseJsonArray` / crate `parse_json_array` both
+   * return `[]` for both shapes). The CALLER'S batch is filtered to
+   * plain objects in TypeScript before the write — the same owner
+   * predicate as the import sanitizer and the readers — so a
    * corrupt-only batch is a no-op and no corrupt element is ever
    * persisted (json_patch would rewrite a scalar 42 into `{}` and null
    * would ride into storage verbatim). Engine writers never store these
    * shapes — the import sanitizer normalizes at the boundary.
+   *
+   * #510 T4-R1 M1 (INTENT §6 honest reporting): every drop this append
+   * performs — corrupt stored elements, a whole non-array/non-JSON stored
+   * value, corrupt caller-batch elements — is counted and emitted as a
+   * content-free `okf_verified_corrupt_dropped` diagnostic (when the
+   * caller wired `onDiagnostic`).
    */
   async writeOkfTrust(
     entryId: string,
@@ -89,15 +161,25 @@ export class OkfTrustWritesRepository {
   ): Promise<void> {
     const executor = this.getExecutor(tx);
     // Plain-object filter on the CALLER'S batch (T1.5 r2): the same owner
-    // predicate as the import sanitizer and the readers. json_patch would
-    // rewrite a scalar 42 into {} (a fake machine-confirmed event) and null
-    // would ride into storage verbatim; a corrupt-only batch is a no-op.
-    const batch = verified.filter(
-      (v): v is OkfVerifiedEntry => v !== null && typeof v === 'object' && !Array.isArray(v),
-    );
-    if (batch.length === 0) return;
+    // predicate as the import sanitizer and the readers (shared single
+    // source, utils/okfVerified.ts — T4-R1 m4). json_patch would rewrite a
+    // scalar 42 into {} (a fake machine-confirmed event) and null would
+    // ride into storage verbatim; a corrupt-only batch is a no-op.
+    const TABLE = `${this.prefix}entries`;
+    const id = entryId;
+    const idField = 'factId' as const;
+    const batch = verified.filter(isPlainObjectElement);
+    const batchDropped = verified.length - batch.length;
+    if (batch.length === 0) {
+      // #510 T4-R1 M1: even the no-op reports its drops (INTENT §6).
+      const storedDropped = await this.countStoredDropped(executor, TABLE, id, entityId);
+      this.emitDroppedDiagnostic(idField, id, entityId, batchDropped + storedDropped);
+      return;
+    }
     const latest = latestVerified(batch, Date.now());
     const newEventsJson = JSON.stringify(batch);
+    // Count the stored-history drops BEFORE the rewrite consumes them.
+    const storedDropped = await this.countStoredDropped(executor, TABLE, id, entityId);
     await executor.runAsync(
       `UPDATE ${this.prefix}entries
          SET okf_verified = COALESCE(
@@ -106,7 +188,7 @@ export class OkfTrustWritesRepository {
               SELECT value AS old_entry,
                      json_extract(value, '$.by') AS by_val,
                      json_extract(value, '$.at') AS at_val
-              FROM json_each(CASE json_type(${this.prefix}entries.okf_verified) WHEN 'array' THEN ${this.prefix}entries.okf_verified ELSE '[]' END)
+              FROM json_each(CASE WHEN json_valid(${this.prefix}entries.okf_verified) AND json_type(${this.prefix}entries.okf_verified) = 'array' THEN ${this.prefix}entries.okf_verified ELSE '[]' END)
               WHERE type = 'object'
               UNION ALL
               SELECT value,
@@ -122,6 +204,7 @@ export class OkfTrustWritesRepository {
        WHERE id = ? AND entity_id = ?`,
       [newEventsJson, latest?.by ?? null, latest?.at ?? null, entryId, entityId],
     );
+    this.emitDroppedDiagnostic(idField, id, entityId, batchDropped + storedDropped);
   }
 
   /** Replace the `sources` list (provenance). */
@@ -208,15 +291,25 @@ export class OkfTrustWritesRepository {
   ): Promise<void> {
     const executor = this.getExecutor(tx);
     // Plain-object filter on the CALLER'S batch (T1.5 r2): the same owner
-    // predicate as the import sanitizer and the readers. json_patch would
-    // rewrite a scalar 42 into {} (a fake machine-confirmed event) and null
-    // would ride into storage verbatim; a corrupt-only batch is a no-op.
-    const batch = verified.filter(
-      (v): v is OkfVerifiedEntry => v !== null && typeof v === 'object' && !Array.isArray(v),
-    );
-    if (batch.length === 0) return;
+    // predicate as the import sanitizer and the readers (shared single
+    // source, utils/okfVerified.ts — T4-R1 m4). json_patch would rewrite a
+    // scalar 42 into {} (a fake machine-confirmed event) and null would
+    // ride into storage verbatim; a corrupt-only batch is a no-op.
+    const TABLE = `${this.prefix}tasks`;
+    const id = taskId;
+    const idField = 'taskId' as const;
+    const batch = verified.filter(isPlainObjectElement);
+    const batchDropped = verified.length - batch.length;
+    if (batch.length === 0) {
+      // #510 T4-R1 M1: even the no-op reports its drops (INTENT §6).
+      const storedDropped = await this.countStoredDropped(executor, TABLE, id, entityId);
+      this.emitDroppedDiagnostic(idField, id, entityId, batchDropped + storedDropped);
+      return;
+    }
     const latest = latestVerified(batch, Date.now());
     const newEventsJson = JSON.stringify(batch);
+    // Count the stored-history drops BEFORE the rewrite consumes them.
+    const storedDropped = await this.countStoredDropped(executor, TABLE, id, entityId);
     await executor.runAsync(
       `UPDATE ${this.prefix}tasks
          SET okf_verified = COALESCE(
@@ -225,7 +318,7 @@ export class OkfTrustWritesRepository {
               SELECT value AS old_entry,
                      json_extract(value, '$.by') AS by_val,
                      json_extract(value, '$.at') AS at_val
-              FROM json_each(CASE json_type(${this.prefix}tasks.okf_verified) WHEN 'array' THEN ${this.prefix}tasks.okf_verified ELSE '[]' END)
+              FROM json_each(CASE WHEN json_valid(${this.prefix}tasks.okf_verified) AND json_type(${this.prefix}tasks.okf_verified) = 'array' THEN ${this.prefix}tasks.okf_verified ELSE '[]' END)
               WHERE type = 'object'
               UNION ALL
               SELECT value,
@@ -241,6 +334,7 @@ export class OkfTrustWritesRepository {
        WHERE id = ? AND entity_id = ?`,
       [newEventsJson, latest?.by ?? null, latest?.at ?? null, taskId, entityId],
     );
+    this.emitDroppedDiagnostic(idField, id, entityId, batchDropped + storedDropped);
   }
 
   async writeOkfSourcesTask(

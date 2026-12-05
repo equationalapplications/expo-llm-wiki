@@ -122,7 +122,7 @@ describe('importDump okf field checks (§B12)', () => {
       expect(upserted.last_verified_by).toBe('human:x');
       const hits = diagnostics.filter((d) => d.code === 'okf_verified_corrupt_dropped');
       expect(hits).toHaveLength(1);
-      expect(hits[0].detail).toEqual({ factId: 'f1', dropped: 3 });
+      expect(hits[0].detail).toEqual({ factId: 'f1', count: 3 });
     });
 
     it('emits nothing when the list is already clean (no spurious diagnostics)', async () => {
@@ -140,7 +140,29 @@ describe('importDump okf field checks (§B12)', () => {
       expect(upserted.okf_verified).toEqual([]);
       const hits = diagnostics.filter((d) => d.code === 'okf_verified_corrupt_dropped');
       expect(hits).toHaveLength(1);
-      expect(hits[0].detail).toEqual({ taskId: 't1', dropped: 1 });
+      expect(hits[0].detail).toEqual({ taskId: 't1', count: 1 });
+    });
+
+    it('counts a bare non-object okf_verified as one dropped element (T4-R1 M1)', async () => {
+      // A bare scalar/string is not "absent" — it is a value that did not
+      // survive the sanitizer, so INTENT §6 requires it to be counted.
+      // null/undefined stay silent (the unset-field shape, not a drop).
+      await importExportService.importDump(dumpWith([
+        fact('f1', { okf_verified: 'human:x' }),
+      ]));
+      const upserted = mockEntryRepo.upsertForImport.mock.calls[0][0];
+      expect(upserted.okf_verified).toEqual([]);
+      const hits = diagnostics.filter((d) => d.code === 'okf_verified_corrupt_dropped');
+      expect(hits).toHaveLength(1);
+      expect(hits[0].detail).toEqual({ factId: 'f1', count: 1 });
+    });
+
+    it('emits nothing for an unset or null okf_verified (absent, not a drop)', async () => {
+      await importExportService.importDump(dumpWith([
+        fact('f1', {}),
+        fact('f2', { okf_verified: null }),
+      ]));
+      expect(diagnostics.filter((d) => d.code === 'okf_verified_corrupt_dropped')).toHaveLength(0);
     });
   });
 
