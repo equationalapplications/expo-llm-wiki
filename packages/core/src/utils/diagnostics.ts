@@ -13,7 +13,7 @@ import type { EdgeDrop } from './ontology';
 /** What a call site supplies; severity, message and timestamp are derived from `code`. */
 export type WikiDiagnosticInput = Omit<WikiDiagnostic, 'severity' | 'message' | 'at'>;
 
-type DiagnosticTarget = Pick<WikiOptions, 'onDiagnostic'>;
+export type DiagnosticTarget = Pick<WikiOptions, 'onDiagnostic'>;
 
 export const SEVERITY: Record<WikiDiagnosticCode, WikiDiagnosticSeverity> = {
   ingest_chunk_failed: 'warn',
@@ -68,6 +68,7 @@ export const SEVERITY: Record<WikiDiagnosticCode, WikiDiagnosticSeverity> = {
   source_event_gone: 'warn',
   derived_events_invalid: 'warn',
   okf_extra_invalid: 'warn',
+  okf_verified_corrupt_dropped: 'warn',
   okf_bundle_metadata_invalid: 'warn',
   source_store_source_too_large: 'warn',
   source_store_budget_exceeded: 'warn',
@@ -134,6 +135,7 @@ export const MESSAGE: Record<WikiDiagnosticCode, string> = {
   source_event_gone: 'A librarian candidate was dropped at apply time because the event it came from was no longer available: deleted (detail.reason gone) or forgotten with forget({ eventId }) (detail.reason forgotten) outside this instance while the pass ran.',
   derived_events_invalid: 'Import met a malformed derived_events value and stored null.',
   okf_extra_invalid: 'Import met a malformed or oversized okf_extra value and stored null, or dropped a raw-block entry no parse could have produced.',
+  okf_verified_corrupt_dropped: 'Append or import dropped corrupt okf_verified elements (non-object entries) under the #510 plain-object rule instead of persisting them; count aggregates the drop.',
   okf_bundle_metadata_invalid: 'Import met a malformed or oversized bundle metadata record and treated it as absent, or dropped a raw-block entry no parse could have produced.',
   source_store_source_too_large: 'A source document exceeded the per-document size cap and was not stored.',
   source_store_budget_exceeded: 'Storing a source document would exceed the store UTF-16 code-unit budget and it was not stored.',

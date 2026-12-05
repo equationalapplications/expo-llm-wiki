@@ -20,6 +20,16 @@ import { validateDerivedEventsValue } from '../utils/derivedEvents';
 import { seedLegacyWatermark } from './legacyWatermark';
 import { parseSourceWatermark, planEventStamps } from './importEventStamps';
 
+// #510 (import-side companion to the okf read guard): an import payload's
+// `okf_verified` is cleaned through the same plain-object rule the tier
+// reader uses, so engine write paths never persist a corrupt element (null /
+// scalar / array) even when a dump carries one. A bare mapping wraps into a
+// one-element list (§11.2 rule 2 — mirrors `deriveTrustTier`'s own
+// normalization and `parseVerifiedFlexible`). Shared single source:
+// `utils/okfVerified.ts` (T4-R1 m4). Internal to core: not part of the
+// public okf API surface (kept `fix:`-typed, patch release).
+import { sanitizeOkfVerifiedElements as sanitizeVerifiedElements } from '../utils/okfVerified';
+
 const MAX_EMBEDDING_BLOB_BYTES = 32 * 1024; // 8192-dim float32 ceiling
 const IMPORT_TITLE_MAX = 500;
 const IMPORT_BODY_MAX = 8000;
@@ -988,6 +998,21 @@ export class ImportExportService {
         // (dropping it would read as fresh), and dropped entirely when a
         // finite stale_after rides the same row (§B3 mutual exclusion).
         const stalePair = sanitizeStaleAfterPair(fact.stale_after_raw, fact.stale_after);
+        // Sanitized once; the object literal and its derived mirrors share it
+        // (T1.5 r1: the two-call form could drift apart on a future edit).
+        // A non-empty drop emits a diagnostic — corrupt trust events must not
+        // vanish without a trace (T1.5 r3).
+        const sanitizedFact = sanitizeVerifiedElements(fact.okf_verified);
+        const sanitizedVerified = sanitizedFact.verified;
+        if (sanitizedFact.dropped > 0) {
+          refusalDiagnostics.push({
+            code: 'okf_verified_corrupt_dropped',
+            operation: 'importDump',
+            trigger: 'call',
+            entityId,
+            detail: { factId: fact.id, count: sanitizedFact.dropped },
+          });
+        }
 
         const factObj: WikiFact = {
           id: fact.id,
@@ -1017,7 +1042,10 @@ export class ImportExportService {
           stale_after: stalePair.stale_after,
           generated_by: fact.generated_by ?? null,
           okf_sources: fact.okf_sources ?? [],
-          okf_verified: fact.okf_verified ?? [],
+          // #510: sanitize through the plain-object rule so an engine write
+          // path never persists a corrupt element the dump may carry.
+          // Computed once and reused by the derived mirrors below (T1.5 r1).
+          okf_verified: sanitizedVerified,
           okf_usage_window: fact.okf_usage_window ?? null,
           // OKF v0.3 (§B12) — forwarded through the checks above.
           okf_extra: factExtra.value,
@@ -1027,7 +1055,7 @@ export class ImportExportService {
           // the invariant that a raw importDump cannot carry a
           // last_verified_by that contradicts its own okf_verified list.
           ...(() => {
-            const latest = latestVerified(fact.okf_verified ?? [], Date.now());
+            const latest = latestVerified(sanitizedVerified, Date.now());
             return { last_verified_at: latest?.at ?? null, last_verified_by: latest?.by ?? null };
           })(),
         };
@@ -1130,6 +1158,19 @@ export class ImportExportService {
           });
         }
         const taskStalePair = sanitizeStaleAfterPair(task.stale_after_raw, task.stale_after);
+        // Sanitized once; shared by the literal and its derived mirrors (see
+        // the fact branch). Drops emit the same diagnostic.
+        const sanitizedTask = sanitizeVerifiedElements(task.okf_verified);
+        const sanitizedTaskVerified = sanitizedTask.verified;
+        if (sanitizedTask.dropped > 0) {
+          refusalDiagnostics.push({
+            code: 'okf_verified_corrupt_dropped',
+            operation: 'importDump',
+            trigger: 'call',
+            entityId,
+            detail: { taskId: task.id, count: sanitizedTask.dropped },
+          });
+        }
 
         await this.taskRepo.upsertForImport(
           {
@@ -1148,14 +1189,16 @@ export class ImportExportService {
             stale_after: taskStalePair.stale_after,
             generated_by: task.generated_by ?? null,
             okf_sources: task.okf_sources ?? [],
-            okf_verified: task.okf_verified ?? [],
+            // #510: same sanitize as the fact branch — never persist a
+            // corrupt element from a dump.
+            okf_verified: sanitizedTaskVerified,
             okf_usage_window: task.okf_usage_window ?? null,
             // OKF v0.3 (§B12) — forwarded through the checks above.
             okf_extra: taskExtra.value,
             stale_after_raw: taskStalePair.stale_after_raw,
             // Derived mirrors — see fact branch above; same invariant.
             ...(() => {
-              const latest = latestVerified(task.okf_verified ?? [], Date.now());
+              const latest = latestVerified(sanitizedTaskVerified, Date.now());
               return { last_verified_at: latest?.at ?? null, last_verified_by: latest?.by ?? null };
             })(),
           },

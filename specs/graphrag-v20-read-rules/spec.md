@@ -110,19 +110,19 @@ This section defines two terms.
    - A string that is empty after JS-whitespace trimming must return `false`.
    - A string that `parse_okf_timestamp` parses must return `now as f64 >= cutoff`.
    - Every other value must return `true`. This covers an unparseable string, a boolean, an array and an object.
-4. **`derive_trust_tier(verified: &serde_json::Value, generated_at: Option<&serde_json::Value>) -> TrustTier` (changed).** It must return core's `deriveTrustTier` result (`v02-helpers.ts:22-55`).
-   - The event list is empty for a JS-falsy `verified`. It is the array's elements for an array. For any other value it is a list of one element: `verified` itself. A bare mapping is the expected case (OKF v0.3 §11.2 rule 2).
+4. **`derive_trust_tier(verified: &serde_json::Value, generated_at: Option<&serde_json::Value>) -> TrustTier` (changed).** It must return core's `deriveTrustTier` result (`v02-helpers.ts:34-69`).
+   - The event list is empty for a JS-falsy `verified`. For an array it is the elements that are JSON objects — every other element (`null`, a scalar, an array) is absent and dropped, on BOTH restriction branches (#510, owner pin 2026-12-04: the plain-object guard, exact predicate `v !== null && typeof v === 'object' && !Array.isArray(v)`). For any other value the list is one element when `verified` itself is a JSON object (a bare mapping is the expected case, OKF v0.3 §11.2 rule 2), otherwise empty.
    - An empty event list must return `Unverified`.
    - A restriction applies when `generated_at` is `Some` and not `null`. The cutoff is then `parse_okf_timestamp(generated_at)`.
    - Without a restriction, every event is current.
-   - With a restriction, an event is current only when three conditions hold:
-     - the event is a JSON object;
+   - With a restriction, an event is current only when two conditions hold (events are JSON objects by construction after the #510 guard):
      - its `at` value parses through `parse_okf_timestamp`;
      - the parsed `at` is `>=` the cutoff.
    - A cutoff of `None` makes no event current.
    - No current event must return `Unverified`.
    - A current event whose `by` is a string that starts with `human:` must return `HumanReviewed`.
    - Otherwise the result must be `MachineConfirmed`.
+   - INTENDED (owner predicate pin, do not "fix" one engine only): a stored `{}` — a plain object without `by`/`at` — still counts as an event and reads `machine-confirmed` on the unrestricted branch on both engines. Only NON-object elements are absent.
 5. **Remove `parse_stale_after` and `parse_stale_after_date`.** `parse_okf_timestamp` replaces both. The calendar helpers stay.
 6. **Module comment.** The comment at `okf.rs:1-5` must name the current sources. These are `packages/okf/src/v02-helpers.ts` (`deriveTrustTier`, `isStaleAfter`) and `packages/okf/src/v03-helpers.ts` (`parseOkfTimestamp`). The obsolete "Task 9 hydration" note at `okf.rs:36-38` must go.
 
@@ -151,7 +151,7 @@ This section defines two terms.
 
 1. The change must delete the "Read-rule divergence (schema v20)" note at lines 7-10.
 2. The "Schema contract (REQ-SQL-04)" section must gain one sentence. The sentence must say that hydration applies core's v0.3 read rules: a raw `stale_after` is never fresh, and trust tiers count current events only.
-3. The "Declared differences vs the TS baseline" list must gain the four items in this spec's "Declared differences" section.
+3. The "Declared differences vs the TS baseline" list must gain the items in this spec's "Declared differences" section that remain — the first was retired when #510 landed (PR #512), leaving three.
 
 ### 5. Test schemas
 
@@ -220,18 +220,9 @@ The clock stays a caller parameter (`now_ms`). The currency cutoff does not use 
 
 ## Declared differences
 
-This investigation found four places where the crate's `isStale`, `trustTier` or `stale_after` results must differ from core's after this change. All four enter the README's "Declared differences vs the TS baseline" list. Each needs a column value that this investigation found no engine write path to produce. Out of scope names the coercions this spec does not audit.
+This investigation found four places where the crate's `isStale`, `trustTier` or `stale_after` results must differ from core's after this change. Three remain; the first was retired when #510 landed (see below). The remaining three enter the README's "Declared differences vs the TS baseline" list. Each needs a column value that this investigation found no engine write path to produce. Out of scope names the coercions this spec does not audit.
 
-1. **A `null` element in `okf_verified` on a row with an actor.** Core's
-   filter evaluates `v.at` with no null guard (`v02-helpers.ts:38`).
-   `parseJsonArray` keeps `null` elements
-   (`packages/core/src/repositories/rowMappers.ts:11-22`). Core's
-   `mapRowToFact` therefore throws a `TypeError`. The crate must treat that
-   element as a non-current event and continue. The JSON dump import cannot
-   write such an element. It calls `latestVerified`, which also reads `e.at`
-   and throws first
-   (`packages/core/src/services/ImportExportService.ts:1030`,
-   `v02-helpers.ts:160-161`). A host's own SQL can write one.
+1. **RETIRED (#510, PR #512) — a `null` element in `okf_verified` on a row with an actor.** At investigation time core's filter evaluated `v.at` with no null guard and threw a `TypeError` (`mapRowToFact`), while the crate treated that element as a non-current event and continued. #510 (owner ruling 2026-12-04) fixed core instead of documenting: both engines now drop every non-object `okf_verified` element — `null`, a scalar, an array — on both restriction branches (the plain-object guard), the trust-append path keeps only object stored elements (filtered on `json_each`'s `type` column, gated on `json_valid` + array-ness; the append reports its drops through `okf_verified_corrupt_dropped`), and the import path sanitizes through the same rule. The README entry was removed; the parity fixture pins the corrupt shapes (`okf_v03_read_rules` rows `corrupt_*`).
 2. **TEXT or BLOB in the `stale_after` column.** Core reads the column
    through `Number(value)` (`EntryRepository.ts:74`). The crate must read
    every TEXT and every BLOB value as stale, with a `stale_after` value of
@@ -375,11 +366,11 @@ pnpm test
 - **Export behavior.** The crate has no export path. This spec does not change the owner's 2026-12-04 export ruling. Under that ruling, raw-only rows export with no `stale_after` key on `llm-wiki/1` and `llm-wiki/2`. No export writes a synthetic past cutoff (INTENT rule 6).
 - **Routing the production read path through the crate.** INTENT §Out of scope forbids it until the adoption gates pass (rule 11). This spec moves no gate.
 - **Re-syncing the test DDLs to the full v20 schema.** Each DDL gains the two v20 columns only (Proposed change §5).
-- **Other pre-existing coercion differences** for values outside the schema, apart from the four in "Declared differences". This spec does not audit them.
+- **Other pre-existing coercion differences** for values outside the schema, apart from those in "Declared differences" (four found; the first was retired by #510). This spec does not audit them.
 
 ## Open questions
 
 Both open questions are resolved by owner ruling (2026-12-04, thread 1578057465407213717); none remain.
 
 1. **The `llm-wiki/2` downgrade doc edit** belongs in this lane (owner ruling). It is Proposed change §7 and a Files-touched entry; the plan gains one task for it.
-2. **Core's `TypeError` on a `null` `okf_verified` element** is tracked as `equationalapplications/expo-llm-wiki#510` (owner ruling: separate issue; PR #509 does not touch `packages/okf`). Declared difference 1 stands until #510 lands.
+2. **Core's `TypeError` on a `null` `okf_verified` element** is tracked as `equationalapplications/expo-llm-wiki#510` (owner ruling: separate issue; PR #509 does not touch `packages/okf`). RESOLVED by #510 (PR #512, 2026-12-04 owner ruling: fix, not document): both engines now drop non-object `okf_verified` elements on both branches; declared difference 1 is retired (see "Declared differences").

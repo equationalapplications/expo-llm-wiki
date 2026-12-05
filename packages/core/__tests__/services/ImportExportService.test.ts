@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { deriveTrustTier } from '@equationalapplications/core-okf';
 import { ImportExportService } from '../../src/services/ImportExportService';
 import type { MemoryDump, WikiFact } from '../../src/types';
 
@@ -177,6 +178,88 @@ describe('ImportExportService', () => {
 
       expect(mockEntryRepo.bulkSoftDeleteByEntityId).toHaveBeenCalledWith('user_1', mockDb);
       expect(mockEntryRepo.upsertForImport).toHaveBeenCalledTimes(1);
+    });
+
+    it('#510: sanitizes corrupt okf_verified elements out of an imported dump', async () => {
+      mockDump.entities['user_1'].facts[0].okf_verified = [
+        null,
+        42,
+        { by: 'human:x', at: '2026-01-01T00:00:00Z' },
+      ] as never;
+      mockDump.entities['user_1'].tasks.push({
+        id: 'task_1',
+        entity_id: 'user_1',
+        title: 'T',
+        updated_at: 100,
+        okf_verified: [null],
+      } as never);
+
+      await importExportService.importDump(mockDump);
+
+      // The persisted list keeps only plain-object events; the derived
+      // last_verified_* mirrors come from the SANITIZED list.
+      const factCall = mockEntryRepo.upsertForImport.mock.calls[0];
+      expect(factCall[0]).toMatchObject({
+        okf_verified: [{ by: 'human:x', at: '2026-01-01T00:00:00Z' }],
+        last_verified_by: 'human:x',
+        last_verified_at: new Date('2026-01-01T00:00:00Z').getTime(),
+      });
+      const taskCall = mockTaskRepo.upsertForImport.mock.calls[0];
+      expect(taskCall[0]).toMatchObject({ okf_verified: [] });
+    });
+
+    it('#510: wraps a bare-mapping okf_verified instead of dropping it (§11.2 rule 2)', async () => {
+      // deriveTrustTier tiers a bare mapping as one event; the import
+      // sanitizer must agree, not silently drop it.
+      mockDump.entities['user_1'].facts[0].okf_verified = {
+        by: 'human:y',
+        at: '2026-02-01T00:00:00Z',
+      } as never;
+
+      await importExportService.importDump(mockDump);
+
+      const factCall = mockEntryRepo.upsertForImport.mock.calls[0];
+      expect(factCall[0]).toMatchObject({
+        okf_verified: [{ by: 'human:y', at: '2026-02-01T00:00:00Z' }],
+        last_verified_by: 'human:y',
+      });
+    });
+
+    it('#510 r3 M3: the sanitizer agrees with deriveTrustTier across the corrupt-shape table', async () => {
+      // Drift pin in action: whatever shape a dump carries, the stored list
+      // must tier identically to deriveTrustTier's own reading of that shape.
+      // This holds the duplicated predicate to the okf one without exporting
+      // anything.
+      const shapes: { id: string; verified: unknown }[] = [
+        { id: 'f_null', verified: null },
+        { id: 'f_scalar', verified: 42 },
+        { id: 'f_arr', verified: [[]] },
+        { id: 'f_empty', verified: {} },
+        { id: 'f_by1', verified: { by: 123 } },
+        { id: 'f_map', verified: { by: 'human:y', at: '2026-02-01T00:00:00Z' } },
+        { id: 'f_list', verified: [null, { by: 'human:z', at: '2026-03-01T00:00:00Z' }] },
+      ];
+      mockDump.entities['user_1'].facts = shapes.map(
+        (s) =>
+          ({
+            id: s.id,
+            entity_id: 'user_1',
+            title: 'T',
+            body: 'B',
+            source_type: 'user_stated',
+            updated_at: 100,
+            okf_verified: s.verified,
+          }) as WikiFact,
+      );
+
+      await importExportService.importDump(mockDump);
+
+      const calls = mockEntryRepo.upsertForImport.mock.calls;
+      expect(calls).toHaveLength(shapes.length);
+      shapes.forEach((s, i) => {
+        const stored = calls[i][0].okf_verified as Parameters<typeof deriveTrustTier>[0];
+        expect(deriveTrustTier(stored)).toBe(deriveTrustTier(s.verified as never));
+      });
     });
 
     it('re-indexes only the facts it wrote (merge: true) (#232)', async () => {

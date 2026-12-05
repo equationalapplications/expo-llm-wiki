@@ -128,11 +128,17 @@ describe('lint', () => {
     expect(report.danglingEdges).toBe(3);
   });
 
-  it('counts okf_verified that is invalid JSON or not an array as unverified', async () => {
+  it('counts okf_verified that is invalid JSON, not an array, or a corrupt-element array as unverified', async () => {
     const { wiki, db } = await fixture();
     await fact(db, 'inf5', { source: 'librarian_inferred', verified: 'not json' });
     await fact(db, 'inf6', { source: 'librarian_inferred', verified: '{"by":"human:a"}' });
-    expect((await wiki.lint('e1')).unverifiedInferred).toBe(4);
+    // #510 T1.5 r2: a corrupt-element list hydrates as `unverified` (the
+    // readers drop [null]/[42]/[[]]), so the lint count must see it too.
+    await fact(db, 'inf7', { source: 'librarian_inferred', verified: '[null]' });
+    await fact(db, 'inf8', { source: 'librarian_inferred', verified: '[42]' });
+    await fact(db, 'inf9', { source: 'librarian_inferred', verified: '[[]]' });
+    await fact(db, 'inf10', { source: 'librarian_inferred', verified: '[{}]' });
+    expect((await wiki.lint('e1')).unverifiedInferred).toBe(7);
   });
 
   it('rejects a non-string or empty entityId', async () => {

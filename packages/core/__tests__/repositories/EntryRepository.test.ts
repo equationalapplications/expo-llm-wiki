@@ -476,4 +476,26 @@ describe('EntryRepository OKF v0.3 columns (specs/okf-v03 §F, §B11)', () => {
     expect(byId.get('g_cur')?.trustTier).toBe('human-reviewed');
     expect(byId.get('g_sticky')?.trustTier).toBe('human-reviewed');
   });
+
+  it('#510: a corrupt okf_verified element reads without throwing and contributes nothing', async () => {
+    // Issue scenario: a host SQL row holds a null element in okf_verified and
+    // an actor. mapRowToFact passed generatedAt into deriveTrustTier, whose
+    // currency filter read v.at with no guard — a TypeError. Post-guard the
+    // corrupt element is absent: corrupt-only reads unverified, a valid event
+    // beside it still tiers, and the actor-less branch no longer misreads a
+    // scalar element as machine-confirmed.
+    const base = `INSERT INTO llm_wiki_entries (id, entity_id, title, body, tags, confidence, source_type, created_at, updated_at, access_count, generated_by, okf_verified)
+      VALUES (?, 'e_g', 'T', 'B', '[]', 'certain', 'user_stated', 1000, 2000, 0, ?, ?)`;
+    await db.runAsync(base, ['c_null', 'librarian/1.0', '[null]']);
+    await db.runAsync(base, ['c_mix', 'librarian/1.0', JSON.stringify([null, { by: 'human:bob', at: '1970-01-01T00:00:02.000Z' }])]);
+    await db.runAsync(base, ['c_arr', 'librarian/1.0', '[[]]']);
+    await db.runAsync(base, ['c_scalar', null, '[42]']);
+
+    const facts = await repo.findByIds(['c_null', 'c_mix', 'c_arr', 'c_scalar']);
+    const byId = new Map(facts.map((f) => [f.id, f]));
+    expect(byId.get('c_null')?.trustTier).toBe('unverified');
+    expect(byId.get('c_mix')?.trustTier).toBe('human-reviewed');
+    expect(byId.get('c_arr')?.trustTier).toBe('unverified');
+    expect(byId.get('c_scalar')?.trustTier).toBe('unverified');
+  });
 });

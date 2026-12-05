@@ -445,7 +445,7 @@ fn replays_okf_v03_read_rules_fixture() {
     // stale_after_raw); stale_after is NULL on every row.
     const WRITER: Option<&str> = Some("llm-wiki/9.21.0");
     const HUMAN_2025: &str = r#"[{"by":"human:reviewer-1","at":"2025-06-01T00:00:00Z"}]"#;
-    let rows: [(&str, Option<&str>, i64, &str, Option<&str>); 6] = [
+    let rows: [(&str, Option<&str>, i64, &str, Option<&str>); 10] = [
         ("a", None, 1, "[]", None),
         ("raw", None, 2, "[]", Some("next tuesday")),
         ("rewritten", WRITER, 1_767_225_600_000, HUMAN_2025, None),
@@ -462,6 +462,19 @@ fn replays_okf_v03_read_rules_fixture() {
             WRITER,
             1_767_232_800_000,
             r#"[{"by":"human:reviewer-1","at":"2026-01-01T01:00:00Z"},{"by":"process:llm-wiki","at":"2026-01-01T03:00:00Z"}]"#,
+            None,
+        ),
+        // #510: corrupt okf_verified elements read as absent (parity with the
+        // TS plain-object guard). corrupt_null is the issue's TypeError case:
+        // an actor + a null element.
+        ("corrupt_null", WRITER, 1_767_236_400_000, "[null]", None),
+        ("corrupt_num", None, 1_767_236_400_001, "[42]", None),
+        ("corrupt_arr", None, 1_767_236_400_002, "[[]]", None),
+        (
+            "corrupt_mix",
+            None,
+            1_767_236_400_003,
+            r#"[null,{"by":"human:reviewer-1","at":"2025-06-01T00:00:00Z"}]"#,
             None,
         ),
     ];

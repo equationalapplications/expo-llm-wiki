@@ -440,7 +440,24 @@ fn seed_fixture_graph(conn: &Connection, category: &str, name: &str) {
             eu(conn, "sticky", 1_767_225_600_001);
             eu(conn, "reverified", 1_767_229_200_000);
             eu(conn, "confirmed", 1_767_232_800_000);
-            for t in ["raw", "rewritten", "sticky", "reverified", "confirmed"] {
+            // #510 corrupt okf_verified rows (order comes from updated_at; the
+            // walk replay pins node/edge ids only — projections are pinned by
+            // the hydrate_tests replay of the same fixture).
+            eu(conn, "corrupt_null", 1_767_236_400_000);
+            eu(conn, "corrupt_num", 1_767_236_400_001);
+            eu(conn, "corrupt_arr", 1_767_236_400_002);
+            eu(conn, "corrupt_mix", 1_767_236_400_003);
+            for t in [
+                "raw",
+                "rewritten",
+                "sticky",
+                "reverified",
+                "confirmed",
+                "corrupt_null",
+                "corrupt_num",
+                "corrupt_arr",
+                "corrupt_mix",
+            ] {
                 ed(conn, &format!("e_{t}"), "a", t);
             }
         }

@@ -66,16 +66,6 @@ Documented in module doc comments and pinned by fixtures in `tests/fixtures/`:
   DTO does not carry it.
 - **Deterministic induced-edge ordering** — edges are ordered deterministically
   rather than relying on SQLite row visitation order.
-- **A `null` element in `okf_verified` on a row with an actor.** Core's
-  filter evaluates `v.at` with no null guard (`v02-helpers.ts:38`).
-  `parseJsonArray` keeps `null` elements
-  (`packages/core/src/repositories/rowMappers.ts:11-22`). Core's
-  `mapRowToFact` therefore throws a `TypeError`. The crate treats that
-  element as a non-current event and continues. The JSON dump import cannot
-  write such an element. It calls `latestVerified`, which also reads `e.at`
-  and throws first
-  (`packages/core/src/services/ImportExportService.ts:1030`,
-  `v02-helpers.ts:160-161`). A host's own SQL can write one.
 - **TEXT or BLOB in the `stale_after` column.** Core reads the column
   through `Number(value)` (`EntryRepository.ts:74`). The crate reads every
   TEXT and every BLOB value as stale, with a `stale_after` value of `None`

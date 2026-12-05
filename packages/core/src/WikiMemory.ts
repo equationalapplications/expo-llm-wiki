@@ -1560,9 +1560,24 @@ export class WikiMemory {
     return { written, skipped };
   }
 
+  /** Per-call drop buffer when a diagnostic hook is wired, else undefined
+   * (T4-D1 m5: unwired hosts get no counting work; T4-D3 m4: one gate,
+   * three call sites). */
+  private okfDropsBuffer(): DiagnosticBuffer | undefined {
+    return typeof this.options?.onDiagnostic === 'function' ? new DiagnosticBuffer() : undefined;
+  }
+
   /** Append a verification event to a fact. Does NOT touch `updated_at`. */
   async writeOkfTrust(entryId: string, entityId: string, verified: { by: string; at: string }[]): Promise<void> {
-    return this.okfTrustWrites.writeOkfTrust(entryId, entityId, verified);
+    // Per-call buffer (T4-D2 M1): a throw from the count read or the UPDATE
+    // before flush drops the buffer — nothing delivered (INTENT §6 / spec
+    // §4.2.4 precedent). A HOST-owned transaction around this call is
+    // outside the engine's view: its rollback cannot be detected, and the
+    // drop diagnostic stays delivered (accepted bound 2,
+    // okf-trust-writes.ts header / diagnostics guide).
+    const drops = this.okfDropsBuffer();
+    await this.okfTrustWrites.writeOkfTrust(entryId, entityId, verified, undefined, drops);
+    drops?.flush(this.options);
   }
 
   /** Replace a fact's source list. Does NOT touch `updated_at`. */
@@ -1607,13 +1622,18 @@ export class WikiMemory {
     if (typeof by !== 'string' || by.trim().length === 0) {
       throw new TypeError('promoteDraft requires reviewer.by to be a non-empty string.');
     }
+    const drops = this.okfDropsBuffer();
     await this.db.withTransactionAsync(async (tx) => {
       if (!(await this.entryRepo.isLiveDraft(entryId, entityId, tx))) {
         throw new WikiDraftNotFound();
       }
       await this.okfTrustWrites.setLifecycleStatus(entryId, entityId, 'stable', tx);
-      await this.okfTrustWrites.writeOkfTrust(entryId, entityId, [{ by, at: new Date().toISOString() }], tx);
+      await this.okfTrustWrites.writeOkfTrust(entryId, entityId, [{ by, at: new Date().toISOString() }], tx, drops);
     });
+    // Flush AFTER the transaction resolved (T4-D1 m2 / T4-D2 M1): a
+    // thrown/rolled-back promotion drops the buffer — nothing delivered
+    // (INTENT §6 / spec §4.2.4 precedent).
+    drops?.flush(this.options);
   }
 
   /** Set a fact's stale_after (epoch ms) or clear it. Does NOT touch `updated_at`. */
@@ -1628,7 +1648,9 @@ export class WikiMemory {
 
   /** Task variants of the same five DAO methods. Symmetric per spec §2.5. */
   async writeOkfTrustTask(taskId: string, entityId: string, verified: { by: string; at: string }[]): Promise<void> {
-    return this.okfTrustWrites.writeOkfTrustTask(taskId, entityId, verified);
+    const drops = this.okfDropsBuffer();
+    await this.okfTrustWrites.writeOkfTrustTask(taskId, entityId, verified, undefined, drops);
+    drops?.flush(this.options);
   }
   async writeOkfSourcesTask(taskId: string, entityId: string, sources: Array<{ resource: string; [k: string]: unknown }>): Promise<void> {
     return this.okfTrustWrites.writeOkfSourcesTask(taskId, entityId, sources as any);

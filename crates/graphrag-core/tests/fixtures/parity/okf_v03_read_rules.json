@@ -10,9 +10,13 @@
     "direction": "outbound"
   },
   "captureFactProjections": true,
-  "notes": "Issue #506, specs/graphrag-v20-read-rules §6: a is the fresh unverified anchor; raw pins fail-stale from an unparsed stale_after_raw; rewritten pins that a rewrite after the only human event drops it to unverified; sticky pins that a row with no generated_by keeps human-reviewed whatever its updated_at; reverified pins the >= currency boundary through an offset timestamp; confirmed pins that only a current machine event yields machine-confirmed.",
+  "notes": "Issue #506, specs/graphrag-v20-read-rules §6: a is the fresh unverified anchor; raw pins fail-stale from an unparsed stale_after_raw; rewritten pins that a rewrite after the only human event drops it to unverified; sticky pins that a row with no generated_by keeps human-reviewed whatever its updated_at; reverified pins the >= currency boundary through an offset timestamp; confirmed pins that only a current machine event yields machine-confirmed. Issue #510 adds corrupt okf_verified rows: corrupt_null (actor + [null], the issue TypeError case), corrupt_num ([42]), corrupt_arr ([[]]), corrupt_mix ([null, human] still tiers human-reviewed) — all read the corrupt element as absent on both engines.",
   "expectedNodeIds": [
     "a",
+    "corrupt_mix",
+    "corrupt_arr",
+    "corrupt_num",
+    "corrupt_null",
     "confirmed",
     "reverified",
     "sticky",
@@ -24,6 +28,30 @@
       "id": "e_confirmed",
       "source_id": "a",
       "target_id": "confirmed",
+      "edge_type": "mentions"
+    },
+    {
+      "id": "e_corrupt_arr",
+      "source_id": "a",
+      "target_id": "corrupt_arr",
+      "edge_type": "mentions"
+    },
+    {
+      "id": "e_corrupt_mix",
+      "source_id": "a",
+      "target_id": "corrupt_mix",
+      "edge_type": "mentions"
+    },
+    {
+      "id": "e_corrupt_null",
+      "source_id": "a",
+      "target_id": "corrupt_null",
+      "edge_type": "mentions"
+    },
+    {
+      "id": "e_corrupt_num",
+      "source_id": "a",
+      "target_id": "corrupt_num",
       "edge_type": "mentions"
     },
     {
@@ -54,6 +82,26 @@
   "expectedFactProjections": [
     {
       "id": "a",
+      "isStale": false,
+      "trustTier": "unverified"
+    },
+    {
+      "id": "corrupt_mix",
+      "isStale": false,
+      "trustTier": "human-reviewed"
+    },
+    {
+      "id": "corrupt_arr",
+      "isStale": false,
+      "trustTier": "unverified"
+    },
+    {
+      "id": "corrupt_num",
+      "isStale": false,
+      "trustTier": "unverified"
+    },
+    {
+      "id": "corrupt_null",
       "isStale": false,
       "trustTier": "unverified"
     },

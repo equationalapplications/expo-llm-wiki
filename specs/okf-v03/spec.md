@@ -526,6 +526,18 @@ parameter is supplied (A2).
    list or a bare mapping (§11.2 rule 2; today a mapping throws). A
    `generatedAt` string that does not parse is present but unreadable:
    no event is current (the tier can only go down).
+   **#510 amendment (PR #512, 2026-12-04 owner pin):** the event list
+   keeps only plain-object elements — `v !== null && typeof v === 'object'
+   && !Array.isArray(v)`; a `null`, scalar or array element (in a list, or
+   as the bare `verified` itself) is ABSENT on both branches. This is a
+   deliberate behavior change: `[null]`/`[42]`/`[[]]` and a bare non-object
+   read `unverified` where pre-#510 sticky calls read `machine-confirmed`;
+   a plain `{}` still counts as an event (machine-confirmed) — intended.
+   Storage note: the stored-row readers (`parseJsonArray` / crate
+   `parse_json_array`) read a bare mapping as absent, and a trust append
+   drops it the same way (never resurrecting a dormant event); the import
+   sanitizer wraps a bare mapping at the ingest boundary, so engine-written
+   rows are always lists.
 3. **The frontmatter parser widens (refinement 15, owner ruling Q1;
    root cause 8).** `parseFrontmatter` already returns every parsed
    `key: value` line, unknown keys included (refinement 14a), and
@@ -1561,7 +1573,7 @@ and profile §14, not in a `BREAKING CHANGE` footer:
 
 **core-okf unit (new + extended):**
 - `parseOkfTimestamp`: date-only (UTC midnight, calendar-invalid rejected), `…Z`, `…+05:30`, fractional seconds, offset-less datetime rejected, garbage rejected, quoted-vs-native equivalence.
-- `deriveTrustTier(verified, generatedAt)`: current human ⇒ human-reviewed; pre-rewrite human + post-rewrite process ⇒ machine-confirmed (the §5.3 example); 1-arg calls reproduce today's sticky results exactly (R2 regression); unparseable event `at` ignored for tiering; bare mapping accepted.
+- `deriveTrustTier(verified, generatedAt)`: current human ⇒ human-reviewed; pre-rewrite human + post-rewrite process ⇒ machine-confirmed (the §5.3 example); 1-arg calls reproduce today's sticky results exactly (R2 regression; #510 amendment: corrupt non-object elements/bare non-objects are the deliberate exception — they read `unverified`, see §A2 item 2); unparseable event `at` ignored for tiering; bare mapping accepted.
 - `buildRootIndexMd`/`parseRootIndexMd` metadata round-trip, including `x-` keys.
 - `isStaleAfter` (§A1): `null`, `''` and whitespace are not stale; a date, an offset date-time and a finite number compare; `'garbage'`, an offset-less date-time and `NaN` are stale.
 - Parser (§A3), one case per rule: a full-line comment is skipped; `status: stable   # note` reads `stable`; `"2026-12-31T00:00:00Z"   # note` reads the quoted value; `https://x/y#frag` and a quoted `"a # b"` keep their `#`; an indented `resource:` under `sources:` or `executor:` never sets the top-level `resource` or `title`; a block mapping, a block list of flow mappings, and a block list of block mappings each parse to the same value as their flow form; a block scalar, a block nested past the bound and a multi-line flow collection come back in `raw` with an `issues` entry and no `frontmatter` key; an anchor or alias comes back in `issues` only, never in `raw`.
