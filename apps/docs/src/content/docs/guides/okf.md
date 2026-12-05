@@ -14,9 +14,14 @@ v0.1 (`llm-wiki/1`) and older bundles.
 
 ```ts
 import { formatOkfBundle } from '@equationalapplications/core-llm-wiki';
+import type { WikiDiagnostic } from '@equationalapplications/core-llm-wiki';
 
 const dump = await wiki.exportDump(['user-123']);
-const { files } = formatOkfBundle(dump);
+// `droppedVerified` always reports export omissions (INTENT rule 6);
+// pass your engine onDiagnostic handler (WikiOptions.onDiagnostic) to
+// also receive the hydrated okf_verified_corrupt_dropped diagnostics:
+const onDiagnostic: ((d: WikiDiagnostic) => void) | undefined = options?.onDiagnostic;
+const { files, droppedVerified } = formatOkfBundle(dump, { onDiagnostic });
 // files: Array<{ path: string; content: string }>
 // e.g. { path: 'entities/user-123/facts/fact_abc.md', content: '---\n…' }
 
