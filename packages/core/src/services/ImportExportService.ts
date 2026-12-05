@@ -12,7 +12,7 @@ import { clip, normalizeSourceRef, normalizeSourceHash } from '../utils/pure';
 import { FACT_MAPPED_KEYS, TASK_MAPPED_KEYS } from '../utils/parseOkfBundle';
 import { upsertStoredSource } from './sourceStoreUpsert';
 import { DEFAULT_MAX_CHARS_PER_SOURCE, DEFAULT_MAX_TOTAL_CHARS } from './SourceStoreService';
-import { latestVerified, parseOkfTimestamp, type OkfFrontmatterValue } from '@equationalapplications/core-okf';
+import { latestVerified, parseOkfTimestamp, sanitizeVerifiedElements, type OkfFrontmatterValue } from '@equationalapplications/core-okf';
 import { isValidRawBlockEntry, OKF_RAW_SLOT } from '../utils/okfRawBlock';
 import { emitDiagnostic } from '../utils/diagnostics';
 import { validateSourcePointerValue } from '../utils/sourcePointer';
@@ -1017,7 +1017,9 @@ export class ImportExportService {
           stale_after: stalePair.stale_after,
           generated_by: fact.generated_by ?? null,
           okf_sources: fact.okf_sources ?? [],
-          okf_verified: fact.okf_verified ?? [],
+          // #510: sanitize through the plain-object rule so an engine write
+          // path never persists a corrupt element the dump may carry.
+          okf_verified: sanitizeVerifiedElements(fact.okf_verified),
           okf_usage_window: fact.okf_usage_window ?? null,
           // OKF v0.3 (§B12) — forwarded through the checks above.
           okf_extra: factExtra.value,
@@ -1027,7 +1029,7 @@ export class ImportExportService {
           // the invariant that a raw importDump cannot carry a
           // last_verified_by that contradicts its own okf_verified list.
           ...(() => {
-            const latest = latestVerified(fact.okf_verified ?? [], Date.now());
+            const latest = latestVerified(sanitizeVerifiedElements(fact.okf_verified), Date.now());
             return { last_verified_at: latest?.at ?? null, last_verified_by: latest?.by ?? null };
           })(),
         };
@@ -1148,14 +1150,16 @@ export class ImportExportService {
             stale_after: taskStalePair.stale_after,
             generated_by: task.generated_by ?? null,
             okf_sources: task.okf_sources ?? [],
-            okf_verified: task.okf_verified ?? [],
+            // #510: same sanitize as the fact branch — never persist a
+            // corrupt element from a dump.
+            okf_verified: sanitizeVerifiedElements(task.okf_verified),
             okf_usage_window: task.okf_usage_window ?? null,
             // OKF v0.3 (§B12) — forwarded through the checks above.
             okf_extra: taskExtra.value,
             stale_after_raw: taskStalePair.stale_after_raw,
             // Derived mirrors — see fact branch above; same invariant.
             ...(() => {
-              const latest = latestVerified(task.okf_verified ?? [], Date.now());
+              const latest = latestVerified(sanitizeVerifiedElements(task.okf_verified), Date.now());
               return { last_verified_at: latest?.at ?? null, last_verified_by: latest?.by ?? null };
             })(),
           },

@@ -9,6 +9,30 @@ import { parseOkfTimestamp } from './v03-helpers';
 export type TrustTier = 'unverified' | 'machine-confirmed' | 'human-reviewed';
 
 /**
+ * #510 (owner pin 2026-12-04): a corrupt stored `okf_verified` element —
+ * `null`, a scalar, an array — is ABSENT. It is dropped before tiering so it
+ * can neither throw in the currency-restricted branch nor misread as a
+ * verified event in the unrestricted one. Deliberately looser than
+ * `parseVerifiedFlexible`'s element filter (which also demands string `by`
+ * and `at`): a plain `{}` or `{ by: 123 }` still counts as an event here.
+ */
+function isPlainObjectElement(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
+
+/**
+ * #510 (import-side companion to the read guard): an import payload's
+ * `okf_verified` list is cleaned through the same plain-object rule before
+ * it is persisted, so engine write paths never store a corrupt element
+ * (null / scalar / array) even when the dump carries one. A non-array value
+ * reads as absent — the payload contract already types this field as a list.
+ */
+export function sanitizeVerifiedElements(value: unknown): OkfVerified {
+  if (!Array.isArray(value)) return [];
+  return value.filter(isPlainObjectElement) as OkfVerified;
+}
+
+/**
  * OKF v0.3 §5.3 trust currency (spec okf-v03 §A2, ruling R2). Optional second
  * parameter `generatedAt`: epoch ms or a parseable timestamp string. When
  * provided, only events whose parsed `at >= generatedAt` are current (an
@@ -26,8 +50,10 @@ export function deriveTrustTier(
   const events: OkfVerifiedEntry[] = !verified
     ? []
     : Array.isArray(verified)
-      ? verified
-      : [verified as OkfVerifiedEntry];
+      ? verified.filter(isPlainObjectElement)
+      : isPlainObjectElement(verified)
+        ? [verified as OkfVerifiedEntry]
+        : [];
   if (events.length === 0) return 'unverified';
 
   const restricted = generatedAt !== undefined && generatedAt !== null;
@@ -128,7 +154,8 @@ export function formatVerifiedJson(entries: OkfVerified): string {
   // (lexical sort put `2026-01-01T00:00:00-08:00` before `2026-01-01T05:00:00Z`,
   // even though the latter is later in real time). Falls back to a deterministic
   // lexical tiebreak only when one or both values fail to parse.
-  const sorted = [...entries].sort((a, b) => {
+  // #510: corrupt elements (null / scalar / array) are absent — dropped, not read.
+  const sorted = entries.filter(isPlainObjectElement).sort((a, b) => {
     // §5 timestamps parse through parseOkfTimestamp: an offset-less date-time
     // is invalid (§13.2) and must not sort by the importing machine's zone.
     const ta = parseOkfTimestamp(a.at);
@@ -158,6 +185,7 @@ export function latestVerified(
   let best: OkfVerifiedEntry | null = null;
   let bestAt = -Infinity;
   for (const e of entries) {
+    if (!isPlainObjectElement(e)) continue; // #510: corrupt element is absent
     const ts = parseOkfTimestamp(e.at);
     if (ts != null && ts > bestAt) {
       best = e;

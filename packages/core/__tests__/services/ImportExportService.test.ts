@@ -179,6 +179,34 @@ describe('ImportExportService', () => {
       expect(mockEntryRepo.upsertForImport).toHaveBeenCalledTimes(1);
     });
 
+    it('#510: sanitizes corrupt okf_verified elements out of an imported dump', async () => {
+      mockDump.entities['user_1'].facts[0].okf_verified = [
+        null,
+        42,
+        { by: 'human:x', at: '2026-01-01T00:00:00Z' },
+      ] as never;
+      mockDump.entities['user_1'].tasks.push({
+        id: 'task_1',
+        entity_id: 'user_1',
+        title: 'T',
+        updated_at: 100,
+        okf_verified: [null],
+      } as never);
+
+      await importExportService.importDump(mockDump);
+
+      // The persisted list keeps only plain-object events; the derived
+      // last_verified_* mirrors come from the SANITIZED list.
+      const factCall = mockEntryRepo.upsertForImport.mock.calls[0];
+      expect(factCall[0]).toMatchObject({
+        okf_verified: [{ by: 'human:x', at: '2026-01-01T00:00:00Z' }],
+        last_verified_by: 'human:x',
+        last_verified_at: new Date('2026-01-01T00:00:00Z').getTime(),
+      });
+      const taskCall = mockTaskRepo.upsertForImport.mock.calls[0];
+      expect(taskCall[0]).toMatchObject({ okf_verified: [] });
+    });
+
     it('re-indexes only the facts it wrote (merge: true) (#232)', async () => {
       await importExportService.importDump(mockDump, { merge: true });
 

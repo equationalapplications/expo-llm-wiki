@@ -76,6 +76,45 @@ describe('deriveTrustTier', () => {
   });
 });
 
+// --- #510: corrupt okf_verified elements — owner pin 2026-12-04: guard ALL
+// non-plain-object elements (v !== null && typeof v === 'object' &&
+// !Array.isArray(v)), both branches; [null], [42], [[]] never throw or misread. ---
+describe('deriveTrustTier — corrupt okf_verified elements (#510)', () => {
+  // Pinned timestamps: the cutoff is 2026-06-01T00:00:00Z; the current event
+  // sits at it (+1ms), the stale event half a year earlier.
+  const gen = new Date('2026-06-01T00:00:00Z').getTime();
+  const currentHuman = { by: 'human:x', at: '2026-06-01T00:00:00.001Z' };
+  const staleHuman = { by: 'human:old', at: '2026-01-01T00:00:00Z' };
+
+  it('restricted branch: corrupt-only arrays never throw and read unverified', () => {
+    expect(deriveTrustTier([null] as never, gen)).toBe('unverified');
+    expect(deriveTrustTier([42] as never, gen)).toBe('unverified');
+    expect(deriveTrustTier([[]] as never, gen)).toBe('unverified');
+  });
+
+  it('unrestricted branch: corrupt-only arrays read unverified, not machine-confirmed', () => {
+    expect(deriveTrustTier([null] as never)).toBe('unverified');
+    expect(deriveTrustTier([42] as never)).toBe('unverified');
+    expect(deriveTrustTier([[]] as never)).toBe('unverified');
+  });
+
+  it('mixed arrays: corrupt elements are dropped, valid events still tier', () => {
+    expect(deriveTrustTier([null, currentHuman] as never, gen)).toBe('human-reviewed');
+    expect(deriveTrustTier([null, staleHuman] as never, gen)).toBe('unverified'); // only a stale event remains
+    expect(deriveTrustTier([42, staleHuman] as never)).toBe('human-reviewed');
+  });
+
+  it('a plain object still counts as an event even without by/at (owner predicate keeps {})', () => {
+    expect(deriveTrustTier([{}] as never)).toBe('machine-confirmed');
+    expect(deriveTrustTier([{ by: 123 }] as never)).toBe('machine-confirmed'); // non-string by is not human
+  });
+
+  it('bare non-array non-object verified reads unverified (no bogus single event)', () => {
+    expect(deriveTrustTier('x' as never)).toBe('unverified');
+    expect(deriveTrustTier(42 as never)).toBe('unverified');
+  });
+});
+
 describe('isStaleAfter', () => {
   it('null never stale', () => {
     expect(isStaleAfter(null, 1_700_000_000_000)).toBe(false);
@@ -196,6 +235,10 @@ describe('formatVerifiedJson', () => {
       { by: 'b', at: '2026-02-01T00:00:00Z' },
     ]);
   });
+  it('skips non-plain-object elements instead of throwing (#510)', () => {
+    const json = formatVerifiedJson([null, { by: 'a', at: '2026-01-01T00:00:00Z' }] as never);
+    expect(JSON.parse(json)).toEqual([{ by: 'a', at: '2026-01-01T00:00:00Z' }]);
+  });
 });
 
 describe('formatSourcesJson', () => {
@@ -227,6 +270,18 @@ describe('latestVerified', () => {
         now,
       ),
     ).toEqual({ by: 'b', at: new Date('2026-05-01T00:00:00Z').getTime() });
+  });
+  it('skips corrupt elements and still returns the latest valid entry (#510)', () => {
+    const now = new Date('2026-06-01T00:00:00Z').getTime();
+    expect(
+      latestVerified([null, { by: 'a', at: '2026-05-01T00:00:00Z' }] as never, now),
+    ).toEqual({ by: 'a', at: new Date('2026-05-01T00:00:00Z').getTime() });
+    expect(latestVerified([42, { by: 'b', at: '2026-05-01T00:00:00Z' }] as never, now)?.by).toBe('b');
+  });
+  it('corrupt-only input returns null, not a throw (#510)', () => {
+    expect(latestVerified([null] as never, 0)).toBeNull();
+    expect(latestVerified([42] as never, 0)).toBeNull();
+    expect(latestVerified([[]] as never, 0)).toBeNull();
   });
 });
 

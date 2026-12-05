@@ -449,7 +449,7 @@ describe('compatibility fixture generator (REQ-SLICE-02)', () => {
       entityId: 'entity1', sourceId: 'a', config: {},
       options: { sourceId: 'a', maxDepth: 1, direction: 'outbound' },
       captureFactProjections: true,
-      notes: 'Issue #506, specs/graphrag-v20-read-rules §6: a is the fresh unverified anchor; raw pins fail-stale from an unparsed stale_after_raw; rewritten pins that a rewrite after the only human event drops it to unverified; sticky pins that a row with no generated_by keeps human-reviewed whatever its updated_at; reverified pins the >= currency boundary through an offset timestamp; confirmed pins that only a current machine event yields machine-confirmed.',
+      notes: 'Issue #506, specs/graphrag-v20-read-rules §6: a is the fresh unverified anchor; raw pins fail-stale from an unparsed stale_after_raw; rewritten pins that a rewrite after the only human event drops it to unverified; sticky pins that a row with no generated_by keeps human-reviewed whatever its updated_at; reverified pins the >= currency boundary through an offset timestamp; confirmed pins that only a current machine event yields machine-confirmed. Issue #510 adds corrupt okf_verified rows: corrupt_null (actor + [null], the issue TypeError case), corrupt_num ([42]), corrupt_arr ([[]]), corrupt_mix ([null, human] still tiers human-reviewed) — all read the corrupt element as absent on both engines.',
     }, async (db) => {
       const human = 'human:reviewer-1';
       const machine = 'process:llm-wiki';
@@ -466,6 +466,16 @@ describe('compatibility fixture generator (REQ-SLICE-02)', () => {
         { id: 'confirmed', updated_at: 1767232800000, generated_by: writer,
           verified: [{ by: human, at: '2026-01-01T01:00:00Z' }, { by: machine, at: '2026-01-01T03:00:00Z' }],
           stale_after_raw: null },
+        // #510: corrupt okf_verified elements read as absent on both engines
+        // (plain-object guard). Actor + [null] was the issue's TypeError case.
+        { id: 'corrupt_null', updated_at: 1767236400000, generated_by: writer,
+          verified: [null as never], stale_after_raw: null },
+        { id: 'corrupt_num', updated_at: 1767236400001, generated_by: null,
+          verified: [42 as never], stale_after_raw: null },
+        { id: 'corrupt_arr', updated_at: 1767236400002, generated_by: null,
+          verified: [[] as never], stale_after_raw: null },
+        { id: 'corrupt_mix', updated_at: 1767236400003, generated_by: null,
+          verified: [null as never, { by: human, at: '2025-06-01T00:00:00Z' }], stale_after_raw: null },
       ];
       for (const n of nodes) {
         await seedEntry(db, { id: n.id, updated_at: n.updated_at });

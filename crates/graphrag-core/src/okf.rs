@@ -211,6 +211,10 @@ fn is_js_falsy(value: &serde_json::Value) -> bool {
 
 /// TS `deriveTrustTier(verified, generatedAt)`:
 /// - a JS-falsy `verified` has no events; a non-array value is one event
+///   only when it is a JSON object, absent otherwise
+/// - #510 parity with the TS plain-object guard: an array element that is
+///   not a JSON object (null, a scalar, an array) is ABSENT — dropped before
+///   tiering on BOTH branches, so it can never throw or misread
 /// - a non-null `generated_at` restricts to current events: objects whose
 ///   `at` parses and is `>=` the parsed `generated_at` (none when
 ///   `generated_at` does not parse)
@@ -222,10 +226,11 @@ pub fn derive_trust_tier(
     verified: &serde_json::Value,
     generated_at: Option<&serde_json::Value>,
 ) -> TrustTier {
-    let events: &[serde_json::Value] = match verified {
-        v if is_js_falsy(v) => &[],
-        serde_json::Value::Array(arr) => arr.as_slice(),
-        v => std::slice::from_ref(v),
+    let events: Vec<&serde_json::Value> = match verified {
+        v if is_js_falsy(v) => Vec::new(),
+        serde_json::Value::Array(arr) => arr.iter().filter(|v| v.is_object()).collect(),
+        v if v.is_object() => vec![v],
+        _ => Vec::new(),
     };
 
     // Outer `None`: unrestricted. `Some(None)`: unreadable cutoff.
@@ -238,7 +243,8 @@ pub fn derive_trust_tier(
         let current = match restriction {
             None => true,
             Some(cutoff) => {
-                // `get` is `None` for a non-object event, `null` included.
+                // #510: non-object events were already dropped above; an
+                // object whose `at` does not parse is simply not current.
                 let at = event.get("at").and_then(parse_okf_timestamp);
                 matches!((at, cutoff), (Some(at), Some(cutoff)) if at >= cutoff)
             }
@@ -447,6 +453,40 @@ mod tests {
         for v in [json!(0), json!(false), json!("")] {
             assert_eq!(derive_trust_tier(&v, None), TrustTier::Unverified);
         }
+    }
+
+    // ---- #510: corrupt okf_verified elements are absent on BOTH branches ----
+
+    #[test]
+    fn trust_tier_corrupt_elements_unrestricted_are_dropped() {
+        // Before the #510 guard these read machine-confirmed (a non-object
+        // element counted as an event); the TS guard made them unverified.
+        assert_eq!(derive_trust_tier(&json!([null]), None), TrustTier::Unverified);
+        assert_eq!(derive_trust_tier(&json!([42]), None), TrustTier::Unverified);
+        assert_eq!(derive_trust_tier(&json!([[]]), None), TrustTier::Unverified);
+    }
+
+    #[test]
+    fn trust_tier_corrupt_elements_restricted_are_dropped() {
+        let gen = json!(JUN_1_2026);
+        assert_eq!(tier(json!([null]), gen.clone()), TrustTier::Unverified);
+        assert_eq!(tier(json!([42]), gen.clone()), TrustTier::Unverified);
+        assert_eq!(tier(json!([[]]), gen), TrustTier::Unverified);
+    }
+
+    #[test]
+    fn trust_tier_mixed_corrupt_and_valid() {
+        let human = json!([null, {"by": "human:kurt", "at": "2026-01-01T00:00:00Z"}]);
+        assert_eq!(derive_trust_tier(&human, None), TrustTier::HumanReviewed);
+        let restricted = json!([42, {"by": "human:kurt", "at": "2026-07-01T00:00:00Z"}]);
+        let gen = json!(JUN_1_2026);
+        assert_eq!(tier(restricted, gen), TrustTier::HumanReviewed);
+    }
+
+    #[test]
+    fn trust_tier_bare_scalar_verified_is_absent() {
+        assert_eq!(derive_trust_tier(&json!("x"), None), TrustTier::Unverified);
+        assert_eq!(derive_trust_tier(&json!(42), None), TrustTier::Unverified);
     }
 
     // ---- parse_okf_timestamp: v03-helpers.test.ts twins (test 1) ----

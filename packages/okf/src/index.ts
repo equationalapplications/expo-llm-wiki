@@ -36,6 +36,7 @@ export {
   formatVerifiedJson,
   latestVerified,
   parseCitationsList,
+  sanitizeVerifiedElements,
   type TrustTier,
 } from './v02-helpers';
 export { parseOkfTimestamp } from './v03-helpers';
