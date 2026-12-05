@@ -186,4 +186,16 @@ describe('#519 export keeps going on unserializable okf_verified elements', () =
     const { files } = formatOkfBundle(dump);
     expect(file(files, 'facts/f1.md').content).toContain('human:bob');
   });
+
+  it('the llm-wiki/1 profile stays untouched: no diagnostics, no verified key', () => {
+    const dump = dumpOf([fact({ okf_verified: [GOOD, ...BAD] })]);
+    const diagnostics: WikiDiagnostic[] = [];
+    const { files } = formatOkfBundle(dump, {
+      profile: 'llm-wiki/1',
+      onDiagnostic: (d) => diagnostics.push(d),
+    });
+    expect(diagnostics).toHaveLength(0);
+    // v0.1 carries no verification history by design — corrupt or not.
+    expect(files.find((f) => f.path.endsWith('facts/f1.md'))!.content).not.toContain('verified:');
+  });
 });

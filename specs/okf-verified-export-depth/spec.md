@@ -134,7 +134,9 @@ After filtering, an empty list omits the `verified` key entirely — the
 existing §5.3 absent-vs-empty rule at `:232-234` already governs the
 emission, so no change is needed there.
 
-`llm-wiki/1` is untouched (it never emits `verified`).
+`llm-wiki/1` is untouched — it never emits `verified`, so the sanitize
+pass (and its diagnostics) is skipped for that profile; v1 export bytes
+and diagnostic behavior are exactly as before.
 
 ### 3.3 Diagnostic: reuse `okf_verified_corrupt_dropped`
 
@@ -158,7 +160,16 @@ convention of one emission per row):
   contract).
 - `severity`/`message`: hydrated by the same internal builder the engine
   uses (`emitDiagnostic`, `packages/core/src/utils/diagnostics.ts:216`) —
-  the existing `warn` severity and fixed template carry over unchanged.
+  severity `warn` carries over; the fixed message template is generalized
+  from "Append or import dropped…" to name all three surfaces (append,
+  import, export), since the current wording is factually wrong on an
+  export emission. Content-free wording preserved; no new code.
+- Superseded pin: `formatOkfBundle.test.ts` "#513: re-emits a corrupt
+  okf_verified element verbatim on the wire" — that test explicitly
+  anticipates "a future strip in the export layer fails here". The strip
+  is now owner-ruled; the pin is rewritten to the new contract (drop +
+  diagnostic, both `:235` and `:271` paths). #513's keep-raw ruling
+  governed the read DTO, which stays untouched.
 - The diagnostics.md note "the engine never fires this code on a read…
   write paths only" is amended to name the bundle-export surface (§8).
 

@@ -537,8 +537,14 @@ export function formatOkfBundle(
     const dir = sanitizeForFilename(entityId);
     // #519: drop contract-violating `okf_verified` elements up front, per
     // row, with a diagnostic — every later use (paths, index entries,
-    // frontmatter, v2 and v3 builders) sees the sanitized rows.
-    const { facts, tasks } = exportSanitizedVerified(bundle, entityId, options?.onDiagnostic);
+    // frontmatter, v2 and v3 builders) sees the sanitized rows. The
+    // llm-wiki/1 profile omits `verified` from the wire entirely (by
+    // design), so there is nothing to drop or report there — the pass is
+    // skipped and v1 behaves exactly as before, diagnostics included.
+    const { facts, tasks } =
+      profile === 'llm-wiki/1'
+        ? bundle
+        : exportSanitizedVerified(bundle, entityId, options?.onDiagnostic);
     const factIdToFilename = new Map(
       facts.map(f => [f.id, sanitizeConceptId(f.id)] as const),
     );

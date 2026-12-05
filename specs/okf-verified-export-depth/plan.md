@@ -12,7 +12,10 @@ all-bad row omits the key), task parity, round-trip (parseOkfBundle clean,
 importDump no `nested_too_deep`), v2 profile, clean-dump regression
 (zero diagnostics, unchanged output), no-callback path.
 **Verify RED:** run the file; the no-throw pin must fail on the current
-writer (throw). Record real output in the ledger.
+writer (throw). Record real output in the ledger. Superseded pin
+disposition: the `formatOkfBundle.test.ts` #513 keep-raw pin (fact and
+task variants) is rewritten to the new drop + diagnostic contract — it
+explicitly anticipated this strip (see spec §3.3).
 
 ## Task 2 — implement the export sanitize pass
 
