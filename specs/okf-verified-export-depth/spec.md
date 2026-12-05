@@ -1,0 +1,282 @@
+# Export keeps going on unserializable `okf_verified` elements — filter + diagnostic (#519)
+
+**Status:** Draft for owner eyes-on. Owner ruling recorded in §2.2
+(2026-12-05, thread 1578057465407213717, message `1578851279340577000`).
+Merge is held for the owner's final word.
+
+**Date:** 2026-12-05
+**Issue:** #519. Follow-up from PR #518 (merged `6aa957bb`, closes #513);
+filed by T4 Fable cycle 1 m2 on that PR.
+
+**Intent check:** Rule 6 ("Honest reporting") is satisfied by the
+diagnostic — the export now drops contract-violating elements, but never
+silently: each drop is reported with the row identity and a count, and the
+message template is content-free per the detail-field contract. Rule 13
+("clean portability") is the ruling's own stated ground: one foreign-written
+row must not brick a vault backup/export. No `INTENT.md` amendment is
+needed: unlike the rejected read-path option in the #513 spec, this drop
+path carries a diagnostic, so no new silent-drop surface is created.
+
+## 1. Problem
+
+A stored `okf_verified` list can hold an element the frontmatter writer
+cannot serialize. `formatOkfBundle` passes the stored list verbatim into
+the frontmatter (`packages/core/src/utils/formatOkfBundle.ts:235` facts,
+`:271` tasks), and the serializer throws past one nesting level
+(`packages/okf/src/frontmatter.ts:104`, `:107`, `:134`). There is no
+try/catch on the export path, so one bad element aborts the **whole bundle
+export** — every entity, every file.
+
+Premises, all verified on `origin/main` at `6aa957bb`:
+
+1. Element shapes that reach the writer and what happens today:
+   - **Over-nested plain object** — `{ by, at, ctx: { x: { y: 1 } } }`:
+     passes the #510 plain-object rule, throws at the writer's depth cap
+     (`serializeFlowMappingValue` depth ≥ 1). **Aborts the export.**
+   - **Nested array** — `[1, [2]]` as an element, or an array nested past
+     one level inside an element: throws the same way. **Aborts the
+     export.**
+   - **`null` / primitive elements** (`null`, `42`, `"x"`): these
+     *serialize* as scalars (parseable), but they violate the OKF element
+     contract — §5.3 verification events are mappings. They are the exact
+     shapes the #510 plain-object rule already treats as corrupt on every
+     write path; re-emitting them on export would make the wire bundle
+     carry elements the engine itself treats as absent.
+2. The read DTO keeps the stored list raw by design (#513, owner ruling:
+   keep-raw + document), so `formatOkfBundle` — which consumes the DTO —
+   sees whatever is stored. The engine sanitizes on `importDump`
+   (`ImportExportService.ts:1005/:1163`) and on trust appends, so rows it
+   wrote are clean; pre-#510 rows and non-engine writers are not.
+3. The parser enforces the **same** one-level bound (`too_deep` →
+   `nested_too_deep`, spec §2.6, `frontmatter.ts:549-573`). A
+   depth-tolerant serializer alone would emit YAML the repo's own parser
+   rejects — widening the format contract itself. Owner ruled that
+   out of proportion for shapes the engine never writes.
+4. `formatOkfBundle` is a pure public API (`packages/core/src/index.ts:11`)
+   with **no internal callers** — hosts call it directly after
+   `exportDump`. It is the single choke point where every export flows,
+   including dumps built programmatically.
+5. The `llm-wiki/1` profile omits `verified` entirely (by design) — only
+   the v2 (`factFrontmatterV2`/`taskFrontmatterV2`) and v3 paths carry the
+   list, and they share the two builders, so both profiles are covered by
+   one fix.
+6. Rust parity is untouched: graphrag-core hydrates the column but does
+   not format OKF bundles; the export surface is TS-only.
+
+## 2. Deciding question (ruled 2026-12-05 — see §2.2)
+
+How should bundle export behave on an `okf_verified` element the
+frontmatter writer cannot serialize (or that violates the OKF element
+contract)?
+
+### 2.2 Owner rulings (2026-12-05, thread 1578057465407213717 — do not relitigate)
+
+**Ruling: option 1 — export keeps going.** Verbatim: "Export keeps going,
+omits unserializable `verified` elements on that entry, and emits a
+diagnostic (reporting the entry/fact/task identity and dropped count
+without echoing raw payload content). Widening OKF spec §2.6
+(`nested_too_deep`) for shapes the engine never writes (`2`) is out of
+proportion, and letting one foreign-written row brick an entire vault
+backup/export (`3`) breaks clean portability."
+
+Three owner directives for the spec, and where each is answered:
+
+1. **Both call sites, all unserializable shapes** — answered in §3.1/§3.2:
+   the filter covers `:235` and `:271` via one shared sanitize pass, and
+   catches every element that violates the writer contract *or* the OKF
+   element contract (over-nested objects, nested arrays, `null`,
+   primitives), so no bad element can crash export or emit unparseable OKF
+   output.
+2. **Diagnostic shape & semver** — answered in §3.3/§3.4: reuse
+   `okf_verified_corrupt_dropped`; the export surface rides
+   `operation: 'exportDump'`, so no new code and no new detail field.
+   Release type: `feat:` (minor).
+3. **Round-trip guarantee** — answered in §3.5/§7: a pinned test proves an
+   entity with deeply nested and `null` elements exports cleanly with a
+   diagnostic, and the exported bundle re-imports under the strict §2.6
+   parser without `nested_too_deep`.
+
+## 3. Proposed change
+
+### 3.1 Choke point: inside `formatOkfBundle`
+
+The sanitize pass lives in the formatter, not in `exportDump`:
+`formatOkfBundle` is the single choke point every export flows through,
+and it is also reachable with programmatically built dumps that never
+touch the engine. Filtering in `exportDump` only would leave the public
+formatter throwing for those callers. One pass inside the formatter fixes
+both at once.
+
+### 3.2 The export sanitize pass
+
+Per entity, before frontmatter construction (so `entityId`, `factId`,
+`taskId` are all in scope for the emission), each fact's and task's
+`okf_verified` list runs through an export-side sanitizer that keeps an
+element only when **both** hold:
+
+- **Plain-object rule** (#510): non-null, non-array object — reuses the
+  existing single-source predicate (`utils/okfVerified.ts`
+  `isPlainObjectElement`; the drift-pin comment's mirrors are untouched).
+- **Serializability probe**: the element survives a real call through the
+  frontmatter serializer (`serializeFrontmatter` on a probe frontmatter
+  holding just that element, wrapped in try/catch). No depth-counting
+  logic is duplicated anywhere — the probe exercises the writer's actual
+  contract, so a future writer change cannot drift from the filter.
+
+A bare-object wrapped list (the §11.2 rule-2 normalization) is out of
+scope here: the DTO list is always an array by the time the formatter sees
+it (`parseJsonArray`), and the formatter already handles only the array
+shape.
+
+After filtering, an empty list omits the `verified` key entirely — the
+existing §5.3 absent-vs-empty rule at `:232-234` already governs the
+emission, so no change is needed there.
+
+`llm-wiki/1` is untouched (it never emits `verified`).
+
+### 3.3 Diagnostic: reuse `okf_verified_corrupt_dropped`
+
+Per dropped-element batch on one row (matching the import/append
+convention of one emission per row):
+
+- `code`: `okf_verified_corrupt_dropped` — **reused, not new**. The code
+  already means "a corrupt `okf_verified` element was dropped under the
+  plain-object contract, ids and a count, never the values"; export is the
+  same event on a new surface. Adding a sibling code (`…_export_dropped`)
+  would grow the `WikiDiagnosticCode` union and `SEVERITY` map, duplicate
+  the docs row, and split hosts' routers by surface for no routing value.
+- `operation`: `'exportDump'` — already in the
+  `WikiDiagnosticOperation` union (`types.ts:1123`); this is the
+  surface/phase marker the owner asked about, so **no new detail field**
+  is added.
+- `trigger`: `'call'` (the host invoked the export).
+- `entityId`: the entity being exported (in scope in the entity loop).
+- `detail`: `factId` or `taskId` of the offending row, `count` of dropped
+  elements. Never the values (content-free, per the detail-field
+  contract).
+- `severity`/`message`: derived — existing `warn` severity and fixed
+  template carry over unchanged.
+- The diagnostics.md note "the engine never fires this code on a read…
+  write paths only" is amended to name the bundle-export surface (§8).
+
+### 3.4 Wiring: `onDiagnostic` option on the formatter
+
+`FormatOkfBundleOptions` gains an optional callback:
+
+```ts
+export interface FormatOkfBundleOptions {
+  profile?: OkfFormatProfile;
+  /** Receives one `okf_verified_corrupt_dropped` per offending row. */
+  onDiagnostic?: (input: WikiDiagnosticInput) => void;
+}
+```
+
+The formatter emits through it when present; without it, export still
+keeps going (the drops are filtered regardless — the callback only
+controls reporting). Hosts with an engine hand wire it to their existing
+`onDiagnostic` router (the docs' practical-router example already routes
+by `code`/`severity`).
+
+### 3.5 Semver: `feat:` (minor)
+
+Two additive public surfaces land together — the new optional
+`onDiagnostic` option and a new observable emission surface (an existing
+`warn` code now also fires under `operation: 'exportDump'`) — plus a
+behavior change (throw → filtered export). The behavior change alone could
+argue `fix:`, but the new host-visible API and the new emission surface
+make this a feature: **`feat(core):` minor**. No breaking change: the
+`{ files }` return shape, both profiles, and every existing option are
+unchanged; hosts that never pass `onDiagnostic` see strictly fewer
+failures than before.
+
+## 4. Rejected alternatives
+
+- **Depth-tolerant serialization** (owner option 2, declined): the parser
+  enforces the same §2.6 one-level bound, so this widens the file-format
+  contract for shapes the engine never writes — out of proportion.
+- **Document the throw** (owner option 3, declined): one foreign-written
+  row bricks the whole vault backup/export — breaks clean portability.
+- **New diagnostic code** (`okf_verified_export_dropped`): union +
+  `SEVERITY` + docs churn; hosts' routers split by surface for no value.
+  Surface distinction is already carried by `operation: 'exportDump'`.
+- **Filter in `exportDump` only**: leaves the public formatter throwing
+  for programmatic dumps (§3.1).
+- **Drop the whole `verified` key on any bad element**: over-broad — one
+  corrupt element would erase every good event on the row; the per-element
+  filter keeps the good ones.
+
+## 5. Files touched
+
+- `packages/core/src/utils/formatOkfBundle.ts` — export sanitize pass,
+  `onDiagnostic` option, emission at both `:235` and `:271` paths.
+- `packages/core/src/types.ts` — no change expected
+  (`WikiDiagnosticDetail` and both unions already carry what §3.3 needs);
+  touched only if the impl proves otherwise.
+- `packages/core/__tests__/formatOkfBundleV3.test.ts` (or a sibling
+  `formatOkfExportVerified.test.ts`) — the §7 pins.
+- `apps/docs/src/content/docs/guides/diagnostics.md` — §8.
+- `apps/docs/src/content/docs/concepts/trust-and-provenance.md` — the
+  export sentence, if it repeats the verbatim claim (impl verifies).
+- `specs/okf-verified-export-depth/spec.md` — this spec.
+
+## 6. Rejected-import-parity note
+
+The import path (`ImportExportService.ts:1005/:1163`) already sanitizes
+with the plain-object rule and emits the same code under
+`operation: 'importDump'`; it does not need the serializability probe
+today because the wire shapes it reads are already parser-bounded (§2.6
+rejects `nested_too_deep` at parse time). The probe is export-only.
+
+## 7. Test plan (RED-first)
+
+1. **RED pin (fails on `main`)**: build a `MemoryDump` whose fact carries
+   `okf_verified = [validEntry, { by, at, ctx: { x: { y: 1 } } }, null,
+   42, [1, [2]]]`; assert `formatOkfBundle` (v3) does not throw. On
+   `main` it throws — RED.
+2. **Filter + diagnostic shape**: same dump, post-fix — no throw; exactly
+   one diagnostic: code `okf_verified_corrupt_dropped`,
+   `operation: 'exportDump'`, `trigger: 'call'`, `entityId` set,
+   `detail.factId` set, `detail.count === 4`; message equals the fixed
+   template (content-free — assert no raw payload fragments).
+3. **Wire shape**: the exported bundle's fact frontmatter carries
+   `verified: [validEntry]` — the four contract-violating elements are
+   omitted, the good one survives; a row whose list is *all* bad emits
+   `verified` absent (not `[]`).
+4. **Task row parity** (`:271`): same assertions with `detail.taskId`.
+5. **Round-trip guarantee (owner directive 3)**: run the exported files
+   through `parseOkfBundle` — clean parse, no `nested_too_deep`; then
+   `importDump` into a fresh engine — the re-imported fact's
+   `okf_verified` equals `[validEntry]`.
+6. **v2 profile**: the same fact exports under `llm-wiki/2` with the same
+   filter and a clean parse (the v2 builder shares the `:235` path).
+7. **Clean dump regression**: an all-clean dump emits zero diagnostics and
+   byte-identical output to today (no behavior change for well-formed
+   rows).
+8. **No-callback path**: omitting `onDiagnostic` still exports cleanly
+   (filtering is unconditional; the callback only reports).
+
+## 8. Docs updates
+
+- `guides/diagnostics.md`, `okf_verified_corrupt_dropped` row: add the
+  export surface — "and on `formatOkfBundle` export (wire key `verified`),
+  when a stored element violates the export contract (non-plain-object, or
+  nested past the §2.6 one-level bound): the element is omitted from that
+  row's exported `verified` list and the export keeps going
+  (`operation: 'exportDump'`; `detail.factId`/`taskId` + `count`, never
+  the values)."
+- Same file, the reading-`okf_verified` section: replace the "the
+  frontmatter serializer rejects deeply nested element shapes… so a stored
+  list holding one can fail the export" bullet (the #519 forward-link)
+  with the post-fix contract, and amend the "never fires on a read — write
+  paths only" note to "write paths and bundle export" (export is not a
+  read).
+- `concepts/trust-and-provenance.md`: qualify any "exports re-emit the
+  stored list verbatim" sentence with the export filter (impl verifies
+  whether the claim appears there; the verbatim claim's home today is
+  `diagnostics.md:116`).
+
+## 9. Open questions
+
+None blocking — §3.4's callback shape and §3.3's no-new-detail-field call
+are the two points the owner's directives asked to be checked, and both
+are answered in §2.2. Merge held for the owner's final word.
