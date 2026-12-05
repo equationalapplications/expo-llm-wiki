@@ -1,8 +1,10 @@
 # Export keeps going on unserializable `okf_verified` elements — filter + diagnostic (#519)
 
-**Status:** Draft for owner eyes-on. Owner ruling recorded in §2.2
-(2026-12-05, thread 1578057465407213717, message `1578851279340577000`).
-Merge is held for the owner's final word.
+**Status:** Reviewed (2026-12-05, PR #520). Owner ruling recorded in §2.2
+(2026-12-05, thread 1578057465407213717, message `1578851279340577000`);
+owner spec pass folded two accuracy/contract fixes (§3.4 callback type +
+hydration, §6 importDump premise) — implementation proceeds RED-first
+without another spec stop. Merge is held for the owner's final word.
 
 **Date:** 2026-12-05
 **Issue:** #519. Follow-up from PR #518 (merged `6aa957bb`, closes #513);
@@ -154,28 +156,49 @@ convention of one emission per row):
 - `detail`: `factId` or `taskId` of the offending row, `count` of dropped
   elements. Never the values (content-free, per the detail-field
   contract).
-- `severity`/`message`: derived — existing `warn` severity and fixed
-  template carry over unchanged.
+- `severity`/`message`: hydrated by the same internal builder the engine
+  uses (`emitDiagnostic`, `packages/core/src/utils/diagnostics.ts:216`) —
+  the existing `warn` severity and fixed template carry over unchanged.
 - The diagnostics.md note "the engine never fires this code on a read…
   write paths only" is amended to name the bundle-export surface (§8).
 
 ### 3.4 Wiring: `onDiagnostic` option on the formatter
 
-`FormatOkfBundleOptions` gains an optional callback:
+`FormatOkfBundleOptions` gains an optional callback typed as the
+**hydrated** diagnostic — the same shape a host's engine `onDiagnostic`
+handler already accepts (`types.ts:1312`), so the handler wires to the
+formatter with zero wrapper glue:
 
 ```ts
 export interface FormatOkfBundleOptions {
   profile?: OkfFormatProfile;
-  /** Receives one `okf_verified_corrupt_dropped` per offending row. */
-  onDiagnostic?: (input: WikiDiagnosticInput) => void;
+  /** Receives one hydrated `okf_verified_corrupt_dropped` per offending row. */
+  onDiagnostic?: (diagnostic: WikiDiagnostic) => void;
 }
 ```
 
-The formatter emits through it when present; without it, export still
-keeps going (the drops are filtered regardless — the callback only
-controls reporting). Hosts with an engine hand wire it to their existing
-`onDiagnostic` router (the docs' practical-router example already routes
-by `code`/`severity`).
+The formatter passes the option through as the `DiagnosticTarget` to the
+engine's own `emitDiagnostic` builder, so each emission is hydrated
+(`severity`, `message`, `at` populated, detail copied) exactly like every
+engine-sourced diagnostic. Not `WikiDiagnosticInput`: a raw input lacks
+`severity`/`message`/`at`, and handing hosts a second, unhydrated shape
+would force wrapper glue on every router.
+
+**Convenience-wrapper check (verified in tree):** no engine method wraps
+`formatOkfBundle` — `WikiMemory`, the services, and the package index
+expose it only as the standalone public export (`index.ts:11`); there is
+no `exportDump`-to-files convenience to auto-wire. Hosts pass their
+existing `(d: WikiDiagnostic) => void` handler directly:
+
+```ts
+const { files } = formatOkfBundle(dump, { onDiagnostic }); // same handler as engine options
+```
+
+The formatter emits through the callback when present; without it, export
+still keeps going (the drops are filtered regardless — the callback only
+controls reporting). The docs' practical-router example already routes by
+`code`/`severity`, and §8 adds this pass-through snippet to the export
+guidance.
 
 ### 3.5 Semver: `feat:` (minor)
 
@@ -219,13 +242,24 @@ failures than before.
   export sentence, if it repeats the verbatim claim (impl verifies).
 - `specs/okf-verified-export-depth/spec.md` — this spec.
 
-## 6. Rejected-import-parity note
+## 6. Import-parity note
 
-The import path (`ImportExportService.ts:1005/:1163`) already sanitizes
-with the plain-object rule and emits the same code under
-`operation: 'importDump'`; it does not need the serializability probe
-today because the wire shapes it reads are already parser-bounded (§2.6
-rejects `nested_too_deep` at parse time). The probe is export-only.
+The `parseOkfBundle` → `importDump` path (dump files read back off disk)
+sees only parser-bounded §2.6 wire shapes — `nested_too_deep` is rejected
+at parse time. **Direct JSON `importDump(MemoryDump)` calls are not so
+bounded** (`ImportExportService.ts:490`): they accept arbitrary JS
+objects, and their sanitize pass
+(`ImportExportService.ts:1005/:1163`, via `sanitizeOkfVerifiedElements`)
+checks only the #510 plain-object rule — so a direct-JSON import **can**
+store `{ by, at, ctx: { x: { y: 1 } } }` into a current, post-#512 store.
+That is exactly why the export-side probe (§3.2) is needed even on stores
+the engine wrote itself, and why it is scoped to `formatOkfBundle` here:
+the writer is the only surface whose contract the stored shape can still
+violate. Widening the import sanitize with the same probe is deliberately
+out of scope for #519 (it would be a follow-up if the owner ever wants
+symmetric strictness at ingest). Rust parity is untouched: graphrag-core
+hydrates the column but does not format OKF bundles; the export surface is
+TS-only.
 
 ## 7. Test plan (RED-first)
 
