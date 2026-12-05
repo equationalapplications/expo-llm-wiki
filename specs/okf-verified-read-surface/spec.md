@@ -1,7 +1,9 @@
 # The read surface returns stored `okf_verified` elements raw, and the docs say so
 
-**Status:** Reviewed (2026-12-05, PR #518). Owner rulings recorded in §2.2:
+**Status:** Implemented (2026-12-05, PR #518). Owner rulings recorded in §2.2:
 option (b); no predicate export; the predicate rides the docs inline.
+Review: Haiku r1 ($0.0091, REQUEST CHANGES → folded) + delta r2 ($0.0044, all
+findings resolved). Core suite 283 files / 3808 tests green; typecheck exit 0.
 **Date:** 2026-12-05
 **Issue:** #513. Follow-up from PR #512 (merged `03724852`, closes #510);
 T4 r1 m6 / T4-D4 m6, owner ruling: follow-up issue, not the PR.
