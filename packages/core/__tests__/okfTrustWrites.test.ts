@@ -329,28 +329,74 @@ describe('OkfTrustWritesRepository', () => {
     expect(hits[0].detail).toEqual({ factId: 'probe', count: 1 });
   });
 
-  it('#510 T4-D1 m2: promoteDraft reports stored drops only after the transaction resolves', async () => {
+  it('#510 T4-D1 m2 (hardened T4-D2 M2): a COMMIT FAILURE after the append delivers no diagnostic', async () => {
+    // The real property: the append RUNS inside the transaction, the commit
+    // then fails — the buffered drops fall out of scope and nothing is
+    // delivered. (The d1 version of this test threw before the append ran,
+    // so it could not fail against the old inline-emit code — exactly how
+    // the shared-instance leak got through.)
     const diagnostics: Array<{ code: string; detail?: Record<string, unknown> }> = [];
     const onDiagnostic = (d: unknown) => diagnostics.push(d as { code: string; detail?: Record<string, unknown> });
     const { wiki, db } = await makeWiki(onDiagnostic);
     await insertProbeFact(db, 1_700_000_000_000);
     await db.runAsync(`UPDATE llm_wiki_entries SET lifecycle_status = 'draft' WHERE id = 'probe'`);
     await db.runAsync(`UPDATE llm_wiki_entries SET okf_verified = '[42]' WHERE id = 'probe'`);
-    await wiki.promoteDraft('probe', 'e1', { by: 'human:kurt' });
+    const orig = db.withTransactionAsync.bind(db);
+    db.withTransactionAsync = async (fn: (tx: SQLiteAdapter) => Promise<unknown>) => {
+      await db.runAsync('BEGIN');
+      try {
+        await fn(db); // the append runs for real inside the "transaction"
+      } catch (e) {
+        await db.runAsync('ROLLBACK');
+        throw e;
+      }
+      await db.runAsync('ROLLBACK'); // simulate a COMMIT that fails → rollback
+      throw new Error('simulated COMMIT failure');
+    };
+    await expect(wiki.promoteDraft('probe', 'e1', { by: 'human:kurt' })).rejects.toThrow(/COMMIT failure/);
+    db.withTransactionAsync = orig; // restore before the follow-up write
+    // Rolled back => the buffered diagnostic is discarded, not delivered.
+    expect(diagnostics.filter((d) => d.code === 'okf_verified_corrupt_dropped')).toHaveLength(0);
+
+    // The leak shape (shared instance buffer): the NEXT successful write
+    // delivers only its own drops, never the rolled-back row's.
+    await wiki.writeOkfTrust('probe', 'e1', [{ by: 'human:clean', at: '2026-03-01T00:00:00Z' }]);
     const hits = diagnostics.filter((d) => d.code === 'okf_verified_corrupt_dropped');
     expect(hits).toHaveLength(1);
-    expect(hits[0].detail).toEqual({ factId: 'probe', count: 1 });
+    expect(hits[0].detail).toEqual({ factId: 'probe', count: 1 }); // its own stored [42] drop, nothing from the failed tx
   });
 
-  it('#510 T4-D1 m2: a failed promoteDraft (unknown draft) delivers no diagnostic', async () => {
-    const diagnostics: Array<{ code: string }> = [];
-    const onDiagnostic = (d: unknown) => diagnostics.push(d as { code: string });
-    const { wiki, db } = await makeWiki(onDiagnostic);
+  it('#510 T4-D2 m2: an unwired host pays no extra count read', async () => {
+    const { wiki, db } = await makeWiki(); // no onDiagnostic wired
     await insertProbeFact(db, 1_700_000_000_000);
-    await db.runAsync(`UPDATE llm_wiki_entries SET okf_verified = '[42]', lifecycle_status = 'draft' WHERE id = 'probe'`);
-    await expect(wiki.promoteDraft('missing-draft', 'e1', { by: 'human:kurt' })).rejects.toThrow();
-    // The write rolled back / never ran: INTENT §6 — nothing delivered.
-    expect(diagnostics.filter((d) => d.code === 'okf_verified_corrupt_dropped')).toHaveLength(0);
+    const reads: string[] = [];
+    const orig = db.getFirstAsync.bind(db);
+    db.getFirstAsync = ((sql: string, ...rest: unknown[]) => {
+      reads.push(String(sql).slice(0, 40));
+      return orig(sql, ...rest);
+    }) as typeof db.getFirstAsync;
+    await wiki.writeOkfTrust('probe', 'e1', [{ by: 'human:x', at: '2026-01-01T00:00:00Z' }]);
+    expect(reads).toHaveLength(0); // no count SELECT without a hook
+  });
+
+  it('#510 T4-D2 m3: the tasks no-op arm counts only batch drops (copy-paste-twin guard)', async () => {
+    const diagnostics: Array<{ code: string; detail?: Record<string, unknown> }> = [];
+    const onDiagnostic = (d: unknown) => diagnostics.push(d as { code: string; detail?: Record<string, unknown> });
+    const { wiki, db } = await makeWiki(onDiagnostic);
+    await db.runAsync(
+      `INSERT INTO llm_wiki_tasks (id, entity_id, description, created_at, updated_at) VALUES ('probe_t', 'e1', 'T', 1700000000000, 1700000000000)`,
+    );
+    await db.runAsync(`UPDATE llm_wiki_tasks SET okf_verified = '[42,null]' WHERE id = 'probe_t'`);
+    await wiki.writeOkfTrustTask('probe_t', 'e1', [7] as unknown as Parameters<
+      WikiMemory['writeOkfTrustTask']
+    >[2]);
+    const row = await db.getFirstAsync<{ okf_verified: string }>(
+      `SELECT okf_verified FROM llm_wiki_tasks WHERE id = 'probe_t'`,
+    );
+    expect(row?.okf_verified).toBe('[42,null]');
+    const hits = diagnostics.filter((d) => d.code === 'okf_verified_corrupt_dropped');
+    expect(hits).toHaveLength(1);
+    expect(hits[0].detail).toEqual({ taskId: 'probe_t', count: 1 }); // batch only
   });
 
   it('#510: the tasks append arm drops corrupt elements the same way (SQL parity)', async () => {

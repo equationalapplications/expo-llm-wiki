@@ -1,6 +1,6 @@
 import type { SQLiteAdapter } from '../types';
 import { isPlainObjectElement } from '../utils/okfVerified';
-import type { DiagnosticTarget, WikiDiagnosticInput } from '../utils/diagnostics';
+import { DiagnosticBuffer } from '../utils/diagnostics';
 import {
   formatSourcesJson,
   formatVerifiedJson,
@@ -34,14 +34,7 @@ export type OkfVerifiedEntry = { by: string; at: string };
  * next full re-export/re-import — accepted for v0.2.
  */
 export class OkfTrustWritesRepository {
-  constructor(
-    private db: SQLiteAdapter,
-    private prefix: string,
-    /** #510 T4-R1 M1: INTENT §6 honest reporting — corrupt-element drops on
-     * the append path emit a typed, content-free diagnostic when the caller
-     * wired `onDiagnostic`. */
-    private diagnostics?: DiagnosticTarget,
-  ) {}
+  constructor(private db: SQLiteAdapter, private prefix: string) {}
 
   private getExecutor(tx?: SQLiteAdapter): SQLiteAdapter {
     return tx ?? this.db;
@@ -54,44 +47,29 @@ export class OkfTrustWritesRepository {
    * `count` aggregates both; `factId`/`taskId` names the row; no corrupt
    * value content ever rides the diagnostic.
    *
-   * Diagnostics are PUSHED to a pending buffer, not emitted: when the
-   * append runs inside a host transaction (e.g. `promoteDraft`), an emit
-   * would deliver a diagnostic for a rewrite the commit may still roll
-   * back (T4-D1 m2 — INTENT §6: an operation that throws before commit
-   * delivers none). The WikiMemory facade drains and emits after the
-   * write resolves, mirroring the upsertGraph buffered-delivery
-   * precedent (spec §4.2.4: hosts that roll back disregard them).
+   * The caller passes a PER-CALL `DiagnosticBuffer` (`drops`) and flushes
+   * it after the write's transaction resolves — a failed/rolled-back
+   * write lets the buffer fall out of scope, so it delivers nothing
+   * (T4-D2 M1: shared instance state leaked rolled-back diagnostics into
+   * the next successful write; T4-D1 m2 / INTENT §6 / the spec §4.2.4
+   * upsertGraph per-call-buffer precedent). No buffer wired = no
+   * counting work at all (T4-D1 m5).
    */
-  private pendingDiagnostics: WikiDiagnosticInput[] = [];
-
   private pushDroppedDiagnostic(
+    drops: DiagnosticBuffer | undefined,
     idField: 'factId' | 'taskId',
     rowId: string,
     entityId: string,
     totalDropped: number,
   ): void {
-    if (totalDropped <= 0) return;
-    this.pendingDiagnostics.push({
+    if (!drops || totalDropped <= 0) return;
+    drops.push({
       code: 'okf_verified_corrupt_dropped',
       operation: 'write',
       trigger: 'call',
       entityId,
       detail: { [idField]: rowId, count: totalDropped },
     });
-  }
-
-  /** Deliver pending append diagnostics; call only after the write's
-   * transaction (if any) has resolved. */
-  drainDiagnostics(): WikiDiagnosticInput[] {
-    const out = this.pendingDiagnostics;
-    this.pendingDiagnostics = [];
-    return out;
-  }
-
-  /** True only when a diagnostic hook is actually wired — gates the
-   * extra count read so unwired hosts pay nothing (T4-D1 m5). */
-  private hookWired(): boolean {
-    return typeof this.diagnostics?.onDiagnostic === 'function';
   }
 
   /**
@@ -116,6 +94,7 @@ export class OkfTrustWritesRepository {
               WHEN json_valid(${table}.okf_verified)
                 THEN CASE WHEN json_type(${table}.okf_verified) = 'array'
                           THEN (SELECT COUNT(*) FROM json_each(${table}.okf_verified) WHERE type <> 'object')
+                          WHEN json_type(${table}.okf_verified) = 'null' THEN 0
                           ELSE 1 END
               ELSE 1 END AS n
          FROM ${table} WHERE ${table}.id = ? AND ${table}.entity_id = ?`,
@@ -172,7 +151,7 @@ export class OkfTrustWritesRepository {
    *
    * #510 T4-R1 M1 (INTENT §6 honest reporting): every drop this append
    * performs — corrupt stored elements, a whole non-array/non-JSON stored
-   * value, corrupt caller-batch elements — is counted and emitted as a
+   * value, corrupt caller-batch elements — is counted and buffered as a
    * content-free `okf_verified_corrupt_dropped` diagnostic (when the
    * caller wired `onDiagnostic`).
    */
@@ -181,9 +160,18 @@ export class OkfTrustWritesRepository {
     entityId: string,
     verified: OkfVerifiedEntry[],
     tx?: SQLiteAdapter,
+    drops?: DiagnosticBuffer,
   ): Promise<void> {
     const executor = this.getExecutor(tx);
     // Plain-object filter on the CALLER'S batch (T1.5 r2): the same owner
+    if (!tx && typeof this.db.withTransactionAsync === 'function') {
+      // T4-D2 m1: count + rewrite inside one transaction so a concurrent
+      // append cannot make two calls both report the same stored drop.
+      return this.db.withTransactionAsync((tx2) =>
+        this.writeOkfTrust(entryId, entityId, verified, tx2, drops),
+      );
+    }
+
     // predicate as the import sanitizer and the readers (shared single
     // source, utils/okfVerified.ts — T4-R1 m4). json_patch would rewrite a
     // scalar 42 into {} (a fake machine-confirmed event) and null would
@@ -198,14 +186,14 @@ export class OkfTrustWritesRepository {
       // T4-D1 M1: ONLY the batch drops — the stored history is untouched
       // on this path, so reporting stored drops would claim work that
       // never happened (and re-report on every repeat call).
-      this.pushDroppedDiagnostic(idField, id, entityId, batchDropped);
+      this.pushDroppedDiagnostic(drops, idField, id, entityId, batchDropped);
       return;
     }
     const latest = latestVerified(batch, Date.now());
     const newEventsJson = JSON.stringify(batch);
     // Count the stored-history drops BEFORE the rewrite consumes them —
     // only when a hook is wired (T4-D1 m5: unwired hosts pay no extra read).
-    const storedDropped = this.hookWired()
+    const storedDropped = drops
       ? await this.countStoredDropped(executor, TABLE, id, entityId)
       : 0;
     await executor.runAsync(
@@ -232,7 +220,7 @@ export class OkfTrustWritesRepository {
        WHERE id = ? AND entity_id = ?`,
       [newEventsJson, latest?.by ?? null, latest?.at ?? null, entryId, entityId],
     );
-    this.pushDroppedDiagnostic(idField, id, entityId, batchDropped + storedDropped);
+    this.pushDroppedDiagnostic(drops, idField, id, entityId, batchDropped + storedDropped);
   }
 
   /** Replace the `sources` list (provenance). */
@@ -316,9 +304,16 @@ export class OkfTrustWritesRepository {
     entityId: string,
     verified: OkfVerifiedEntry[],
     tx?: SQLiteAdapter,
+    drops?: DiagnosticBuffer,
   ): Promise<void> {
     const executor = this.getExecutor(tx);
     // Plain-object filter on the CALLER'S batch (T1.5 r2): the same owner
+    if (!tx && typeof this.db.withTransactionAsync === 'function') {
+      return this.db.withTransactionAsync((tx2) =>
+        this.writeOkfTrustTask(taskId, entityId, verified, tx2, drops),
+      );
+    }
+
     // predicate as the import sanitizer and the readers (shared single
     // source, utils/okfVerified.ts — T4-R1 m4). json_patch would rewrite a
     // scalar 42 into {} (a fake machine-confirmed event) and null would
@@ -333,14 +328,14 @@ export class OkfTrustWritesRepository {
       // T4-D1 M1: ONLY the batch drops — the stored history is untouched
       // on this path, so reporting stored drops would claim work that
       // never happened (and re-report on every repeat call).
-      this.pushDroppedDiagnostic(idField, id, entityId, batchDropped);
+      this.pushDroppedDiagnostic(drops, idField, id, entityId, batchDropped);
       return;
     }
     const latest = latestVerified(batch, Date.now());
     const newEventsJson = JSON.stringify(batch);
     // Count the stored-history drops BEFORE the rewrite consumes them —
     // only when a hook is wired (T4-D1 m5: unwired hosts pay no extra read).
-    const storedDropped = this.hookWired()
+    const storedDropped = drops
       ? await this.countStoredDropped(executor, TABLE, id, entityId)
       : 0;
     await executor.runAsync(
@@ -367,7 +362,7 @@ export class OkfTrustWritesRepository {
        WHERE id = ? AND entity_id = ?`,
       [newEventsJson, latest?.by ?? null, latest?.at ?? null, taskId, entityId],
     );
-    this.pushDroppedDiagnostic(idField, id, entityId, batchDropped + storedDropped);
+    this.pushDroppedDiagnostic(drops, idField, id, entityId, batchDropped + storedDropped);
   }
 
   async writeOkfSourcesTask(

@@ -261,7 +261,7 @@ export class WikiMemory {
       this.entryRepo,
       this.options.config ?? {},
     );
-    this.okfTrustWrites = new OkfTrustWritesRepository(this.db, this.prefix, this.options);
+    this.okfTrustWrites = new OkfTrustWritesRepository(this.db, this.prefix);
   }
 
   /**
@@ -1562,10 +1562,11 @@ export class WikiMemory {
 
   /** Append a verification event to a fact. Does NOT touch `updated_at`. */
   async writeOkfTrust(entryId: string, entityId: string, verified: { by: string; at: string }[]): Promise<void> {
-    await this.okfTrustWrites.writeOkfTrust(entryId, entityId, verified);
-    // Deliver after the write resolves (T4-D1 m2): a rolled-back write
-    // delivers no diagnostic (INTENT §6 / spec §4.2.4 precedent).
-    this.flushOkfTrustDiagnostics();
+    // Per-call buffer (T4-D2 M1): a rolled-back write lets it fall out of
+    // scope — nothing delivered (INTENT §6 / spec §4.2.4 precedent).
+    const drops = typeof this.options?.onDiagnostic === 'function' ? new DiagnosticBuffer() : undefined;
+    await this.okfTrustWrites.writeOkfTrust(entryId, entityId, verified, undefined, drops);
+    drops?.flush(this.options);
   }
 
   /** Replace a fact's source list. Does NOT touch `updated_at`. */
@@ -1610,22 +1611,18 @@ export class WikiMemory {
     if (typeof by !== 'string' || by.trim().length === 0) {
       throw new TypeError('promoteDraft requires reviewer.by to be a non-empty string.');
     }
+    const drops = typeof this.options?.onDiagnostic === 'function' ? new DiagnosticBuffer() : undefined;
     await this.db.withTransactionAsync(async (tx) => {
       if (!(await this.entryRepo.isLiveDraft(entryId, entityId, tx))) {
         throw new WikiDraftNotFound();
       }
       await this.okfTrustWrites.setLifecycleStatus(entryId, entityId, 'stable', tx);
-      await this.okfTrustWrites.writeOkfTrust(entryId, entityId, [{ by, at: new Date().toISOString() }], tx);
+      await this.okfTrustWrites.writeOkfTrust(entryId, entityId, [{ by, at: new Date().toISOString() }], tx, drops);
     });
-    // Flush AFTER the transaction resolved (T4-D1 m2): a thrown/rolled-back
-    // promotion delivers no diagnostic (INTENT §6 / spec §4.2.4 precedent).
-    this.flushOkfTrustDiagnostics();
-  }
-
-  /** Deliver the okf trust-append diagnostics buffered during the last
-   * write. Only call once the write's transaction has resolved. */
-  private flushOkfTrustDiagnostics(): void {
-    for (const d of this.okfTrustWrites.drainDiagnostics()) emitDiagnostic(this.options, d);
+    // Flush AFTER the transaction resolved (T4-D1 m2 / T4-D2 M1): a
+    // thrown/rolled-back promotion drops the buffer — nothing delivered
+    // (INTENT §6 / spec §4.2.4 precedent).
+    drops?.flush(this.options);
   }
 
   /** Set a fact's stale_after (epoch ms) or clear it. Does NOT touch `updated_at`. */
@@ -1640,8 +1637,9 @@ export class WikiMemory {
 
   /** Task variants of the same five DAO methods. Symmetric per spec §2.5. */
   async writeOkfTrustTask(taskId: string, entityId: string, verified: { by: string; at: string }[]): Promise<void> {
-    await this.okfTrustWrites.writeOkfTrustTask(taskId, entityId, verified);
-    this.flushOkfTrustDiagnostics();
+    const drops = typeof this.options?.onDiagnostic === 'function' ? new DiagnosticBuffer() : undefined;
+    await this.okfTrustWrites.writeOkfTrustTask(taskId, entityId, verified, undefined, drops);
+    drops?.flush(this.options);
   }
   async writeOkfSourcesTask(taskId: string, entityId: string, sources: Array<{ resource: string; [k: string]: unknown }>): Promise<void> {
     return this.okfTrustWrites.writeOkfSourcesTask(taskId, entityId, sources as any);
