@@ -15,18 +15,15 @@ ask. Merge held for the owner's final word.
 **Issue:** #519. Follow-up from PR #518 (merged `6aa957bb`, closes #513);
 filed by T4 Fable cycle 1 m2 on that PR.
 
-**Intent check:** Rule 6 ("Honest reporting") is satisfied on the export
-surface through the diagnostic — a contract-violating element is omitted
-and reported with the row identity and a count, content-free per the
-detail-field contract, **when the export call carries `onDiagnostic`**.
-Reporting on the formatter is opt-in by the owner-reviewed §3.4 shape
-(the formatter has no engine access; this mirrors every other
-`formatOkfBundle` option): the bare `formatOkfBundle(dump)` call omits
-without reporting. Whether opt-in reporting fully satisfies rule 6 —
-versus an additive return field in the style of `parseOkfBundle`'s
-`dropped_pointer_values` — is an owner call recorded at the merge ask
-(T4 Fable cycle 1, M1). Rule 13 ("clean portability") is the ruling's own
-stated ground: one foreign-written row must not brick a vault
+**Intent check:** Rule 6 ("Honest reporting") is satisfied **unconditionally**
+on the export surface: every omission is reported through the always-present
+`droppedVerified` return receipt (§3.6) — 1-for-1 with the
+`okf_verified_corrupt_dropped` emissions — and additionally through the
+hydrated diagnostic when the host passes `onDiagnostic`. This resolves the
+T4 Fable cycle-2 M1 owner gate: the owner ruled (2026-12-05, thread
+1578057465407213717, message `1578880855412056299`) for the additive return
+field over an INTENT.md amendment. Rule 13 ("clean portability") is the
+ruling's own stated ground: one foreign-written row must not brick a vault
 backup/export. No `INTENT.md` amendment is made in this lane.
 
 ## 1. Problem
@@ -232,15 +229,33 @@ guidance.
 
 ### 3.5 Semver: `feat:` (minor)
 
-Two additive public surfaces land together — the new optional
-`onDiagnostic` option and a new observable emission surface (an existing
-`warn` code now also fires under `operation: 'exportDump'`) — plus a
-behavior change (throw → filtered export). The behavior change alone could
-argue `fix:`, but the new host-visible API and the new emission surface
-make this a feature: **`feat(core):` minor**. No breaking change: the
-`{ files }` return shape, both profiles, and every existing option are
-unchanged; hosts that never pass `onDiagnostic` see strictly fewer
-failures than before.
+Three additive public surfaces land together — the new optional
+`onDiagnostic` option, the always-present `droppedVerified` return field
+(§3.6), and a new observable emission surface (an existing `warn` code now
+also fires under `operation: 'exportDump'`) — plus a behavior change
+(throw → filtered export). The behavior change alone could argue `fix:`,
+but the new host-visible API surfaces make this a feature:
+**`feat(core):` minor**. No breaking change: the return object keeps
+`files` (destructuring callers are unaffected), both profiles, and every
+pre-existing option are unchanged; hosts that never pass `onDiagnostic`
+see strictly fewer failures than before.
+
+### 3.6 The `droppedVerified` return receipt (owner ruling, T4 c2 M1 resolved)
+
+`formatOkfBundle` returns `{ files, droppedVerified }`. The receipt is
+**always present** (an empty array when nothing dropped — never
+`undefined`) and typed as
+`Array<{ entityId: string; factId: string; count: number } | { entityId:
+string; taskId: string; count: number }>` — the same content-free
+identity + count contract as the diagnostic detail. Owner ruling
+(2026-12-05, thread 1578057465407213717, message `1578880855412056299`),
+resolving the T4 cycle-2 M1 gate: the receipt satisfies INTENT rule 6
+**unconditionally** — reporting no longer depends on the host passing
+`onDiagnostic` — without carving an INTENT exception; `onDiagnostic`
+stays as ruled; `{ files }` destructuring callers are unaffected
+(additive, still `feat:` minor). The receipt mirrors the emissions
+1-for-1 (same rows, same counts, same v2/v3 coverage, `[]` on
+`llm-wiki/1` where nothing is dropped from the wire).
 
 ## 4. Rejected alternatives
 
@@ -261,7 +276,9 @@ failures than before.
 ## 5. Files touched
 
 - `packages/core/src/utils/formatOkfBundle.ts` — export sanitize pass,
-  `onDiagnostic` option, emission at both `:235` and `:271` paths.
+  `onDiagnostic` option, `droppedVerified` return receipt, emission at
+  both `:235` and `:271` paths.
+- `packages/core/src/index.ts` — the `OkfVerifiedDropReceipt` type export.
 - `packages/core/src/utils/diagnostics.ts` — the fixed message template
   generalized to name all three surfaces (§3.3).
 - `packages/core/__tests__/formatOkfExportVerified.test.ts` — the §7 pins.
@@ -329,6 +346,11 @@ TS-only.
    rows).
 8. **No-callback path**: omitting `onDiagnostic` still exports cleanly
    (filtering is unconditional; the callback only reports).
+9. **Return receipt (owner pin, 2026-12-05)**: `droppedVerified` is always
+   present — `[]` on a clean dump, populated per offending row on a dirty
+   one; identical with or without `onDiagnostic` and 1-for-1 with the
+   emissions; populated under the `llm-wiki/2` profile; `[]` under
+   `llm-wiki/1`.
 
 ## 8. Docs updates
 

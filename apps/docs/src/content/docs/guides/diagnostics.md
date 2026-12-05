@@ -120,14 +120,17 @@ rejects still fails the export; tracked in
 an element that violates the OKF element contract (a `null`, primitive, or
 array entry) or is nested past the §2.6 one-level bound is omitted from
 that row's exported `verified` list, and the export keeps going. The drop
-is reported through `okf_verified_corrupt_dropped` (see the table above)
-**when the export call carries your `onDiagnostic` handler** — the
-formatter has no engine access, so the bare `formatOkfBundle(dump)` call
-omits without reporting:
+is reported **unconditionally** through the `droppedVerified` field on the
+`formatOkfBundle` return (`{ files, droppedVerified }`; 1-for-1 with the
+emissions, `[]` when nothing dropped) and through
+`okf_verified_corrupt_dropped` (see the table above) **when the export
+call carries your `onDiagnostic` handler** — the formatter has no engine
+access, so the bare `formatOkfBundle(dump)` call omits without a
+diagnostic but still returns the receipt:
 
 ```ts
-// Pass the callback so export drops are reported:
-const { files } = formatOkfBundle(dump, { onDiagnostic }); // same handler as engine options
+const { files, droppedVerified } = formatOkfBundle(dump, { onDiagnostic });
+// droppedVerified: [{ entityId, factId | taskId, count }, …] — same handler as engine options
 ```
 
 One more export-time consequence: a dropped event is gone from the

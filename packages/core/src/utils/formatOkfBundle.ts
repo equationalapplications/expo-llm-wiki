@@ -25,6 +25,17 @@ import { sanitizeConceptId, sanitizeForFilename } from './sanitizeForFilename';
 
 export type OkfFormatProfile = 'llm-wiki/1' | 'llm-wiki/2' | 'llm-wiki/3';
 
+/**
+ * #519 / owner ruling 2026-12-05 (message `1578880855412056299`): one row
+ * of the `droppedVerified` return receipt — same content-free identity +
+ * count contract as the `okf_verified_corrupt_dropped` diagnostic detail.
+ * The receipt makes Rule-6 reporting UNCONDITIONAL (it does not depend on
+ * the host passing `onDiagnostic`).
+ */
+export type OkfVerifiedDropReceipt =
+  | { entityId: string; factId: string; count: number }
+  | { entityId: string; taskId: string; count: number };
+
 export interface FormatOkfBundleOptions {
   /** Defaults to 'llm-wiki/3'. Pass 'llm-wiki/1' or 'llm-wiki/2' to force the older subsets. */
   profile?: OkfFormatProfile;
@@ -461,6 +472,7 @@ function exportSanitizedVerified(
   bundle: { facts: WikiFact[]; tasks: WikiTask[] },
   entityId: string,
   diagnosticTarget: DiagnosticTarget,
+  droppedVerified: OkfVerifiedDropReceipt[],
 ): { facts: WikiFact[]; tasks: WikiTask[] } {
   const serializable = (element: OkfVerifiedEntry): boolean => {
     try {
@@ -510,6 +522,14 @@ function exportSanitizedVerified(
           detail: key === 'factId' ? { factId: row.id, count: dropped } : { taskId: row.id, count: dropped },
         },
       );
+      // 1-for-1 with the emission, and unconditional: the receipt lands
+      // whether or not the host passed `onDiagnostic` (owner ruling
+      // 2026-12-05, T4 c2 M1 — INTENT rule 6 without an amendment).
+      droppedVerified.push(
+        key === 'factId'
+          ? { entityId, factId: row.id, count: dropped }
+          : { entityId, taskId: row.id, count: dropped },
+      );
     }
     // Clean rows pass through untouched — no copy, no diagnostic (T3 item
     // 5); only a wrapped bare object (not an array on input) or an actual
@@ -522,10 +542,21 @@ function exportSanitizedVerified(
   };
 }
 
+/**
+ * Format a store dump as an OKF bundle (#519, owner ruling option 1 +
+ * the `droppedVerified` return receipt, 2026-12-05): a stored
+ * `okf_verified` element the writer cannot serialize — or that violates
+ * the OKF element contract — is omitted from its row's `verified` list
+ * and the export keeps going. Reporting is UNCONDITIONAL through the
+ * always-present `droppedVerified` receipt (1-for-1 with the
+ * `okf_verified_corrupt_dropped` emissions, Rule 6 without an
+ * amendment); hosts that also want the hydrated diagnostic stream pass
+ * `options.onDiagnostic`.
+ */
 export function formatOkfBundle(
   dump: MemoryDump,
   options?: FormatOkfBundleOptions,
-): { files: OkfFile[] } {
+): { files: OkfFile[]; droppedVerified: OkfVerifiedDropReceipt[] } {
   const profile: OkfFormatProfile = options?.profile ?? DEFAULT_PROFILE;
   const isV3 = profile === 'llm-wiki/3';
   const okfVersion = profile === 'llm-wiki/1' ? '0.1' : profile === 'llm-wiki/2' ? '0.2' : '0.3';
@@ -559,6 +590,7 @@ export function formatOkfBundle(
   // warning per options object, so a per-entity literal would fire the
   // warning once per offending entity instead of once per export.
   const diagnosticTarget: DiagnosticTarget = { onDiagnostic: options?.onDiagnostic };
+  const droppedVerified: OkfVerifiedDropReceipt[] = [];
 
   for (const [entityId, bundle] of Object.entries(dump.entities)) {
     const dir = sanitizeForFilename(entityId);
@@ -571,7 +603,7 @@ export function formatOkfBundle(
     const { facts, tasks } =
       profile === 'llm-wiki/1'
         ? bundle
-        : exportSanitizedVerified(bundle, entityId, diagnosticTarget);
+        : exportSanitizedVerified(bundle, entityId, diagnosticTarget, droppedVerified);
     const factIdToFilename = new Map(
       facts.map(f => [f.id, sanitizeConceptId(f.id)] as const),
     );
@@ -677,5 +709,5 @@ export function formatOkfBundle(
     ),
   });
 
-  return { files };
+  return { files, droppedVerified };
 }

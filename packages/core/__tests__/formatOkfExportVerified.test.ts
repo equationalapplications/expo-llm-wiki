@@ -226,6 +226,35 @@ describe('#519 export keeps going on unserializable okf_verified elements', () =
     expect(file(files, 'facts/f1.md').content).toContain('human:bob');
   });
 
+  it('always returns droppedVerified: [] on a clean dump, populated on a dirty one', () => {
+    const clean = formatOkfBundle(dumpOf([fact({ okf_verified: [GOOD] })]));
+    expect(clean.droppedVerified).toEqual([]);
+    const dirty = formatOkfBundle(dumpOf([fact({ okf_verified: [GOOD, ...BAD] })]));
+    expect(dirty.droppedVerified).toEqual([{ entityId: 'demo', factId: 'f1', count: 4 }]);
+  });
+
+  it('droppedVerified is identical with or without onDiagnostic and matches emissions 1-for-1 (owner pin 2)', () => {
+    const dump = dumpOf([fact({ okf_verified: [GOOD, ...BAD] })], [task({ okf_verified: [null] })]);
+    const diagnostics: WikiDiagnostic[] = [];
+    const withCb = formatOkfBundle(dump, { onDiagnostic: (d) => diagnostics.push(d) });
+    const withoutCb = formatOkfBundle(dump);
+    expect(withCb.droppedVerified).toEqual(withoutCb.droppedVerified);
+    expect(withCb.droppedVerified).toEqual([
+      { entityId: 'demo', factId: 'f1', count: 4 },
+      { entityId: 'demo', taskId: 't1', count: 1 },
+    ]);
+    expect(diagnostics).toHaveLength(withCb.droppedVerified.length);
+    expect(withCb.files).toEqual(withoutCb.files);
+  });
+
+  it('droppedVerified populates on the v2 profile and stays [] on llm-wiki/1 (owner pin 2)', () => {
+    const dump = dumpOf([fact({ okf_verified: [GOOD, ...BAD] })]);
+    const v2 = formatOkfBundle(dump, { profile: 'llm-wiki/2' });
+    expect(v2.droppedVerified).toEqual([{ entityId: 'demo', factId: 'f1', count: 4 }]);
+    const v1 = formatOkfBundle(dump, { profile: 'llm-wiki/1' });
+    expect(v1.droppedVerified).toEqual([]);
+  });
+
   it('normalizes a bare-object okf_verified from a hand-built dump instead of throwing (T1.5 r2 MAJOR)', () => {
     // §11.2 rule 2: a bare event object wraps to a one-element list — on
     // main it was silently omitted (`length` is undefined on a bare
