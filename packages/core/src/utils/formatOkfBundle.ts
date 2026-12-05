@@ -464,6 +464,11 @@ function exportSanitizedVerified(
 ): { facts: WikiFact[]; tasks: WikiTask[] } {
   const serializable = (element: OkfVerifiedEntry): boolean => {
     try {
+      // The probe frontmatter is a real writer call on a minimal fact —
+      // `type: 'fact'` is inert here because flow serialization of the
+      // `verified` value ignores `type` (frontmatter.ts:96-139); the
+      // comment keeps a future type-dependent writer rule from drifting
+      // (T4 c2 minor 6 — same probe serves task rows).
       serializeFrontmatter({
         type: 'fact',
         id: 'probe',

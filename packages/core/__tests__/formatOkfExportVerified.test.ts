@@ -136,6 +136,9 @@ describe('#519 export keeps going on unserializable okf_verified elements', () =
     const { files } = formatOkfBundle(dump);
     const reimported = parseOkfBundle('demo', files);
     expect(reimported.entities.demo.facts[0].okf_verified).toEqual([GOOD]);
+    // §7.5's "clean parse, no nested_too_deep" half: the parse report must
+    // not drop the exported `verified` value for depth or any other reason.
+    expect(reimported.okf_parse_report?.droppedValues ?? []).toEqual([]);
   });
 
   it('end to end: a non-engine row in a real store exports with a diagnostic and re-imports clean', async () => {
@@ -167,6 +170,7 @@ describe('#519 export keeps going on unserializable okf_verified elements', () =
     const { files } = formatOkfBundle(dump, { profile: 'llm-wiki/2' });
     const reimported = parseOkfBundle('demo', files);
     expect(reimported.entities.demo.facts[0].okf_verified).toEqual([GOOD]);
+    expect(reimported.okf_parse_report?.droppedValues ?? []).toEqual([]);
   });
 
   it('attributes each drop diagnostic to its own entity (multi-entity dump, T4 c1 m7)', () => {
@@ -198,15 +202,22 @@ describe('#519 export keeps going on unserializable okf_verified elements', () =
   });
 
   it('callback-independence: onDiagnostic changes no bytes of the output', () => {
-    const dump = dumpOf(
+    const clean = dumpOf(
       [fact({ okf_verified: [GOOD] })],
       [task({ okf_verified: [{ by: 'human:cara', at: '2026-01-03T00:00:00.000Z' }] })],
     );
     const diagnostics: WikiDiagnostic[] = [];
-    const withCb = formatOkfBundle(dump, { onDiagnostic: (d) => diagnostics.push(d) });
-    const without = formatOkfBundle(dump);
+    const withCb = formatOkfBundle(clean, { onDiagnostic: (d) => diagnostics.push(d) });
+    const without = formatOkfBundle(clean);
     expect(diagnostics).toHaveLength(0);
     expect(withCb.files).toEqual(without.files);
+    // The same independence holds on a dump with drops: the callback
+    // reports, it never changes what is emitted (the option doc comment's
+    // claim, T4 c2 minor 3).
+    const dirty = dumpOf([fact({ okf_verified: [GOOD, ...BAD] })]);
+    const dirtyWithCb = formatOkfBundle(dirty, { onDiagnostic: (d) => diagnostics.push(d) });
+    const dirtyWithout = formatOkfBundle(dirty);
+    expect(dirtyWithCb.files).toEqual(dirtyWithout.files);
   });
 
   it('omitting onDiagnostic still exports cleanly (filtering is unconditional)', () => {
@@ -264,8 +275,11 @@ describe('#519 export keeps going on unserializable okf_verified elements', () =
     const { files } = formatOkfBundle(dump);
     expect(() => parseOkfBundle('demo', files)).not.toThrow();
     const reimported = parseOkfBundle('demo', files);
-    // The exotic element does not survive the parser today (follow-up issue);
-    // the row itself still round-trips.
+    // The exotic element does not survive the parser today (follow-up
+    // #521): the whole `verified` value is dropped and REPORTED in the
+    // parse report. Both halves pinned, so a writer fix shows up here.
+    const dropped = reimported.okf_parse_report?.droppedValues ?? [];
+    expect(dropped.some((entry) => entry.key === 'verified')).toBe(true);
     expect(reimported.entities.demo.facts[0].id).toBe('f1');
   });
 
