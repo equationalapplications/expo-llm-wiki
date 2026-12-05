@@ -107,11 +107,16 @@ export class OkfTrustWritesRepository {
    * Append one or more verification events to a fact's `okf_verified` JSON
    * array, atomically, in a single SQL statement.
    *
-   * The implementation uses json_each over the existing array UNION ALL'd
-   * with json_each over the new events wrapped in json_group_array — a single
-   * UPDATE expression. (The drop-count for INTENT §6 reporting is a
-   * separate read-only SELECT that runs before the UPDATE when a
-   * diagnostic hook is wired; the rewrite itself stays atomic.) SQLite serializes this against concurrent writers on
+   * The rewrite itself is a single UPDATE: json_each over the existing
+   * array UNION ALL'd with json_each over the new events wrapped in
+   * json_group_array. The drop-count for INTENT §6 reporting is a separate
+   * read-only SELECT that runs before it when a diagnostic buffer is
+   * wired — two statements, NOT one transaction (T4-D3 M1: an internal
+   * BEGIN would break hosts holding their own transaction on the same
+   * connection). Accepted bound: two concurrent appends on the same
+   * corrupt row can each count the same stored drops and double-report
+   * them — diagnostics-only, never a data effect. Do not wrap calls to
+   * these methods in assumptions about internal transactions. SQLite serializes this against concurrent writers on
    * the same row, so two callers appending simultaneously cannot lose each
    * other's events (the previous implementation serialized only the supplied
    * array and overwrote, dropping any pre-existing history).
@@ -164,13 +169,6 @@ export class OkfTrustWritesRepository {
   ): Promise<void> {
     const executor = this.getExecutor(tx);
     // Plain-object filter on the CALLER'S batch (T1.5 r2): the same owner
-    if (!tx && typeof this.db.withTransactionAsync === 'function') {
-      // T4-D2 m1: count + rewrite inside one transaction so a concurrent
-      // append cannot make two calls both report the same stored drop.
-      return this.db.withTransactionAsync((tx2) =>
-        this.writeOkfTrust(entryId, entityId, verified, tx2, drops),
-      );
-    }
 
     // predicate as the import sanitizer and the readers (shared single
     // source, utils/okfVerified.ts — T4-R1 m4). json_patch would rewrite a
@@ -308,11 +306,6 @@ export class OkfTrustWritesRepository {
   ): Promise<void> {
     const executor = this.getExecutor(tx);
     // Plain-object filter on the CALLER'S batch (T1.5 r2): the same owner
-    if (!tx && typeof this.db.withTransactionAsync === 'function') {
-      return this.db.withTransactionAsync((tx2) =>
-        this.writeOkfTrustTask(taskId, entityId, verified, tx2, drops),
-      );
-    }
 
     // predicate as the import sanitizer and the readers (shared single
     // source, utils/okfVerified.ts — T4-R1 m4). json_patch would rewrite a

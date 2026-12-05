@@ -399,6 +399,47 @@ describe('OkfTrustWritesRepository', () => {
     expect(hits[0].detail).toEqual({ taskId: 'probe_t', count: 1 }); // batch only
   });
 
+  it('#510 T4-D3 M1: an append works inside a host-owned transaction (no nested BEGIN)', async () => {
+    // The append never opens an internal transaction (the T4-D2 m1 wrap was
+    // removed in T4-D3 M1): a host holding its own transaction on the same
+    // connection can call it — an internal BEGIN here would fail with
+    // "cannot start a transaction within a transaction" and the adapter's
+    // ROLLBACK path would tear down the HOST's transaction.
+    const { wiki, db } = await makeWiki(); // unwired — and no drops work runs
+    await insertProbeFact(db, 1_700_000_000_000);
+    await db.runAsync('BEGIN');
+    try {
+      await wiki.writeOkfTrust('probe', 'e1', [{ by: 'human:x', at: '2026-01-01T00:00:00Z' }]);
+      await db.runAsync('COMMIT');
+    } catch (e) {
+      await db.runAsync('ROLLBACK');
+      throw e;
+    }
+    const row = await db.getFirstAsync<{ okf_verified: string }>(
+      `SELECT okf_verified FROM llm_wiki_entries WHERE id = 'probe'`,
+    );
+    expect(JSON.parse(row?.okf_verified ?? '[]')).toEqual([{ by: 'human:x', at: '2026-01-01T00:00:00Z' }]);
+  });
+
+  it('#510 T4-D3 M1: a wired host inside a host-owned transaction still reports its drops', async () => {
+    const diagnostics: Array<{ code: string; detail?: Record<string, unknown> }> = [];
+    const onDiagnostic = (d: unknown) => diagnostics.push(d as { code: string; detail?: Record<string, unknown> });
+    const { wiki, db } = await makeWiki(onDiagnostic);
+    await insertProbeFact(db, 1_700_000_000_000);
+    await db.runAsync(`UPDATE llm_wiki_entries SET okf_verified = '[42]' WHERE id = 'probe'`);
+    await db.runAsync('BEGIN');
+    try {
+      await wiki.writeOkfTrust('probe', 'e1', [{ by: 'human:x', at: '2026-01-01T00:00:00Z' }]);
+      await db.runAsync('COMMIT');
+    } catch (e) {
+      await db.runAsync('ROLLBACK');
+      throw e;
+    }
+    const hits = diagnostics.filter((d) => d.code === 'okf_verified_corrupt_dropped');
+    expect(hits).toHaveLength(1);
+    expect(hits[0].detail).toEqual({ factId: 'probe', count: 1 });
+  });
+
   it('#510: the tasks append arm drops corrupt elements the same way (SQL parity)', async () => {
     const { wiki, db } = await makeWiki();
     await db.runAsync(

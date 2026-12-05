@@ -1560,11 +1560,18 @@ export class WikiMemory {
     return { written, skipped };
   }
 
+  /** Per-call drop buffer when a diagnostic hook is wired, else undefined
+   * (T4-D1 m5: unwired hosts get no counting work; T4-D3 m4: one gate,
+   * three call sites). */
+  private okfDropsBuffer(): DiagnosticBuffer | undefined {
+    return typeof this.options?.onDiagnostic === 'function' ? new DiagnosticBuffer() : undefined;
+  }
+
   /** Append a verification event to a fact. Does NOT touch `updated_at`. */
   async writeOkfTrust(entryId: string, entityId: string, verified: { by: string; at: string }[]): Promise<void> {
     // Per-call buffer (T4-D2 M1): a rolled-back write lets it fall out of
     // scope — nothing delivered (INTENT §6 / spec §4.2.4 precedent).
-    const drops = typeof this.options?.onDiagnostic === 'function' ? new DiagnosticBuffer() : undefined;
+    const drops = this.okfDropsBuffer();
     await this.okfTrustWrites.writeOkfTrust(entryId, entityId, verified, undefined, drops);
     drops?.flush(this.options);
   }
@@ -1611,7 +1618,7 @@ export class WikiMemory {
     if (typeof by !== 'string' || by.trim().length === 0) {
       throw new TypeError('promoteDraft requires reviewer.by to be a non-empty string.');
     }
-    const drops = typeof this.options?.onDiagnostic === 'function' ? new DiagnosticBuffer() : undefined;
+    const drops = this.okfDropsBuffer();
     await this.db.withTransactionAsync(async (tx) => {
       if (!(await this.entryRepo.isLiveDraft(entryId, entityId, tx))) {
         throw new WikiDraftNotFound();
@@ -1637,7 +1644,7 @@ export class WikiMemory {
 
   /** Task variants of the same five DAO methods. Symmetric per spec §2.5. */
   async writeOkfTrustTask(taskId: string, entityId: string, verified: { by: string; at: string }[]): Promise<void> {
-    const drops = typeof this.options?.onDiagnostic === 'function' ? new DiagnosticBuffer() : undefined;
+    const drops = this.okfDropsBuffer();
     await this.okfTrustWrites.writeOkfTrustTask(taskId, entityId, verified, undefined, drops);
     drops?.flush(this.options);
   }
