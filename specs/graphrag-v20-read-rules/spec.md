@@ -138,7 +138,7 @@ This section defines two terms.
    - The mapper must read `generated_by` (index 17) as a raw SQLite value for this rule.
    - A non-NULL value of any storage class, including empty text, applies the restriction. A NULL value applies no restriction.
    - Under the restriction, the mapper must pass `generated_at = updated_at`. The value is the `i64` that the mapper hydrates into `WikiFact.updated_at`.
-   - The `WikiFact.generated_by` DTO coercion decodes TEXT lossily (2026-12-04 review fold R2, so an actor that restricts the tier is also present on the DTO). INTEGER, REAL and BLOB actors turn the currency cutoff on but leave the DTO `None` (Declared differences, item 4).
+   - The `WikiFact.generated_by` DTO coercion decodes TEXT lossily, so an actor that restricts the tier is also present on the DTO. INTEGER, REAL and BLOB actors turn the currency cutoff on but leave the DTO `None` (Declared differences, item 4).
 5. **Comments.** The module and mapper comments must cite `EntryRepository.ts` `mapRowToFact` by its current lines (60-142). They must state both v0.3 rules. The stale `findByIds` citations in the module comment (`hydrate.rs:3-5`, which cite lines 115-146 and "line 109") must move to the current `mapRowToFact` lines, and the same stale citations at the top of `tests/hydrate_tests.rs:3-4` must move with them.
 
 ### 3. `crates/graphrag-core/src/schema_check.rs`
@@ -151,7 +151,7 @@ This section defines two terms.
 
 1. The change must delete the "Read-rule divergence (schema v20)" note at lines 7-10.
 2. The "Schema contract (REQ-SQL-04)" section must gain one sentence. The sentence must say that hydration applies core's v0.3 read rules: a raw `stale_after` is never fresh, and trust tiers count current events only.
-3. The "Declared differences vs the TS baseline" list must gain the three items in this spec's "Declared differences" section.
+3. The "Declared differences vs the TS baseline" list must gain the four items in this spec's "Declared differences" section.
 
 ### 5. Test schemas
 
@@ -220,20 +220,39 @@ The clock stays a caller parameter (`now_ms`). The currency cutoff does not use 
 
 ## Declared differences
 
-This investigation found three places where the crate's `isStale`, `trustTier` or `stale_after` results must differ from core's after this change. All three enter the README's "Declared differences vs the TS baseline" list. Each needs a column value that this investigation found no engine write path to produce. Out of scope names the coercions this spec does not audit.
+This investigation found four places where the crate's `isStale`, `trustTier` or `stale_after` results must differ from core's after this change. All four enter the README's "Declared differences vs the TS baseline" list. Each needs a column value that this investigation found no engine write path to produce. Out of scope names the coercions this spec does not audit.
 
-1. **A `null` element in `okf_verified` on a row with an actor.** Core's filter evaluates `v.at` with no null guard (`v02-helpers.ts:38`). `parseJsonArray` keeps `null` elements (`packages/core/src/repositories/rowMappers.ts:11-22`). Core's `mapRowToFact` therefore throws a `TypeError`. The crate must treat that element as a non-current event and continue. The JSON dump import cannot write such an element. It calls `latestVerified`, which also reads `e.at` and throws first (`packages/core/src/services/ImportExportService.ts:1030`, `v02-helpers.ts:160-161`). A host's own SQL can write one.
-2. **TEXT or BLOB in the `stale_after` column.** Core reads the column through `Number(value)` (`EntryRepository.ts:74`). The crate must read every TEXT and every BLOB value as stale, with a `stale_after` value of `None` (Proposed change §2). No engine writer puts either storage class in this column.
-   - *TEXT.* A date string or prose gives `NaN` in core. `NaN` reads stale and serializes as `null`, so both crate results match for those values. A text that JavaScript reads as a finite number differs in two ways. Core returns that number as `stale_after`, where the crate returns `None`. If the number is in the future, core also reads the fact fresh, where the crate reads it stale. Hexadecimal such as `0xFFFFFFFFFFFF` is one example, because SQLite's INTEGER affinity keeps it as text.
+1. **A `null` element in `okf_verified` on a row with an actor.** Core's
+   filter evaluates `v.at` with no null guard (`v02-helpers.ts:38`).
+   `parseJsonArray` keeps `null` elements
+   (`packages/core/src/repositories/rowMappers.ts:11-22`). Core's
+   `mapRowToFact` therefore throws a `TypeError`. The crate must treat that
+   element as a non-current event and continue. The JSON dump import cannot
+   write such an element. It calls `latestVerified`, which also reads `e.at`
+   and throws first
+   (`packages/core/src/services/ImportExportService.ts:1030`,
+   `v02-helpers.ts:160-161`). A host's own SQL can write one.
+2. **TEXT or BLOB in the `stale_after` column.** Core reads the column
+   through `Number(value)` (`EntryRepository.ts:74`). The crate must read
+   every TEXT and every BLOB value as stale, with a `stale_after` value of
+   `None` (Proposed change §2). No engine writer puts either storage class
+   in this column.
+   - *TEXT.* A date string or prose gives `NaN` in core. `NaN` reads stale
+   and serializes as `null`, so both crate results match for those values. A
+   text that JavaScript reads as a finite number differs in two ways. Core
+   returns that number as `stale_after`, where the crate returns `None`. If
+   the number is in the future, core also reads the fact fresh, where the
+   crate reads it stale. Hexadecimal such as `0xFFFFFFFFFFFF` is one
+   example, because SQLite's INTEGER affinity keeps it as text.
    - *BLOB.* Core's `Number(blob)` converts the blob through its string
-    form, and the result depends on the driver's return type. A driver that
-    returns a `Uint8Array` stringifies by joining the bytes, so a one-byte
-    blob holding `5` becomes the number `5`: core returns `5` as
-    `stale_after` and compares `now >= 5`. A driver that returns a Node
-    `Buffer` (as `better-sqlite3` does) decodes the bytes as UTF-8 text, so
-    the same blob gives `NaN`. The crate returns `None` and reads the fact
-    stale either way. Where the string form is not a number, core gets
-    `NaN` and both results match.
+   form, and the result depends on the driver's return type. A driver that
+   returns a `Uint8Array` stringifies by joining the bytes, so a one-byte
+   blob holding `5` becomes the number `5`: core returns `5` as
+   `stale_after` and compares `now >= 5`. A driver that returns a Node
+   `Buffer` (as `better-sqlite3` does) decodes the bytes as UTF-8 text, so
+   the same blob gives `NaN`. The crate returns `None` and reads the fact
+   stale either way. Where the string form is not a number, core gets
+   `NaN` and both results match.
 3. **A non-INTEGER `updated_at` on a row with an actor.** The column is
    `INTEGER NOT NULL` (`packages/core/src/db/schema.ts:16`). Core passes
    `Number(updated_at)` as the cutoff. The crate passes the hydrated DTO
@@ -252,7 +271,7 @@ This investigation found three places where the crate's `isStale`, `trustTier` o
    and BLOB actors restrict the tier while `generated_by` reads `None`. No
    engine writer puts a non-TEXT storage class in this column.
 
-One existing difference stays as it is: a finite REAL `stale_after` hydrates into the `i64` DTO field by truncation (`hydrate.rs:144`). Its `is_stale` result now matches core, because the comparison uses the `f64` value.
+One existing difference stays as it is: a finite REAL `stale_after` hydrates into the `i64` DTO field by truncation (computed in `map_row_to_fact`). Its `is_stale` result now matches core, because the comparison uses the `f64` value.
 
 ## Files touched
 
@@ -261,7 +280,7 @@ Changed:
 - `crates/graphrag-core/src/okf.rs` — `parse_okf_timestamp` (new), `is_stale_after` and `derive_trust_tier` (v0.3), `parse_stale_after` removed, module comment, unit tests (Proposed change §1)
 - `crates/graphrag-core/src/hydrate.rs` — `stale_after_raw` projection, `is_stale` and `trust_tier` rules, comments (§2)
 - `crates/graphrag-core/src/schema_check.rs` — required column, divergence comment removed (§3)
-- `crates/graphrag-core/README.md` — note removed, schema-contract sentence, three declared differences (§4)
+- `crates/graphrag-core/README.md` — note removed, schema-contract sentence, four declared differences (§4)
 - `crates/graphrag-core/tests/hydrate_tests.rs` — both DDLs (§5), new hydration tests, fixture replay (Test plan)
 - `crates/graphrag-core/tests/engine_tests.rs` — DDL (§5)
 - `crates/graphrag-core/tests/lifecycle_tests.rs` — DDL (§5), missing-column test (Test plan)
@@ -356,7 +375,7 @@ pnpm test
 - **Export behavior.** The crate has no export path. This spec does not change the owner's 2026-12-04 export ruling. Under that ruling, raw-only rows export with no `stale_after` key on `llm-wiki/1` and `llm-wiki/2`. No export writes a synthetic past cutoff (INTENT rule 6).
 - **Routing the production read path through the crate.** INTENT §Out of scope forbids it until the adoption gates pass (rule 11). This spec moves no gate.
 - **Re-syncing the test DDLs to the full v20 schema.** Each DDL gains the two v20 columns only (Proposed change §5).
-- **Other pre-existing coercion differences** for values outside the schema, apart from the three in "Declared differences". This spec does not audit them.
+- **Other pre-existing coercion differences** for values outside the schema, apart from the four in "Declared differences". This spec does not audit them.
 
 ## Open questions
 

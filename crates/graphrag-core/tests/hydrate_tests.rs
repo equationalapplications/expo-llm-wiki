@@ -740,6 +740,52 @@ fn invalid_utf8_generated_by_applies_currency_cutoff() {
     assert_eq!(f.generated_by.as_deref(), Some("\u{FFFD}"));
 }
 
+// Review fold R3 (MAJOR-2): pins declared difference 4 for an INTEGER actor.
+// The `generated_by TEXT` column would store 42 as '42', so the column is first
+// re-added without a declared type to keep the INTEGER storage class.
+#[test]
+fn integer_generated_by_applies_currency_cutoff_without_dto_value() {
+    let conn = Connection::open_in_memory().unwrap();
+    create_db(&conn);
+    conn.execute_batch(&format!(
+        "ALTER TABLE {PREFIX}entries DROP COLUMN generated_by;
+         ALTER TABLE {PREFIX}entries ADD COLUMN generated_by;"
+    ))
+    .unwrap();
+    seed_verified_row(
+        &conn,
+        "a",
+        Value::Null,
+        r#"[{"by":"human:x","at":"2025-06-01T00:00:00Z"}]"#,
+    );
+    conn.execute(&format!("UPDATE {PREFIX}entries SET generated_by = 42"), [])
+        .unwrap();
+    let f = hydrate_one(&conn, "a", 0);
+    assert_eq!(f.trust_tier, "unverified");
+    assert_eq!(f.generated_by, None);
+}
+
+// Review fold R3 (MAJOR-2): pins declared difference 4 for a BLOB actor.
+#[test]
+fn blob_generated_by_applies_currency_cutoff_without_dto_value() {
+    let conn = Connection::open_in_memory().unwrap();
+    create_db(&conn);
+    seed_verified_row(
+        &conn,
+        "a",
+        Value::Null,
+        r#"[{"by":"human:x","at":"2025-06-01T00:00:00Z"}]"#,
+    );
+    conn.execute(
+        &format!("UPDATE {PREFIX}entries SET generated_by = X'01'"),
+        [],
+    )
+    .unwrap();
+    let f = hydrate_one(&conn, "a", 0);
+    assert_eq!(f.trust_tier, "unverified");
+    assert_eq!(f.generated_by, None);
+}
+
 // Review fold R1 (MAJOR-1): invalid UTF-8 TEXT in stale_after_raw is a present
 // raw value, so the row reads stale instead of panicking.
 #[test]
