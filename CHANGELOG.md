@@ -1,3 +1,47 @@
+## [9.21.1](https://github.com/equationalapplications/expo-llm-wiki/compare/v9.21.0...v9.21.1) (2026-12-05)
+
+### Bug Fixes
+
+* **graphrag-core:** hydration read-rule tests 6-11 (spec §2, red-first) ([50423e0](https://github.com/equationalapplications/expo-llm-wiki/commit/50423e0753801399a6dfa3070c7f33ea8e45ac62))
+* **graphrag-core:** hydration reads stale_after_raw and the generated_by currency cutoff (spec §2) ([46b7866](https://github.com/equationalapplications/expo-llm-wiki/commit/46b7866b1b968c3f04e6dc38cf99136b9a639168))
+* **graphrag-core:** okf helpers follow the OKF v0.3 read rules (spec §1) ([8cc974d](https://github.com/equationalapplications/expo-llm-wiki/commit/8cc974d559c57ff54251761d8503bacc560eecee))
+* **graphrag-core:** R2 review nits — lossy generated_by DTO, REAL stale_after test, edge assertions, README wording (review fold R2) ([d97a60a](https://github.com/equationalapplications/expo-llm-wiki/commit/d97a60a1201b2fdc752e6f4140e489d60f2e4aad))
+* **graphrag-core:** read entry columns via ValueRef so invalid UTF-8 maps to a defined result (review fold R1) ([65d9c93](https://github.com/equationalapplications/expo-llm-wiki/commit/65d9c93b60599a15328f00aa12653011b023ec7e))
+* **graphrag-core:** replay the okf_v03_read_rules fixture in hydration and walk tests (spec §6.3) ([6fd1b01](https://github.com/equationalapplications/expo-llm-wiki/commit/6fd1b0155c3a63da27ce5287e682b5a6b1fcb293))
+* **graphrag-core:** schema check requires stale_after_raw; divergence warnings removed (spec §3, §4) ([2e18e91](https://github.com/equationalapplications/expo-llm-wiki/commit/2e18e919cd11fc0620acbed6f32e6e2da6cb6e98))
+* **graphrag-core:** schema read-rule tests 14-15 (spec §3-§4, red-first) ([be1166b](https://github.com/equationalapplications/expo-llm-wiki/commit/be1166bf4592fb26ff0537d6cf0b9e6dcfa2b520))
+* **graphrag-core:** task 2 controller compile/lint fixup — cargo fmt --check drift on parse_digits wrap (gate: cargo fmt) ([75860f5](https://github.com/equationalapplications/expo-llm-wiki/commit/75860f58006a37a433e8f93d0f0e6b5f356b2dde))
+* **graphrag-core:** task 3 controller compile/lint fixup — cargo fmt wrapping in hydrate.rs (gate: cargo fmt) ([a14fb80](https://github.com/equationalapplications/expo-llm-wiki/commit/a14fb80f39514182585a267d587973a9f77a1304))
+* **graphrag-core:** test DDLs carry the v20 entries columns (spec §5) ([c09fb73](https://github.com/equationalapplications/expo-llm-wiki/commit/c09fb73953cac5a168afd2e747ad49ee3c3793ec))
+
+### Documentation
+
+* **graphrag-core:** BLOB example is driver-dependent — Uint8Array vs Node Buffer (CodeRabbit R1 fold) ([94756e2](https://github.com/equationalapplications/expo-llm-wiki/commit/94756e296b638473c4cf8c14ce9a8b3f4c4fb6c8))
+* **okf:** record the 2026-12-04 raw-only downgrade ruling (spec §7) ([f178e57](https://github.com/equationalapplications/expo-llm-wiki/commit/f178e57dbbb4ff0224ffba6240378e415015579d))
+* **specs:** 3-3 cycle R2 folds — fixture counts + existsSync guard, distinct updated_at seeds, no-twin vectors named, TEXT/BLOB DTO difference, epoch-0 wording ([74f9090](https://github.com/equationalapplications/expo-llm-wiki/commit/74f9090dc91b2ecda5456f8621d78d8330bcfa6e))
+* **specs:** 3-3 round 2 folds — non-TEXT generated_by declared difference; spec as-built amendments (R2 nits) ([789fa1f](https://github.com/equationalapplications/expo-llm-wiki/commit/789fa1f9fb32db727f1be349cef3a35d7db06a37))
+* **specs:** 3-3 round 3 folds — four-item counts, non-TEXT generated_by tests, formatting (review fold R3) ([8817993](https://github.com/equationalapplications/expo-llm-wiki/commit/8817993589e4f29b6ed560e8935643eac7a03c06))
+* **specs:** add graphrag-v20-read-rules spec (issue [#506](https://github.com/equationalapplications/expo-llm-wiki/issues/506)) ([b339056](https://github.com/equationalapplications/expo-llm-wiki/commit/b33905661cc35e9f48405a54f1442d6e1e707ea1))
+* **specs:** graphrag-v20-read-rules — cycle-3 nits + owner rulings; Status flips to Reviewed ([f290fa8](https://github.com/equationalapplications/expo-llm-wiki/commit/f290fa8dc9d539893a4843db569a23889b12ba24)), references [#510](https://github.com/equationalapplications/expo-llm-wiki/issues/510)
+* **specs:** graphrag-v20-read-rules — owner review folds ([f8145ba](https://github.com/equationalapplications/expo-llm-wiki/commit/f8145ba82eaa7293645ae7409381231a71f0a698))
+* **specs:** graphrag-v20-read-rules — plan and ledger for the reviewed spec ([98e47c9](https://github.com/equationalapplications/expo-llm-wiki/commit/98e47c9160fa1a566abc48c923072987f7e30824))
+* **specs:** graphrag-v20-read-rules implemented; plan and ledger removed ([50997fa](https://github.com/equationalapplications/expo-llm-wiki/commit/50997fa39f296c77711f1d1c405597a7b224c684))
+* **specs:** ledger — task 8 local gate green; CI green held for owner ruling on CodeQL alert [#32](https://github.com/equationalapplications/expo-llm-wiki/issues/32) ([b4deeb9](https://github.com/equationalapplications/expo-llm-wiki/commit/b4deeb90b0c3d6f209d1be071e30b9925994b144))
+* **specs:** ledger: task 8 gate run done ([71e632e](https://github.com/equationalapplications/expo-llm-wiki/commit/71e632e0a84791e3fe5624088d12d26d329619b0))
+* **specs:** plan review folds — Sonnet delta confirm R2 (test 15 keep-passing guard; skip latestVerified twin) ([28ec0a8](https://github.com/equationalapplications/expo-llm-wiki/commit/28ec0a82824244c0d367b63a35350d48647579c1))
+* **specs:** plan review folds — Sonnet gate R1 ([5804d21](https://github.com/equationalapplications/expo-llm-wiki/commit/5804d2159edb63902a8ab1ed398f7f52513be60a))
+* **specs:** tick ledger task 1 — v20 test DDLs (c09fb739; cargo 136/136, proof/bench RC=0) ([ffbac20](https://github.com/equationalapplications/expo-llm-wiki/commit/ffbac20b3a893b6e819a651f5ac75a74d655444b))
+* **specs:** tick ledger task 2 — okf helper port (8cc974d5 + fmt fixup 75860f58; lib okf 54/54, full 167/167) ([b96e078](https://github.com/equationalapplications/expo-llm-wiki/commit/b96e07816240c6974c30d771c5ad20ba9907199f))
+* **specs:** tick ledger task 3 — mapper port (RED 8-fail at 50423e07, GREEN 23/23 + 176/176 at 46b7866b) ([dad7417](https://github.com/equationalapplications/expo-llm-wiki/commit/dad7417f3e9ce32cc7a32869951c66951cee7a2f))
+* **specs:** tick ledger task 4 — schema check + README (RED 14-fail at be1166bf, GREEN 178/178 at 2e18e919) ([ce02089](https://github.com/equationalapplications/expo-llm-wiki/commit/ce020892aa273566076561d0ec01853cb498e9c8))
+* **specs:** tick ledger task 5 — parity fixture (4ad0b494; drift passes, test 17 guard proven, core 3771/3771) ([3be49c4](https://github.com/equationalapplications/expo-llm-wiki/commit/3be49c461c2d17577a23cf3c8ef5d12db71b4edb))
+* **specs:** tick ledger task 6 — fixture replays (6fd1b015; hydrate 24/24, walk 28/28, full 180/180, fmt clean) ([9aeae45](https://github.com/equationalapplications/expo-llm-wiki/commit/9aeae45262135329217c8198241fd3e913c77fb9))
+* **specs:** tick ledger task 7 — okf-profile fold (f178e57d; owed-gone, ruling at :413, single-file) ([ad1c01b](https://github.com/equationalapplications/expo-llm-wiki/commit/ad1c01b6e1a564fa96e3f736a3d6c3eae610335c))
+
+### Tests
+
+* **core:** okf_v03_read_rules parity fixture and missing-fixture guard (spec §6) ([4ad0b49](https://github.com/equationalapplications/expo-llm-wiki/commit/4ad0b49446f3488a904ebec6ac3d9cbcd82d0f74))
+
 ## [9.21.0](https://github.com/equationalapplications/expo-llm-wiki/compare/v9.20.2...v9.21.0) (2026-12-04)
 
 ### Features
