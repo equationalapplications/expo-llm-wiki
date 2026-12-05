@@ -1,3 +1,25 @@
+## [9.21.2](https://github.com/equationalapplications/expo-llm-wiki/compare/v9.21.1...v9.21.2) (2026-12-05)
+
+### Bug Fixes
+
+* **core:** array-gate the okf trust-append history arm — close the bare-mapping laundering hole (T1.5 r1 folds) ([8e04a54](https://github.com/equationalapplications/expo-llm-wiki/commit/8e04a547ed472e7f5aec5c9bee817de1d439a06d))
+* **core:** document the okf drop-report bounds; pin host-rollback delivery (T4-D4 folds) ([574b0e0](https://github.com/equationalapplications/expo-llm-wiki/commit/574b0e07661752de944970db3e4f787413ceb3d9))
+* **core:** emit okf_verified_corrupt_dropped diagnostic on import sanitize drops (T1.5 r3 folds) ([3d8d699](https://github.com/equationalapplications/expo-llm-wiki/commit/3d8d699b82118fd7f0e49a0b387b09934d75eb4a))
+* **core:** no internal transaction in okf trust appends — host-owned transactions stay safe (T4-D3 folds) ([b139dee](https://github.com/equationalapplications/expo-llm-wiki/commit/b139deef5a34cd366b68d691e9e94e6bb6fcbff0))
+* **core:** okf drop diagnostics report only real drops, deliver post-commit (T4-D1 folds) ([9044627](https://github.com/equationalapplications/expo-llm-wiki/commit/904462782b05591c24697da45a412c7456627b00))
+* **core:** okf drop reports gated on real row writes; bound wording honest (T4-D5 approve-with-minors folds) ([4e24cef](https://github.com/equationalapplications/expo-llm-wiki/commit/4e24cef29825a364cb511594c4e603aa7e3c933a))
+* **core:** per-call diagnostic buffers for okf trust appends — rolled-back writes deliver nothing (T4-D2 folds) ([abad716](https://github.com/equationalapplications/expo-llm-wiki/commit/abad716a0ca08801442c6938317592d77b8e49c0))
+* **core:** report every okf_verified drop (INTENT §6) — append + import paths emit okf_verified_corrupt_dropped (T4-R1 folds) ([0fae0ba](https://github.com/equationalapplications/expo-llm-wiki/commit/0fae0ba13211b197b0a9b98f8f48b69960e9ed12))
+* **core:** type-column element filter + caller-batch plain-object filter on okf trust appends (T1.5 r2 folds) ([881a38b](https://github.com/equationalapplications/expo-llm-wiki/commit/881a38b72f707e307a933d5352ab485064f86166))
+* **okf:** fold [#512](https://github.com/equationalapplications/expo-llm-wiki/issues/512) review r1 — trust-append drops non-object elements; spec synced; import wraps bare mapping ([1ec1360](https://github.com/equationalapplications/expo-llm-wiki/commit/1ec13609a5177b90d4f3335a07a03c8f5bbe8974))
+* **okf:** fold [#512](https://github.com/equationalapplications/expo-llm-wiki/issues/512) review r2 — append preserves stored bare mapping; okf-v03 spec amended ([da513fb](https://github.com/equationalapplications/expo-llm-wiki/commit/da513fb24f9ee77462d1d86638a96061dd5643bd)), references [#510](https://github.com/equationalapplications/expo-llm-wiki/issues/510)
+* **okf:** fold [#512](https://github.com/equationalapplications/expo-llm-wiki/issues/512) review r3 — bare-mapping append pinned as loud pre-existing failure; drift-pin table test; tasks-arm test ([6939a0d](https://github.com/equationalapplications/expo-llm-wiki/commit/6939a0dab3c79ae2b5d1b8cb9d6b2267ee9e8892))
+* **okf:** guard non-object okf_verified entries across tier, latestVerified, import ([#510](https://github.com/equationalapplications/expo-llm-wiki/issues/510)) ([e65bfad](https://github.com/equationalapplications/expo-llm-wiki/commit/e65bfad742e6f3cc1db11f4b08748d72fe591d52))
+
+### Continuous Integration
+
+* extend tar audit bridge with GHSA-9239-v992-p74f (20th tar HIGH, published after the 2026-12-03 bridge landed) ([a5c4f4f](https://github.com/equationalapplications/expo-llm-wiki/commit/a5c4f4f8a4f6577233c8e61d09673c19de1167f6))
+
 ## [9.21.1](https://github.com/equationalapplications/expo-llm-wiki/compare/v9.21.0...v9.21.1) (2026-12-05)
 
 ### Bug Fixes
