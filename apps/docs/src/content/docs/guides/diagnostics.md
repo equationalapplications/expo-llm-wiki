@@ -94,9 +94,12 @@ const wiki = createWiki(db, {
 Repository reads return the stored verification list **raw** (#513 contract).
 Rows written before the #510 write guards — or by a non-engine writer — can
 still hold corrupt (non-object) elements wearing the `OkfVerifiedEntry` type.
-The engine's trust helpers (`deriveTrustTier`, `latestVerified`) ignore corrupt
-elements, so trust tiers and `last_verified_*` are always computed from valid
-entries only. Nothing is stripped at read time, and exports re-emit the stored
+`deriveTrustTier` filters corrupt elements on read, so trust tiers are always
+computed from the valid entries only. `latestVerified` also ignores corrupt
+elements, but it runs on the engine's write paths: `last_verified_at` and
+`last_verified_by` are stored columns, and a row written by a non-engine
+writer can carry values that disagree with the valid part of the list.
+Nothing is stripped at read time, and exports re-emit the stored
 list verbatim, so no data is ever dropped silently. If your host touches
 elements directly, filter with the plain-object rule the engine uses:
 

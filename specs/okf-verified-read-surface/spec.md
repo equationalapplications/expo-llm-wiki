@@ -66,8 +66,12 @@ lane into graphrag-core plus a new parity fixture.
 
 **Option (b) — keep raw, document the contract. RECOMMENDED.** The read DTO
 returns the stored list verbatim; the docs state the contract: elements are
-stored raw, `deriveTrustTier`/`latestVerified` ignore non-objects on both
-engines, and hosts that touch elements must apply the plain-object rule.
+stored raw, `deriveTrustTier` ignores non-objects on both engines (the crate
+mirrors it as `derive_trust_tier`, `crates/graphrag-core/src/okf.rs:231`),
+`latestVerified` guards them on the TS write paths
+(`packages/okf/src/v02-helpers.ts:175` — the crate keeps the
+`last_verified_*` columns raw with no equivalent helper), and hosts that
+touch elements must apply the plain-object rule.
 Nothing is dropped anywhere (rule 6 satisfied by construction); parity holds
 without touching the crate; the lane stays small.
 
