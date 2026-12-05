@@ -97,7 +97,10 @@ See [Source text store](/expo-llm-wiki/guides/source-store/).
 
 ### Reading `okf_verified` off a fact or task
 
-Repository reads return the stored verification list **raw** (#513 contract).
+Repository reads return the stored verification list **raw** (#513 contract),
+and so do outbox/sync payloads that echo a stored row on an upsert
+(`EntryRepository.ts:484` / `TaskRepository.ts:255` re-parse the stored
+column verbatim into the published payload).
 Rows written before the #510 write guards — or by a non-engine writer — can
 still hold corrupt (non-object) elements wearing the `OkfVerifiedEntry` type.
 `deriveTrustTier` filters corrupt elements on read, so trust tiers are always
@@ -105,19 +108,21 @@ computed from the plain-object entries only. The filter guarantees an object,
 not a well-formed entry: `{}` and `{ by: 123 }` pass it (the #510 rule is
 deliberately that loose), so a host that reads `v.by` off a filtered element
 can still see `undefined`. `latestVerified` also ignores corrupt elements,
-but it runs on the engine's write paths: `last_verified_at` and
+but it runs when entries are written or parsed, never on a repository read:
+`last_verified_at` and
 `last_verified_by` are stored columns, and a row written by a non-engine
 writer can carry values that disagree with the entries in the list.
 Nothing is stripped at read time, and exports re-emit the stored
-list verbatim, so no data is ever dropped silently — two exceptions: the
-frontmatter serializer rejects deeply nested element shapes
-(tracked in [#519](https://github.com/equationalapplications/expo-llm-wiki/issues/519)),
-so a stored list holding one can fail the export rather than export it; and
-`llm-wiki/1` exports omit `verified` entirely (by design — the v0.1 subset
-carries no verification history), so use the default `llm-wiki/3` profile
-if the wire bundle must carry it.
-If your host touches
-elements directly, filter with the plain-object rule the engine uses:
+list verbatim, so no data is ever dropped silently, with two exceptions:
+
+- the frontmatter serializer rejects deeply nested element shapes
+  (tracked in [#519](https://github.com/equationalapplications/expo-llm-wiki/issues/519)),
+  so a stored list holding one can fail the export rather than export it;
+- `llm-wiki/1` exports omit `verified` entirely (by design — the v0.1 subset
+  carries no verification history), so use the default `llm-wiki/3` profile
+  if the wire bundle must carry it.
+
+If your host touches elements directly, filter with the plain-object rule the engine uses:
 
 ```ts
 const valid = (fact.okf_verified ?? []).filter(

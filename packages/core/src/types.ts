@@ -682,7 +682,8 @@ export interface WikiFact {
    * (non-object) elements wearing this entry type. `deriveTrustTier` filters
    * them on read, so trust tiers are computed from plain-object entries only
    * — an object, not necessarily a well-formed one (`{}` passes the #510
-   * rule). `latestVerified` runs only on the engine's write paths:
+   * rule). `latestVerified` runs when entries are written or parsed, never
+   * on a repository read:
    * `last_verified_at`/`last_verified_by` are stored columns and may
    * disagree with the entries on a row from a non-engine writer. A
    * host that touches elements directly must apply the #510 plain-object
@@ -782,8 +783,9 @@ export interface WikiTask {
    * Rows written before the #510 write guards (or by a non-engine writer) can
    * still hold corrupt (non-object) elements wearing this entry type;
    * `deriveTrustTier` filters them on read (an object passes, not necessarily
-   * a well-formed entry). `latestVerified` runs only on
-   * the engine's write paths, so `last_verified_*` are stored columns that
+   * a well-formed entry). `latestVerified` runs when entries are written or
+   * parsed, never on a repository read, so `last_verified_*` are stored
+   * columns that
    * may disagree with the entries on such a row. A host touching
    * elements directly must apply the #510 plain-object rule itself:
    * `v !== null && typeof v === 'object' && !Array.isArray(v)`.

@@ -1,12 +1,15 @@
 # The read surface returns stored `okf_verified` elements raw, and the docs say so
 
-**Status:** Implemented (2026-12-05, PR #518). Owner rulings recorded in §2.2:
-option (b); no predicate export; the predicate rides the docs inline.
-Review: T1.5 Haiku r1 ($0.0091, REQUEST CHANGES → folded) + delta r2 ($0.0044,
-all resolved); T3 Opus delta cycle 2 ($0.36, APPROVE WITH NITS, 4 nits folded);
-T4 Fable cycle 1 ($1.96, APPROVE WITH NITS, 6 minors folded, export-serializer
-exception filed as #519). Core suite 283 files / 3809 tests green at the fold
-head; typecheck exit 0.
+**Status:** Implemented (2026-12-05, PR #518). Owner rulings recorded in
+§2.2: option (b); no predicate export; the predicate rides the docs inline.
+Core suite 283 files / 3809 tests green at the fold head; typecheck exit 0.
+
+**Review history:** T1.5 Haiku r1 ($0.0091, REQUEST CHANGES → folded) + delta
+r2 ($0.0044, all resolved); T3 Opus delta cycle 2 ($0.36, APPROVE WITH NITS,
+4 nits folded in `ab9e337d`); T4 Fable cycle 1 ($1.96, APPROVE WITH NITS,
+6 minors folded in `837dcc0a`, export-serializer exception filed as #519);
+T3 Opus delta cycle 3, owner-directed ($0.46, APPROVE WITH NITS, 5 minors
+folded in this commit). Total ladder spend ≈ $2.83.
 **Date:** 2026-12-05
 **Issue:** #513. Follow-up from PR #512 (merged `03724852`, closes #510);
 T4 r1 m6 / T4-D4 m6, owner ruling: follow-up issue, not the PR.
@@ -151,10 +154,12 @@ No engine code changes. No behavior change. This is a docs-plus-pin lane.
   fields only (no type change).
 - `packages/core/__tests__/repositories/EntryRepository.test.ts` — raw-read
   pin test (null + scalar + nested-array elements).
-- `packages/core/__tests__/repositories/TaskRepository.test.ts` — same.
-- `packages/core/__tests__/formatOkfBundle.test.ts` — wire pin: the exported
-  bundle's `verified` key carries the corrupt element verbatim (Fable
-  cycle 1 m4/m6 fold).
+- `packages/core/__tests__/repositories/TaskRepository.test.ts` — raw-read
+  pin test, same element shapes (T3 delta cycle 3 minor 3).
+- `packages/core/__tests__/formatOkfBundle.test.ts` — wire pins: the exported
+  bundle's `verified` key carries the corrupt element verbatim, on both the
+  fact and task emission paths (Fable cycle 1 m4/m6 + T3 delta cycle 3
+  minor 3 folds).
 
 ## 6. Test plan
 
