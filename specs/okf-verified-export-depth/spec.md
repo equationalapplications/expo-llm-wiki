@@ -1,10 +1,15 @@
 # Export keeps going on unserializable `okf_verified` elements — filter + diagnostic (#519)
 
-**Status:** Reviewed (2026-12-05, PR #520). Owner ruling recorded in §2.2
-(2026-12-05, thread 1578057465407213717, message `1578851279340577000`);
+**Status:** Implemented (2026-12-05, PR #520). Owner ruling recorded in
+§2.2 (2026-12-05, thread 1578057465407213717, message `1578851279340577000`);
 owner spec pass folded two accuracy/contract fixes (§3.4 callback type +
-hydration, §6 importDump premise) — implementation proceeds RED-first
-without another spec stop. Merge is held for the owner's final word.
+hydration, §6 importDump premise). Ladder: independent reviewer PASS;
+T1.5 converged (r1/r3 nits + r2 MAJOR folded); T3 Opus cycle 1 no
+blocker/major, nits folded; T4 Fable cycle 1 APPROVE WITH CHANGES (M1
+wording + minors folded, follow-ups #521/#522 filed) and cycle 2 delta
+minors folded — M1's standing owner call (opt-in reporting vs an additive
+return field) is recorded in the spec intent check and rides the merge
+ask. Merge held for the owner's final word.
 
 **Date:** 2026-12-05
 **Issue:** #519. Follow-up from PR #518 (merged `6aa957bb`, closes #513);
