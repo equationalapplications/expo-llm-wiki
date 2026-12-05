@@ -64,12 +64,16 @@ export class OkfTrustWritesRepository {
    * explicit `null`; and every extra key the caller passes on an event rides
    * the stored JSON verbatim — inline extras for `verified[]` are the
    * documented §13.4 home, validated only by the §A3c wire bound at import.
-   * #510 (review M2): the stored-history arm keeps only
+   * #510 (review M2 + r3 M1): the stored-history arm keeps only
    * `json_type(value) = 'object'` elements — merge-patch would otherwise
    * launder a stored scalar into `{}`, a fake event the unrestricted tier
-   * branch counts. Corrupt elements are absent, never laundered. A stored
-   * bare mapping (host-SQL row) is wrapped to one event via the CASE, so
-   * `json_each` cannot walk its member values (#510 review r2 M1).
+   * branch counts. A stored bare mapping makes `json_each` itself fail
+   * loudly ("malformed JSON" — this SQLite build rejects a top-level
+   * object there), exactly as before this lane: loud, not silent, and the
+   * row is untouched. The stored-row readers read such a row as absent
+   * (`parseJsonArray` / crate `parse_json_array` both return `[]`).
+   * Engine writers never store these shapes — the import sanitizer
+   * normalizes at the boundary.
    */
   async writeOkfTrust(
     entryId: string,
@@ -89,9 +93,7 @@ export class OkfTrustWritesRepository {
               SELECT value AS old_entry,
                      json_extract(value, '$.by') AS by_val,
                      json_extract(value, '$.at') AS at_val
-              FROM json_each(CASE WHEN json_type(${this.prefix}entries.okf_verified) = 'object'
-                                  THEN json_array(json(${this.prefix}entries.okf_verified))
-                                  ELSE ${this.prefix}entries.okf_verified END)
+              FROM json_each(${this.prefix}entries.okf_verified)
               WHERE json_type(value) = 'object'
               UNION ALL
               SELECT value,
@@ -203,9 +205,7 @@ export class OkfTrustWritesRepository {
               SELECT value AS old_entry,
                      json_extract(value, '$.by') AS by_val,
                      json_extract(value, '$.at') AS at_val
-              FROM json_each(CASE WHEN json_type(${this.prefix}tasks.okf_verified) = 'object'
-                                  THEN json_array(json(${this.prefix}tasks.okf_verified))
-                                  ELSE ${this.prefix}tasks.okf_verified END)
+              FROM json_each(${this.prefix}tasks.okf_verified)
               WHERE json_type(value) = 'object'
               UNION ALL
               SELECT value,

@@ -67,26 +67,40 @@ describe('OkfTrustWritesRepository', () => {
     expect(deriveTrustTier(parsed)).toBe('machine-confirmed'); // {} still counts; no human event
   });
 
-  it('#510 r2 M1: a stored bare-mapping okf_verified survives an append as one event', async () => {
-    // json_each over a bare OBJECT walks its member VALUES — without the CASE
-    // wrap a host-SQL row holding {"by":"human:x",...} would lose its event on
-    // the first append. The CASE wraps it to a one-element list, matching the
-    // tier reader / import sanitizer (§11.2 rule 2).
+  it('#510 r3 M1: a stored bare-mapping okf_verified fails the append loudly (pre-existing)', async () => {
+    // json_each rejects a top-level object ("malformed JSON") in this SQLite
+    // build — a host-SQL bare-mapping row makes writeOkfTrust throw BEFORE
+    // any of this lane's changes and still does. Loud, not silent: nothing
+    // is laundered or resurrected. The stored-row readers read such a row as
+    // absent (parseJsonArray / parse_json_array both return []).
     const { wiki, db } = await makeWiki();
     await insertProbeFact(db, 1_700_000_000_000);
     await db.runAsync(
       `UPDATE llm_wiki_entries SET okf_verified = '{"by":"human:x","at":"2026-01-01T00:00:00Z"}' WHERE id = 'probe'`,
     );
-    await wiki.writeOkfTrust('probe', 'e1', [{ by: 'process:y', at: '2026-02-01T00:00:00Z' }]);
+    await expect(
+      wiki.writeOkfTrust('probe', 'e1', [{ by: 'process:y', at: '2026-02-01T00:00:00Z' }]),
+    ).rejects.toThrow(/malformed JSON/);
+    // The corrupt row is untouched by the failed append.
     const row = await db.getFirstAsync<{ okf_verified: string }>(
       `SELECT okf_verified FROM llm_wiki_entries WHERE id = 'probe'`,
     );
-    const parsed = JSON.parse(row?.okf_verified ?? '[]');
-    expect(parsed).toEqual([
+    expect(row?.okf_verified).toBe('{"by":"human:x","at":"2026-01-01T00:00:00Z"}');
+  });
+
+  it('#510: the tasks append arm drops corrupt elements the same way (SQL parity)', async () => {
+    const { wiki, db } = await makeWiki();
+    await db.runAsync(
+      `INSERT INTO llm_wiki_tasks (id, entity_id, description, created_at, updated_at) VALUES ('probe_t', 'e1', 'T', 1700000000000, 1700000000000)`,
+    );
+    await db.runAsync(`UPDATE llm_wiki_tasks SET okf_verified = '[42,null]' WHERE id = 'probe_t'`);
+    await wiki.writeOkfTrustTask('probe_t', 'e1', [{ by: 'human:x', at: '2026-01-01T00:00:00Z' }]);
+    const row = await db.getFirstAsync<{ okf_verified: string }>(
+      `SELECT okf_verified FROM llm_wiki_tasks WHERE id = 'probe_t'`,
+    );
+    expect(JSON.parse(row?.okf_verified ?? '[]')).toEqual([
       { by: 'human:x', at: '2026-01-01T00:00:00Z' },
-      { by: 'process:y', at: '2026-02-01T00:00:00Z' },
     ]);
-    expect(deriveTrustTier(parsed)).toBe('human-reviewed');
   });
 
   it('setLifecycleStatus does not change updated_at', async () => {

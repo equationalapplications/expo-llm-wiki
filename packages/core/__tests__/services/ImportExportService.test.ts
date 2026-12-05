@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { deriveTrustTier } from '@equationalapplications/core-okf';
 import { ImportExportService } from '../../src/services/ImportExportService';
 import type { MemoryDump, WikiFact } from '../../src/types';
 
@@ -221,6 +222,43 @@ describe('ImportExportService', () => {
       expect(factCall[0]).toMatchObject({
         okf_verified: [{ by: 'human:y', at: '2026-02-01T00:00:00Z' }],
         last_verified_by: 'human:y',
+      });
+    });
+
+    it('#510 r3 M3: the sanitizer agrees with deriveTrustTier across the corrupt-shape table', async () => {
+      // Drift pin in action: whatever shape a dump carries, the stored list
+      // must tier identically to deriveTrustTier's own reading of that shape.
+      // This holds the duplicated predicate to the okf one without exporting
+      // anything.
+      const shapes: { id: string; verified: unknown }[] = [
+        { id: 'f_null', verified: null },
+        { id: 'f_scalar', verified: 42 },
+        { id: 'f_arr', verified: [[]] },
+        { id: 'f_empty', verified: {} },
+        { id: 'f_by1', verified: { by: 123 } },
+        { id: 'f_map', verified: { by: 'human:y', at: '2026-02-01T00:00:00Z' } },
+        { id: 'f_list', verified: [null, { by: 'human:z', at: '2026-03-01T00:00:00Z' }] },
+      ];
+      mockDump.entities['user_1'].facts = shapes.map(
+        (s) =>
+          ({
+            id: s.id,
+            entity_id: 'user_1',
+            title: 'T',
+            body: 'B',
+            source_type: 'user_stated',
+            updated_at: 100,
+            okf_verified: s.verified,
+          }) as WikiFact,
+      );
+
+      await importExportService.importDump(mockDump);
+
+      const calls = mockEntryRepo.upsertForImport.mock.calls;
+      expect(calls).toHaveLength(shapes.length);
+      shapes.forEach((s, i) => {
+        const stored = calls[i][0].okf_verified as Parameters<typeof deriveTrustTier>[0];
+        expect(deriveTrustTier(stored)).toBe(deriveTrustTier(s.verified as never));
       });
     });
 

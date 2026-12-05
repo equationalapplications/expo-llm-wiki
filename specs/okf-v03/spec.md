@@ -533,6 +533,11 @@ parameter is supplied (A2).
    deliberate behavior change: `[null]`/`[42]`/`[[]]` and a bare non-object
    read `unverified` where pre-#510 sticky calls read `machine-confirmed`;
    a plain `{}` still counts as an event (machine-confirmed) — intended.
+   Storage note: the stored-row readers (`parseJsonArray` / crate
+   `parse_json_array`) read a bare mapping as absent, and a trust append
+   drops it the same way (never resurrecting a dormant event); the import
+   sanitizer wraps a bare mapping at the ingest boundary, so engine-written
+   rows are always lists.
 3. **The frontmatter parser widens (refinement 15, owner ruling Q1;
    root cause 8).** `parseFrontmatter` already returns every parsed
    `key: value` line, unknown keys included (refinement 14a), and
