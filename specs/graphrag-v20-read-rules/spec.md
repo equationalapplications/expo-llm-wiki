@@ -122,6 +122,7 @@ This section defines two terms.
    - No current event must return `Unverified`.
    - A current event whose `by` is a string that starts with `human:` must return `HumanReviewed`.
    - Otherwise the result must be `MachineConfirmed`.
+   - INTENDED (owner predicate pin, do not "fix" one engine only): a stored `{}` — a plain object without `by`/`at` — still counts as an event and reads `machine-confirmed` on the unrestricted branch on both engines. Only NON-object elements are absent.
 5. **Remove `parse_stale_after` and `parse_stale_after_date`.** `parse_okf_timestamp` replaces both. The calendar helpers stay.
 6. **Module comment.** The comment at `okf.rs:1-5` must name the current sources. These are `packages/okf/src/v02-helpers.ts` (`deriveTrustTier`, `isStaleAfter`) and `packages/okf/src/v03-helpers.ts` (`parseOkfTimestamp`). The obsolete "Task 9 hydration" note at `okf.rs:36-38` must go.
 

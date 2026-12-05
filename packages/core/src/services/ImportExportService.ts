@@ -31,6 +31,10 @@ import { parseSourceWatermark, planEventStamps } from './importEventStamps';
  * `fix:`-typed, patch release).
  */
 function sanitizeVerifiedElements(value: unknown): OkfVerified {
+  // DRIFT PIN (#510 review r2 M3): this predicate MUST stay identical to the
+  // private `isPlainObjectElement` in packages/okf/src/v02-helpers.ts (and to
+  // the Rust `v.is_object()` filter in crates/graphrag-core/src/okf.rs). It is
+  // duplicated here, not exported, to keep the lane fix:-typed (patch release).
   const isPlainObjectElement = (v: unknown): v is OkfVerifiedEntry =>
     v !== null && typeof v === 'object' && !Array.isArray(v);
   if (isPlainObjectElement(value)) return [value];

@@ -67,7 +67,9 @@ export class OkfTrustWritesRepository {
    * #510 (review M2): the stored-history arm keeps only
    * `json_type(value) = 'object'` elements — merge-patch would otherwise
    * launder a stored scalar into `{}`, a fake event the unrestricted tier
-   * branch counts. Corrupt elements are absent, never laundered.
+   * branch counts. Corrupt elements are absent, never laundered. A stored
+   * bare mapping (host-SQL row) is wrapped to one event via the CASE, so
+   * `json_each` cannot walk its member values (#510 review r2 M1).
    */
   async writeOkfTrust(
     entryId: string,
@@ -87,7 +89,9 @@ export class OkfTrustWritesRepository {
               SELECT value AS old_entry,
                      json_extract(value, '$.by') AS by_val,
                      json_extract(value, '$.at') AS at_val
-              FROM json_each(okf_verified)
+              FROM json_each(CASE WHEN json_type(${this.prefix}entries.okf_verified) = 'object'
+                                  THEN json_array(json(${this.prefix}entries.okf_verified))
+                                  ELSE ${this.prefix}entries.okf_verified END)
               WHERE json_type(value) = 'object'
               UNION ALL
               SELECT value,
@@ -199,7 +203,9 @@ export class OkfTrustWritesRepository {
               SELECT value AS old_entry,
                      json_extract(value, '$.by') AS by_val,
                      json_extract(value, '$.at') AS at_val
-              FROM json_each(okf_verified)
+              FROM json_each(CASE WHEN json_type(${this.prefix}tasks.okf_verified) = 'object'
+                                  THEN json_array(json(${this.prefix}tasks.okf_verified))
+                                  ELSE ${this.prefix}tasks.okf_verified END)
               WHERE json_type(value) = 'object'
               UNION ALL
               SELECT value,

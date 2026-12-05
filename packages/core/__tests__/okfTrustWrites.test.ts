@@ -67,6 +67,28 @@ describe('OkfTrustWritesRepository', () => {
     expect(deriveTrustTier(parsed)).toBe('machine-confirmed'); // {} still counts; no human event
   });
 
+  it('#510 r2 M1: a stored bare-mapping okf_verified survives an append as one event', async () => {
+    // json_each over a bare OBJECT walks its member VALUES — without the CASE
+    // wrap a host-SQL row holding {"by":"human:x",...} would lose its event on
+    // the first append. The CASE wraps it to a one-element list, matching the
+    // tier reader / import sanitizer (§11.2 rule 2).
+    const { wiki, db } = await makeWiki();
+    await insertProbeFact(db, 1_700_000_000_000);
+    await db.runAsync(
+      `UPDATE llm_wiki_entries SET okf_verified = '{"by":"human:x","at":"2026-01-01T00:00:00Z"}' WHERE id = 'probe'`,
+    );
+    await wiki.writeOkfTrust('probe', 'e1', [{ by: 'process:y', at: '2026-02-01T00:00:00Z' }]);
+    const row = await db.getFirstAsync<{ okf_verified: string }>(
+      `SELECT okf_verified FROM llm_wiki_entries WHERE id = 'probe'`,
+    );
+    const parsed = JSON.parse(row?.okf_verified ?? '[]');
+    expect(parsed).toEqual([
+      { by: 'human:x', at: '2026-01-01T00:00:00Z' },
+      { by: 'process:y', at: '2026-02-01T00:00:00Z' },
+    ]);
+    expect(deriveTrustTier(parsed)).toBe('human-reviewed');
+  });
+
   it('setLifecycleStatus does not change updated_at', async () => {
     const { wiki, db } = await makeWiki();
     const t = 1_700_000_000_000;
