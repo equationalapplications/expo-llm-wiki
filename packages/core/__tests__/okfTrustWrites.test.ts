@@ -412,7 +412,7 @@ describe('OkfTrustWritesRepository', () => {
       await wiki.writeOkfTrust('probe', 'e1', [{ by: 'human:x', at: '2026-01-01T00:00:00Z' }]);
       await db.runAsync('COMMIT');
     } catch (e) {
-      await db.runAsync('ROLLBACK');
+      try { await db.runAsync('ROLLBACK'); } catch { /* no tx active — a nested-BEGIN regression already rolled it back */ }
       throw e;
     }
     const row = await db.getFirstAsync<{ okf_verified: string }>(
@@ -432,12 +432,63 @@ describe('OkfTrustWritesRepository', () => {
       await wiki.writeOkfTrust('probe', 'e1', [{ by: 'human:x', at: '2026-01-01T00:00:00Z' }]);
       await db.runAsync('COMMIT');
     } catch (e) {
-      await db.runAsync('ROLLBACK');
+      try { await db.runAsync('ROLLBACK'); } catch { /* no tx active — a nested-BEGIN regression already rolled it back */ }
       throw e;
     }
     const hits = diagnostics.filter((d) => d.code === 'okf_verified_corrupt_dropped');
     expect(hits).toHaveLength(1);
     expect(hits[0].detail).toEqual({ factId: 'probe', count: 1 });
+  });
+
+  it('#510 T4-D4 M1: a host ROLLBACK after the append leaves the diagnostic delivered (accepted bound 2)', async () => {
+    // The engine cannot see a HOST-owned rollback: the diagnostic was
+    // already flushed when the append resolved inside the host's
+    // transaction. This pins the KNOWN behaviour documented as accepted
+    // bound 2 (okf-trust-writes.ts header / diagnostics guide) — the next
+    // append will re-report the still-stored corrupt element.
+    const diagnostics: Array<{ code: string; detail?: Record<string, unknown> }> = [];
+    const onDiagnostic = (d: unknown) => diagnostics.push(d as { code: string; detail?: Record<string, unknown> });
+    const { wiki, db } = await makeWiki(onDiagnostic);
+    await insertProbeFact(db, 1_700_000_000_000);
+    await db.runAsync(`UPDATE llm_wiki_entries SET okf_verified = '[42]' WHERE id = 'probe'`);
+    await db.runAsync('BEGIN');
+    try {
+      await wiki.writeOkfTrust('probe', 'e1', [{ by: 'human:x', at: '2026-01-01T00:00:00Z' }]);
+      await db.runAsync('ROLLBACK'); // host decides the transaction was a mistake
+    } catch (e) {
+      try { await db.runAsync('ROLLBACK'); } catch { /* already rolled back */ }
+      throw e;
+    }
+    // KNOWN behaviour (accepted bound 2): the diagnostic was delivered even
+    // though the drop never persisted. Not a leak — a documented bound.
+    const hits = diagnostics.filter((d) => d.code === 'okf_verified_corrupt_dropped');
+    expect(hits).toHaveLength(1);
+    expect(hits[0].detail).toEqual({ factId: 'probe', count: 1 });
+    // And the row still holds the corrupt element, as the delivered
+    // diagnostic implied a drop that was later undone by the host.
+    const row = await db.getFirstAsync<{ okf_verified: string }>(
+      `SELECT okf_verified FROM llm_wiki_entries WHERE id = 'probe'`,
+    );
+    expect(row?.okf_verified).toBe('[42]');
+  });
+
+  it('#510 T4-D4 m3: the tasks twin works inside a host-owned transaction too', async () => {
+    const { wiki, db } = await makeWiki(); // unwired
+    await db.runAsync(
+      `INSERT INTO llm_wiki_tasks (id, entity_id, description, created_at, updated_at) VALUES ('probe_t', 'e1', 'T', 1700000000000, 1700000000000)`,
+    );
+    await db.runAsync('BEGIN');
+    try {
+      await wiki.writeOkfTrustTask('probe_t', 'e1', [{ by: 'human:x', at: '2026-01-01T00:00:00Z' }]);
+      await db.runAsync('COMMIT');
+    } catch (e) {
+      try { await db.runAsync('ROLLBACK'); } catch { /* already rolled back */ }
+      throw e;
+    }
+    const row = await db.getFirstAsync<{ okf_verified: string }>(
+      `SELECT okf_verified FROM llm_wiki_tasks WHERE id = 'probe_t'`,
+    );
+    expect(JSON.parse(row?.okf_verified ?? '[]')).toEqual([{ by: 'human:x', at: '2026-01-01T00:00:00Z' }]);
   });
 
   it('#510: the tasks append arm drops corrupt elements the same way (SQL parity)', async () => {

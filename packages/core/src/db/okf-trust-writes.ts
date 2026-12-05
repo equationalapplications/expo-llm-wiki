@@ -105,21 +105,30 @@ export class OkfTrustWritesRepository {
 
   /**
    * Append one or more verification events to a fact's `okf_verified` JSON
-   * array, atomically, in a single SQL statement.
+   * array.
    *
-   * The rewrite itself is a single UPDATE: json_each over the existing
-   * array UNION ALL'd with json_each over the new events wrapped in
+   * The rewrite is a single UPDATE: json_each over the existing array
+   * UNION ALL'd with json_each over the new events wrapped in
    * json_group_array. The drop-count for INTENT §6 reporting is a separate
-   * read-only SELECT that runs before it when a diagnostic buffer is
-   * wired — two statements, NOT one transaction (T4-D3 M1: an internal
-   * BEGIN would break hosts holding their own transaction on the same
-   * connection). Accepted bound: two concurrent appends on the same
-   * corrupt row can each count the same stored drops and double-report
-   * them — diagnostics-only, never a data effect. Do not wrap calls to
-   * these methods in assumptions about internal transactions. SQLite serializes this against concurrent writers on
-   * the same row, so two callers appending simultaneously cannot lose each
-   * other's events (the previous implementation serialized only the supplied
-   * array and overwrote, dropping any pre-existing history).
+   * read-only SELECT that runs before it when a diagnostic buffer is wired
+   * — two statements, NOT one transaction (T4-D3 M1: an internal BEGIN
+   * would break hosts holding their own transaction on the same connection;
+   * T4-D4 m1 wording). SQLite serializes concurrent writers on the same
+   * row, so two callers appending simultaneously cannot lose each other's
+   * events (the previous implementation serialized only the supplied array
+   * and overwrote, dropping any pre-existing history).
+   *
+   * ACCEPTED DIAGNOSTIC BOUNDS (T4-D3 M1 + T4-D4 M1; owner-reviewed at
+   * merge):
+   * 1. Two concurrent appends on the same corrupt row can each count the
+   *    same stored drops and double-report them.
+   * 2. A host that appends inside its own transaction and then ROLLS BACK
+   *    has already received the drop diagnostic — the engine cannot see
+   *    the host's rollback. Only an ENGINE-owned transaction (e.g.
+   *    `promoteDraft`) suppresses delivery on rollback.
+   * Both bounds are diagnostics-only; stored data is never affected by
+   * them. Do not assume these methods open (or join) an internal
+   * transaction.
    *
    * Each element is rebuilt as `json_patch(old_entry, {by, at})`, not
    * `json_object('by', …, 'at', …)`, so stored entries keep their `x-` extras
@@ -169,7 +178,6 @@ export class OkfTrustWritesRepository {
   ): Promise<void> {
     const executor = this.getExecutor(tx);
     // Plain-object filter on the CALLER'S batch (T1.5 r2): the same owner
-
     // predicate as the import sanitizer and the readers (shared single
     // source, utils/okfVerified.ts — T4-R1 m4). json_patch would rewrite a
     // scalar 42 into {} (a fake machine-confirmed event) and null would
@@ -306,7 +314,6 @@ export class OkfTrustWritesRepository {
   ): Promise<void> {
     const executor = this.getExecutor(tx);
     // Plain-object filter on the CALLER'S batch (T1.5 r2): the same owner
-
     // predicate as the import sanitizer and the readers (shared single
     // source, utils/okfVerified.ts — T4-R1 m4). json_patch would rewrite a
     // scalar 42 into {} (a fake machine-confirmed event) and null would
