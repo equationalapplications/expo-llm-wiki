@@ -93,15 +93,18 @@ describe('forget on the ledger', () => {
     expect(t.calls.map((c) => c.factId)).toEqual(['mine']);
   });
 
-  // #515: the race below uses REAL timers in production code
-  // (EmbeddingService Promise.race vs the hook's own setTimeout). The old
-  // version raced a 20ms deletionHookTimeoutMs against a 200ms hook sleep
-  // and a fast-rejecting sibling hook on wall-clock timing — slow runners
-  // could let the hook's sleep resolve first and flip the winner. Fake
-  // timers force the outcome: advancing exactly 20ms fires the deletion-hook
-  // timeout while the hook's 200ms sleep stays pending. (Sibling audit: no
-  // other test in this file uses real timers — the rest reject their hooks
-  // synchronously, which fake timers do not affect.)
+  // #515: this race was flaky on real timers. The timeout wins the race
+  // itself even under load (Node fires expired timers in expiry order), but
+  // callFor (VectorRemovalService.callFor) budgets left() = end -
+  // Date.now() and passes it to the hook — a millisecond tickover between
+  // the two reads handed the hook a 19ms deadline, the error message read
+  // "timed out after 19ms", and the /after 20ms/ assertion failed on a
+  // loaded runner (CI run 47527276797, 1 of 3779; the runner's exact
+  // message is no longer retrievable — mechanism verified in source).
+  // Fake timers freeze Date.now(), so the budget is exactly 20ms and the
+  // whole outcome is forced by clock order. (Sibling audit: no other test
+  // in this file depends on a timer deadline — the rest settle their hooks
+  // via immediate microtask resolutions or rejections.)
   afterEach(() => {
     vi.useRealTimers();
   });
