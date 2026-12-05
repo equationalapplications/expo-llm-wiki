@@ -674,7 +674,21 @@ export interface WikiFact {
   generated_by?: string | null;
   /** Full list of OKF v0.2 sources (provenance). */
   okf_sources?: OkfSource[];
-  /** Chronological list of verification events. */
+  /**
+   * Chronological list of verification events.
+   *
+   * #513 contract: elements are STORED AND READ RAW. Rows written before the
+   * #510 write guards (or by a non-engine writer) can still hold corrupt
+   * (non-object) elements wearing this entry type. `deriveTrustTier` filters
+   * them on read, so trust tiers are computed from plain-object entries only
+   * — an object, not necessarily a well-formed one (`{}` passes the #510
+   * rule). `latestVerified` runs when entries are written or parsed, never
+   * on a repository read:
+   * `last_verified_at`/`last_verified_by` are stored columns and may
+   * disagree with the entries on a row from a non-engine writer. A
+   * host that touches elements directly must apply the #510 plain-object
+   * rule itself: `v !== null && typeof v === 'object' && !Array.isArray(v)`.
+   */
   okf_verified?: OkfVerifiedEntry[];
   /** Sibling-of-sources usage window object. */
   okf_usage_window?: OkfSourceUsageWindow | null;
@@ -764,6 +778,18 @@ export interface WikiTask {
   stale_after?: number | null;
   generated_by?: string | null;
   okf_sources?: OkfSource[];
+  /**
+   * Mirrors {@link WikiFact.okf_verified}: elements are STORED AND READ RAW.
+   * Rows written before the #510 write guards (or by a non-engine writer) can
+   * still hold corrupt (non-object) elements wearing this entry type;
+   * `deriveTrustTier` filters them on read (an object passes, not necessarily
+   * a well-formed entry). `latestVerified` runs when entries are written or
+   * parsed, never on a repository read, so `last_verified_*` are stored
+   * columns that
+   * may disagree with the entries on such a row. A host touching
+   * elements directly must apply the #510 plain-object rule itself:
+   * `v !== null && typeof v === 'object' && !Array.isArray(v)`.
+   */
   okf_verified?: OkfVerifiedEntry[];
   okf_usage_window?: OkfSourceUsageWindow | null;
   /** Mirrors {@link WikiFact.stale_after_raw} (specs/okf-v03 §B3). */

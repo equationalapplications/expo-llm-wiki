@@ -51,6 +51,42 @@ function makeEvent(overrides: Partial<WikiEvent> = {}): WikiEvent {
 }
 
 describe('formatOkfBundle', () => {
+  it('#513: re-emits a corrupt okf_verified element verbatim on the wire (keep-raw contract)', () => {
+    // Owner ruling 2026-12-05 (specs/okf-verified-read-surface §2.2): nothing
+    // is dropped silently (INTENT rule 6). The export reads the DTO list
+    // verbatim (formatOkfBundle.ts `verified` emission), so the corrupt
+    // element rides the wire — a future strip in the export layer fails
+    // here. Rendering settled empirically: the list rides as one JSON-ish
+    // frontmatter value, `null` included.
+    const fact = makeFact({
+      okf_verified: [null, { by: 'human:bob', at: '1970-01-01T00:00:02.000Z' }],
+    });
+    const dump: MemoryDump = {
+      generatedAt: 0,
+      entities: { alice: { facts: [fact], tasks: [], events: [], edges: [] } },
+    };
+    const { files } = formatOkfBundle(dump);
+    const factFile = files.find(f => f.path === 'entities/alice/facts/fact_aaa.md')!;
+    expect(factFile.content).toContain(
+      'verified: [ null, { by: "human:bob", at: "1970-01-01T00:00:02.000Z" } ]',
+    );
+
+    // T3 delta cycle 3 minor 3: the task emission (`:271`) is a separate
+    // code path — pin it too, so a strip added only on the task side fails.
+    const task = makeTask({
+      okf_verified: [null, { by: 'human:bob', at: '1970-01-01T00:00:02.000Z' }],
+    });
+    const taskDump: MemoryDump = {
+      generatedAt: 0,
+      entities: { alice: { facts: [], tasks: [task], events: [], edges: [] } },
+    };
+    const taskFiles = formatOkfBundle(taskDump).files;
+    const taskFile = taskFiles.find(f => f.path === 'entities/alice/tasks/task_bbb.md')!;
+    expect(taskFile.content).toContain(
+      'verified: [ null, { by: "human:bob", at: "1970-01-01T00:00:02.000Z" } ]',
+    );
+  });
+
   it('produces no files for an empty dump except the root index.md', () => {
     const { files } = formatOkfBundle({ generatedAt: 0, entities: {} }, { profile: 'llm-wiki/1' });
     expect(files).toHaveLength(1);

@@ -447,4 +447,31 @@ describe('TaskRepository OKF v0.3 columns (specs/okf-v03 §B8, §B3, §C3)', () 
     const found = await repo.findById('task_raw');
     expect(found?.isStale).toBe(true);
   });
+
+  it('#513: a corrupt okf_verified element reads back RAW on the DTO (keep-raw contract)', async () => {
+    // Owner ruling 2026-12-05 (specs/okf-verified-read-surface §2.2): reads
+    // return the stored list verbatim — no read-time stripping. The corrupt
+    // element rides the DTO typed as OkfVerifiedEntry; consumers filter with
+    // the #510 plain-object rule (v !== null && typeof v === 'object' &&
+    // !Array.isArray(v)). Stripping here would silently drop the element on
+    // every bundle export (INTENT rule 6).
+    const stored = [null, { by: 'human:bob', at: '1970-01-01T00:00:02.000Z' }];
+    await db.runAsync(
+      `INSERT INTO ${PREFIX}tasks (id, entity_id, description, status, priority, created_at, updated_at, okf_verified)
+       VALUES (?, 'entity1', 'Raw read pin', 'pending', 0, 1000, 2000, ?)`,
+      ['task_raw_mix', JSON.stringify(stored)],
+    );
+    // T3 delta cycle 3 minor 3: scalar and nested-array element shapes ride
+    // raw on the task side too, mirroring the fact pin.
+    const storedShapes = [42, [[]], { by: 'human:alice', at: '1970-01-01T00:00:03.000Z' }];
+    await db.runAsync(
+      `INSERT INTO ${PREFIX}tasks (id, entity_id, description, status, priority, created_at, updated_at, okf_verified)
+       VALUES (?, 'entity1', 'Raw read pin shapes', 'pending', 0, 1000, 2000, ?)`,
+      ['task_raw_shapes', JSON.stringify(storedShapes)],
+    );
+
+    expect((await repo.findById('task_raw_mix'))?.okf_verified).toEqual(stored);
+    expect((await repo.findById('task_raw_mix'))?.okf_verified?.[0]).toBeNull();
+    expect((await repo.findById('task_raw_shapes'))?.okf_verified).toEqual(storedShapes);
+  });
 });
