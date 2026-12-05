@@ -103,7 +103,7 @@ describe('#519 export keeps going on unserializable okf_verified elements', () =
       detail: { factId: 'f1', count: 4 },
     });
     expect(diagnostics[0].message).toBe(
-      'Append, import or export dropped corrupt okf_verified elements (non-object entries) under the #510 plain-object rule instead of persisting them; count aggregates the drop.',
+      'Append, import or export dropped okf_verified elements that violate the element contract (non-object, or on export nested too deeply); count aggregates the drop.',
     );
   });
 
@@ -185,6 +185,31 @@ describe('#519 export keeps going on unserializable okf_verified elements', () =
     const dump = dumpOf([fact({ okf_verified: [GOOD, ...BAD] })]);
     const { files } = formatOkfBundle(dump);
     expect(file(files, 'facts/f1.md').content).toContain('human:bob');
+  });
+
+  it('normalizes a bare-object okf_verified from a hand-built dump instead of throwing (T1.5 r2 MAJOR)', () => {
+    // §11.2 rule 2: a bare event object wraps to a one-element list — on
+    // main it was silently omitted (`length` is undefined on a bare
+    // object); throwing on it would defeat #519's whole point.
+    const dump = dumpOf([
+      fact({ okf_verified: { by: 'human:bob', at: '2026-01-01T00:00:00.000Z' } } as unknown as WikiFact),
+    ]);
+    expect(() => formatOkfBundle(dump)).not.toThrow();
+    const diagnostics: WikiDiagnostic[] = [];
+    const { files } = formatOkfBundle(dump, { onDiagnostic: (d) => diagnostics.push(d) });
+    expect(diagnostics).toHaveLength(0);
+    expect(file(files, 'facts/f1.md').content).toContain(
+      'verified: [ { by: "human:bob", at: "2026-01-01T00:00:00.000Z" } ]',
+    );
+  });
+
+  it('counts a bare scalar okf_verified as one drop instead of throwing', () => {
+    const dump = dumpOf([fact({ okf_verified: 42 } as unknown as WikiFact)]);
+    expect(() => formatOkfBundle(dump)).not.toThrow();
+    const diagnostics: WikiDiagnostic[] = [];
+    const { files } = formatOkfBundle(dump, { onDiagnostic: (d) => diagnostics.push(d) });
+    expect(diagnostics.map((d) => d.detail)).toEqual([{ factId: 'f1', count: 1 }]);
+    expect(file(files, 'facts/f1.md').content).not.toContain('verified:');
   });
 
   it('the llm-wiki/1 profile stays untouched: no diagnostics, no verified key', () => {

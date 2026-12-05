@@ -125,10 +125,14 @@ element only when **both** hold:
   logic is duplicated anywhere — the probe exercises the writer's actual
   contract, so a future writer change cannot drift from the filter.
 
-A bare-object wrapped list (the §11.2 rule-2 normalization) is out of
-scope here: the DTO list is always an array by the time the formatter sees
-it (`parseJsonArray`), and the formatter already handles only the array
-shape.
+A bare-object wrapped list is normalized through the same §11.2 rule-2
+normalizer the import side uses (`sanitizeOkfVerifiedElements`): a bare
+event object wraps to a one-element list (a hand-built dump can hold one —
+the DTO type says array, but §3.1's programmatic dumps are not bound by
+types, and a bare object would throw `list.filter is not a function` on a
+naive `Array` guard); a bare non-object scalar is one dropped element;
+`null`/`undefined` are absent, not a drop. The serializability probe then
+runs on the normalized plain-object entries only.
 
 After filtering, an empty list omits the `verified` key entirely — the
 existing §5.3 absent-vs-empty rule at `:232-234` already governs the

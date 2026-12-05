@@ -118,14 +118,15 @@ the OKF element contract (a `null`, primitive, or array entry) or is
 nested past the §2.6 one-level bound is omitted from that row's exported
 `verified` list, the export keeps going, and the engine fires
 `okf_verified_corrupt_dropped` (see the table above) so no drop is ever
-silent. Remaining exceptions:
+silent. Hand the export your `onDiagnostic` handler to see the drops:
 
-- the export filter above — hand it your `onDiagnostic` handler to see
-  the drops:
-  ```ts
-  const { files } = formatOkfBundle(dump, { onDiagnostic }); // same handler as engine options
-  ```
-- `llm-wiki/1` exports omit `verified` entirely (by design — the v0.1 subset
+```ts
+const { files } = formatOkfBundle(dump, { onDiagnostic }); // same handler as engine options
+```
+
+The one remaining exception is by design:
+
+- `llm-wiki/1` exports omit `verified` entirely (the v0.1 subset
   carries no verification history), so use the default `llm-wiki/3` profile
   if the wire bundle must carry it.
 

@@ -1,6 +1,7 @@
 # LEDGER — okf-verified-export-depth (#519)
 
-In flight: Task 1 (RED pin) starting. Worktree:
+In flight: Task 4 (review ladder — T1.5 rung 3 next; then T3 Opus, T4
+Fable). Worktree:
 `~/.hermes/cache/scratch/expo-llm-wiki-519`, branch `spec/519-export-verified-depth`.
 
 - [x] Task 1 — RED pin: tests written (`formatOkfExportVerified.test.ts`).

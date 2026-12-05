@@ -17,7 +17,7 @@ import {
   type OkfVerifiedEntry,
 } from '@equationalapplications/core-okf';
 import { emitDiagnostic } from './diagnostics';
-import { isPlainObjectElement } from './okfVerified';
+import { sanitizeOkfVerifiedElements } from './okfVerified';
 import { createdAtValue, isUsableDate } from '../services/importEventStamps';
 import { FACT_MAPPED_KEYS, TASK_MAPPED_KEYS } from './parseOkfBundle';
 import { isValidRawBlockEntry } from './okfRawBlock';
@@ -477,10 +477,19 @@ function exportSanitizedVerified(
     }
   };
   const sanitize = <T extends WikiFact | WikiTask>(row: T, key: 'factId' | 'taskId'): T => {
-    const list = row.okf_verified;
-    if (!list || list.length === 0) return row;
-    const verified = list.filter((element) => isPlainObjectElement(element) && serializable(element));
-    const dropped = list.length - verified.length;
+    // A dump can arrive hand-built (spec §3.1), so `okf_verified` is NOT
+    // guaranteed to be an array even though the DTO types say so — a bare
+    // event object or a scalar would throw `list.filter is not a function`
+    // here and abort the whole export (T1.5 r2 MAJOR). Normalize through
+    // the §11.2 rule-2 normalizer first: a bare object wraps to a
+    // one-element list, a bare scalar is one dropped element, null /
+    // undefined are absent. The serializability probe then runs on the
+    // normalized plain-object entries only.
+    const raw: unknown = row.okf_verified;
+    if (raw === undefined || raw === null) return row;
+    const normalized = sanitizeOkfVerifiedElements(raw);
+    const verified = normalized.verified.filter((element) => serializable(element));
+    const dropped = normalized.dropped + (normalized.verified.length - verified.length);
     if (dropped > 0) {
       emitDiagnostic(
         { onDiagnostic },
@@ -493,7 +502,7 @@ function exportSanitizedVerified(
         },
       );
     }
-    return dropped > 0 ? { ...row, okf_verified: verified } : row;
+    return { ...row, okf_verified: verified };
   };
   return {
     facts: bundle.facts.map((f) => sanitize(f, 'factId')),
