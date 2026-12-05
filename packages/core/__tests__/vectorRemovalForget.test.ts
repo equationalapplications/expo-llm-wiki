@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { openTestDatabase } from './helpers/sqliteAdapter';
 import { WikiMemory, WikiExternalDeletionError } from '../src/index';
 
@@ -93,6 +93,19 @@ describe('forget on the ledger', () => {
     expect(t.calls.map((c) => c.factId)).toEqual(['mine']);
   });
 
+  // #515: the race below uses REAL timers in production code
+  // (EmbeddingService Promise.race vs the hook's own setTimeout). The old
+  // version raced a 20ms deletionHookTimeoutMs against a 200ms hook sleep
+  // and a fast-rejecting sibling hook on wall-clock timing — slow runners
+  // could let the hook's sleep resolve first and flip the winner. Fake
+  // timers force the outcome: advancing exactly 20ms fires the deletion-hook
+  // timeout while the hook's 200ms sleep stays pending. (Sibling audit: no
+  // other test in this file uses real timers — the rest reject their hooks
+  // synchronously, which fake timers do not affect.)
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('the timeout message wins over a rejection', async () => {
     const t = await make(
       async (c) => {
@@ -102,12 +115,20 @@ describe('forget on the ledger', () => {
       { deletionHookTimeoutMs: 20 },
     );
     for (const id of ['a', 'b']) await ins(t.raw, id);
-    let err: any;
-    try {
-      await t.wiki.forget('e1', { sourceRef: 'doc' });
-    } catch (e) {
-      err = e;
-    }
+    vi.useFakeTimers();
+    const forgetPromise = t.wiki.forget('e1', { sourceRef: 'doc' }).then(
+      () => null,
+      (e) => e,
+    );
+    // Advance exactly to the deletion-hook deadline: the timeout rejects
+    // while the hook's 200ms sleep is still pending, so the timeout is the
+    // race winner by construction — with fake timers, clock order is
+    // deterministic regardless of host speed.
+    await vi.advanceTimersByTimeAsync(20);
+    const err: any = await forgetPromise;
+    // Flush the hook's still-pending 200ms sleep so no real-timer work
+    // leaks past the test.
+    await vi.advanceTimersByTimeAsync(200);
     expect(err).toBeInstanceOf(WikiExternalDeletionError);
     expect(err.timedOut).toBe(true);
     expect(err.message).toMatch(/^forget\(e1\/b\) failed: onEmbeddingPersisted timed out after 20ms/);
