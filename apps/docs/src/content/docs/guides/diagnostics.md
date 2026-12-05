@@ -109,10 +109,13 @@ but it runs on the engine's write paths: `last_verified_at` and
 `last_verified_by` are stored columns, and a row written by a non-engine
 writer can carry values that disagree with the entries in the list.
 Nothing is stripped at read time, and exports re-emit the stored
-list verbatim, so no data is ever dropped silently — one pre-existing
-exception: the frontmatter serializer rejects deeply nested element shapes
+list verbatim, so no data is ever dropped silently — two exceptions: the
+frontmatter serializer rejects deeply nested element shapes
 (tracked in [#519](https://github.com/equationalapplications/expo-llm-wiki/issues/519)),
-so a stored list holding one can fail the export rather than export it.
+so a stored list holding one can fail the export rather than export it; and
+`llm-wiki/1` exports omit `verified` entirely (by design — the v0.1 subset
+carries no verification history), so use the default `llm-wiki/3` profile
+if the wire bundle must carry it.
 If your host touches
 elements directly, filter with the plain-object rule the engine uses:
 

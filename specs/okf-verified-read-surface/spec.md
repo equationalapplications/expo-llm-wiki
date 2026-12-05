@@ -52,10 +52,12 @@ Premises, all verified on `origin/main` at `e4b29ae2`:
    filters (`crates/graphrag-core/src/okf.rs:231`). Both DTOs carry corrupt
    elements; both tiers ignore them. The engines match today.
 5. The bundle export re-emits the DTO list verbatim as the wire `verified`
-   key (`packages/core/src/utils/formatOkfBundle.ts:235` and `:271`) — one
-   pre-existing exception (Fable cycle 1 m2, tracked as #519): the
-   frontmatter serializer rejects deeply nested element shapes, so a stored
-   list holding one fails the export rather than exporting it.
+   key (`packages/core/src/utils/formatOkfBundle.ts:235` and `:271`) — with
+   two exceptions: `llm-wiki/1` exports omit `verified` entirely (by
+   design; the v0.1 subset carries no verification history), and the
+   frontmatter serializer rejects deeply nested element shapes (Fable
+   cycle 1 m2, tracked as #519), so a stored list holding one fails the
+   export rather than exporting it.
 
 ## 2. Deciding question (ruled 2026-12-05 — see §2.2)
 
