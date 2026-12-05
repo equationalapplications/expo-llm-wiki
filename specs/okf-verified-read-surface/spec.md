@@ -1,7 +1,7 @@
 # The read surface returns stored `okf_verified` elements raw, and the docs say so
 
-**Status:** Draft (2026-12-05). Owner gate: the deciding question in §2 needs
-a ruling before review.
+**Status:** Reviewed (2026-12-05, PR #518). Owner rulings recorded in §2.2:
+option (b); no predicate export; the predicate rides the docs inline.
 **Date:** 2026-12-05
 **Issue:** #513. Follow-up from PR #512 (merged `03724852`, closes #510);
 T4 r1 m6 / T4-D4 m6, owner ruling: follow-up issue, not the PR.
@@ -71,12 +71,20 @@ engines, and hosts that touch elements must apply the plain-object rule.
 Nothing is dropped anywhere (rule 6 satisfied by construction); parity holds
 without touching the crate; the lane stays small.
 
-Optional sub-decision under (b): export `isPlainObjectElement`
-(`packages/core/src/utils/okfVerified.ts`) as a public core export so hosts
-filter with the engine's exact predicate instead of hand-rolling one. This
-grows public API surface (a minor-version consideration), so it rides your
-word, not mine. It can also be a separate follow-up if you want this lane
-docs-only.
+### 2.2 Owner rulings (2026-12-05, thread 1578057465407213717 — do not relitigate)
+
+1. **Option (b): keep raw + document.** Reads return the stored list
+   unchanged; the docs state the contract and pin tests lock it in.
+2. **Do NOT export `isPlainObjectElement` in this lane.** Deferred until a
+   real host asks for it. The one-line predicate
+   (`v !== null && typeof v === 'object' && !Array.isArray(v)`) rides the
+   `types.ts` JSDoc and the `diagnostics.md` example verbatim, so the PR
+   stays strictly docs + pin tests with zero public-API or minor-release
+   churn.
+3. **Premise check passed:** `latestVerified` carries the non-object guard
+   (`packages/okf/src/v02-helpers.ts:175`,
+   `if (!isPlainObjectElement(e)) continue;`), so the "tiers ignore
+   non-objects" prose names both helpers honestly.
 
 ## 3. Proposed change (option b)
 
@@ -84,10 +92,13 @@ docs-only.
    `okf_verified_corrupt_dropped` row (or add a short paragraph beside it)
    stating the read-surface contract: repository reads return stored
    elements raw; the tier helpers ignore non-objects; filtering corrupt
-   elements is a host-side concern under the #510 plain-object rule.
+   elements is a host-side concern, with the one-line predicate written out
+   verbatim so a host can copy it (`v !== null && typeof v === 'object' &&
+   !Array.isArray(v)`). No new export backs the example.
 2. `packages/core/src/types.ts`: extend the `WikiFact.okf_verified` and
-   `WikiTask.okf_verified` doc comments with the same contract, so the
-   typed-lie risk is stated at the type the host reads.
+   `WikiTask.okf_verified` doc comments with the same contract and the same
+   one-line predicate, so the typed-lie risk is stated at the type the host
+   reads.
 3. Pin test (both repositories): a row stored with
    `[null, {"by":"human:bob","at":...}]` reads back with
    `okf_verified` deep-equal to the stored array — corrupt element present.
@@ -133,6 +144,5 @@ No engine code changes. No behavior change. This is a docs-plus-pin lane.
 
 ## 7. Open questions
 
-1. The §2 ruling (blocks everything else).
-2. The §2 optional sub-decision: export `isPlainObjectElement` in this lane,
-   defer to a follow-up, or never.
+None. §2.2 records both rulings; the export sub-decision is deferred until a
+real host asks for it (owner word, 2026-12-05).
