@@ -1,9 +1,10 @@
 //! Ordered chunked fact hydration (Task 9, REQ-SLICE-01).
 //!
-//! Native port of `EntryRepository.findByIds` (packages/core/src/repositories/
-//! EntryRepository.ts:115-146) plus `mapRowToFact` (lines 33-80). Chunk size
-//! defaults to 500 (matching the TS `chunkSize = 500` at line 109) so per-query
-//! variable count stays under `SQLITE_MAX_VARIABLE_NUMBER`; `entity_id IN`
+//! Native port of the `EntryRepository` fetch-by-ids read path, with rows mapped
+//! by the rules of `mapRowToFact` (packages/core/src/repositories/
+//! EntryRepository.ts:60-142). Chunk size defaults to 500 (matching the TS
+//! `chunkSize`) so per-query variable count stays under
+//! `SQLITE_MAX_VARIABLE_NUMBER`; `entity_id IN`
 //! scoping binds only when the caller supplies entity ids; `deleted_at IS
 //! NULL` always.
 //!
@@ -18,7 +19,12 @@
 //! `Date.now()` per row; here `now_ms` is a caller-controlled parameter, so
 //! staleness is deterministic and testable. Trust-tier derivation is
 //! clock-independent.
+//!
+//! OKF v0.3 read rules: a non-NULL `stale_after_raw` is never fresh; on a row
+//! with a `generated_by`, only verifications at or after the row's
+//! `updated_at` count toward the trust tier.
 
+use rusqlite::types::ValueRef;
 use rusqlite::Connection;
 
 use crate::error::{invalid_argument, GraphragError};
@@ -34,7 +40,7 @@ const FACT_COLUMNS: &str = "id, entity_id, title, body, tags, confidence, source
      source_hash, source_ref, created_at, updated_at, last_accessed_at, \
      access_count, deleted_at, okf_type, lifecycle_status, stale_after, \
      generated_by, okf_sources, okf_verified, okf_usage_window, \
-     last_verified_at, last_verified_by";
+     last_verified_at, last_verified_by, stale_after_raw";
 
 /// Fetch facts by ids in INPUT id order, optionally scoped to entity ids.
 ///
@@ -99,15 +105,19 @@ pub fn hydrate_facts(
         .collect())
 }
 
-/// Rust port of `mapRowToFact` (EntryRepository.ts:33-80). Column indices
+/// Rust port of `mapRowToFact` (EntryRepository.ts:60-142). Column indices
 /// follow `FACT_COLUMNS`. All coercions mirror the TS mapper:
 /// - tags: JSON parse with `[]` fallback (already-array tolerated)
 /// - okf_sources / okf_verified: JSON-array parse with `[]` fallback
 /// - okf_usage_window: JSON-object parse; non-objects (incl. arrays) -> null
 /// - nullability: `?? null`, `Number-or-null`, `access_count ?? 0`,
 ///   `lifecycle_status ?? 'stable'`
-/// - derived: `isStale = isStaleAfter(stale_after, now)`,
-///   `trustTier = deriveTrustTier(okf_verified)` (spec §2.7 + §5.3)
+/// - derived `isStale` (v0.3): a non-NULL `stale_after_raw` is never fresh;
+///   otherwise `isStaleAfter(stale_after, now)`, with non-finite REAL, TEXT
+///   and BLOB `stale_after` read as stale
+/// - derived `trustTier` (v0.3): `deriveTrustTier(okf_verified, generatedAt)`,
+///   where a non-NULL `generated_by` sets `generatedAt = updated_at`, so only
+///   current verifications count
 fn map_row_to_fact(row: &rusqlite::Row<'_>, now_ms: i64) -> WikiFact {
     let tags_raw: Option<String> = row.get(4).ok();
     let tags = parse_json_array(&tags_raw)
@@ -131,24 +141,30 @@ fn map_row_to_fact(row: &rusqlite::Row<'_>, now_ms: i64) -> WikiFact {
         .filter(|v| v.is_object())
         .unwrap_or(serde_json::Value::Null);
 
-    // stale_after is INTEGER epoch ms; read as string-able raw then coerce
-    // via parse_stale_after (which also tolerates a 'YYYY-MM-DD' text column,
-    // mirroring the TS Number(...) read path's leniency).
-    let stale_after: Option<i64> = row
-        .get::<_, Option<rusqlite::types::Value>>(16)
-        .ok()
-        .flatten()
-        .and_then(|raw| match raw {
-            rusqlite::types::Value::Null => None,
-            rusqlite::types::Value::Integer(i) => Some(i),
-            rusqlite::types::Value::Real(f) => Some(f as i64),
-            rusqlite::types::Value::Text(s) => {
-                crate::okf::parse_stale_after(&serde_json::Value::String(s))
-            }
-            _ => None,
-        });
+    // The storage class of stale_after decides both the DTO value and, absent a
+    // raw value, staleness. Non-finite REAL must not reach `json!`, which would
+    // turn it into null (fresh).
+    let (stale_after, epoch_is_stale): (Option<i64>, bool) = match row.get_ref(16) {
+        Err(_) | Ok(ValueRef::Null) => (None, false),
+        Ok(ValueRef::Integer(i)) => (Some(i), is_stale_after(&serde_json::json!(i), now_ms)),
+        Ok(ValueRef::Real(f)) if f.is_finite() => (
+            Some(f as i64),
+            is_stale_after(&serde_json::json!(f), now_ms),
+        ),
+        Ok(ValueRef::Real(_) | ValueRef::Text(_) | ValueRef::Blob(_)) => (None, true),
+    };
+    // v0.3: any non-NULL raw value, of any storage class, is never fresh.
+    // `get_ref` does not decode TEXT, so invalid UTF-8 cannot panic here.
+    let has_stale_after_raw = !matches!(row.get_ref(23), Err(_) | Ok(ValueRef::Null));
 
-    let trust_tier = derive_trust_tier(&okf_verified);
+    let updated_at = row.get::<_, Option<i64>>(10).ok().flatten().unwrap_or(0);
+    // v0.3 currency: a non-NULL generated_by (any storage class, empty text
+    // included) restricts verifications to those at or after updated_at.
+    let generated_at = match row.get_ref(17) {
+        Ok(ValueRef::Null) => None,
+        _ => Some(serde_json::json!(updated_at)),
+    };
+    let trust_tier = derive_trust_tier(&okf_verified, generated_at.as_ref());
 
     WikiFact {
         id: row.get(0).unwrap_or_default(),
@@ -161,7 +177,7 @@ fn map_row_to_fact(row: &rusqlite::Row<'_>, now_ms: i64) -> WikiFact {
         source_hash: row.get(7).ok(),
         source_ref: row.get(8).ok(),
         created_at: row.get::<_, Option<i64>>(9).ok().flatten().unwrap_or(0),
-        updated_at: row.get::<_, Option<i64>>(10).ok().flatten().unwrap_or(0),
+        updated_at,
         last_accessed_at: row.get(11).ok(),
         deleted_at: row.get::<_, Option<i64>>(13).ok().flatten(),
         access_count: row.get::<_, Option<i64>>(12).ok().flatten().unwrap_or(0),
@@ -172,7 +188,12 @@ fn map_row_to_fact(row: &rusqlite::Row<'_>, now_ms: i64) -> WikiFact {
             .flatten()
             .unwrap_or_else(|| "stable".to_string()),
         stale_after,
-        generated_by: row.get(17).ok(),
+        // Decoded lossily, as core does, so an actor that restricts the tier
+        // is also present on the DTO.
+        generated_by: match row.get_ref(17) {
+            Ok(ValueRef::Text(b)) => Some(String::from_utf8_lossy(b).into_owned()),
+            _ => None,
+        },
         okf_sources,
         okf_verified,
         okf_usage_window,
@@ -180,12 +201,7 @@ fn map_row_to_fact(row: &rusqlite::Row<'_>, now_ms: i64) -> WikiFact {
         last_verified_by: row.get(22).ok(),
         // Spec §2.7 + §5.3: hydrate so consumers don't re-call okf helpers.
         // now_ms is the caller-controlled clock (declared difference).
-        is_stale: is_stale_after(
-            &stale_after
-                .map(|v| serde_json::json!(v))
-                .unwrap_or(serde_json::Value::Null),
-            now_ms,
-        ),
+        is_stale: has_stale_after_raw || epoch_is_stale,
         trust_tier: trust_tier.as_str().to_string(),
     }
 }

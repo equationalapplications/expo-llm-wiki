@@ -5,6 +5,7 @@
 //! hand-written mirrors of the TS generator's seed bodies in
 //! packages/core/__tests__/traversalFixtures.generator.test.ts.
 
+use graphrag_core::edges::induced_edges;
 use graphrag_core::error::GraphragError;
 use graphrag_core::types::{Confidence, EngineConfig, TraversalOptions, TraversalRequest};
 use graphrag_core::validation::validate_request;
@@ -63,7 +64,9 @@ const ENTRIES_DDL: &str = "CREATE TABLE IF NOT EXISTS llm_wiki_entries (
       okf_usage_window TEXT,
       embedding_failed_at INTEGER,
       embedding_failure_kind TEXT,
-      embedding_attempts INTEGER NOT NULL DEFAULT 0
+      embedding_attempts INTEGER NOT NULL DEFAULT 0,
+      stale_after_raw TEXT,
+      okf_extra TEXT
     );";
 
 /// Verbatim `llm_wiki_edges` DDL from packages/core/src/db/schema.ts.
@@ -429,6 +432,18 @@ fn seed_fixture_graph(conn: &Connection, category: &str, name: &str) {
             e(conn, "b,a");
             ed(conn, "e1", "a,b", "b,a");
         }
+        ("parity", "okf_v03_read_rules") => {
+            // Only updated_at affects order (generator scenario of the same name).
+            eu(conn, "a", 1);
+            eu(conn, "raw", 2);
+            eu(conn, "rewritten", 1_767_225_600_000);
+            eu(conn, "sticky", 1_767_225_600_001);
+            eu(conn, "reverified", 1_767_229_200_000);
+            eu(conn, "confirmed", 1_767_232_800_000);
+            for t in ["raw", "rewritten", "sticky", "reverified", "confirmed"] {
+                ed(conn, &format!("e_{t}"), "a", t);
+            }
+        }
         _ => panic!("unmapped fixture seed: {category}/{name}"),
     }
 }
@@ -442,6 +457,26 @@ fn expected_ids(fx: &Value) -> Vec<String> {
         .iter()
         .map(|v| v.as_str().unwrap().to_string())
         .collect()
+}
+
+#[test]
+fn replay_okf_v03_read_rules() {
+    let (fx, out) = run_fixture("parity", "okf_v03_read_rules");
+    assert_eq!(out.node_ids, expected_ids(&fx));
+
+    // The walk returns no edges, so induce them over its node set.
+    let conn = Connection::open_in_memory().unwrap();
+    create_valid_db(&conn);
+    seed_fixture_graph(&conn, "parity", "okf_v03_read_rules");
+    let edges = induced_edges(&conn, PREFIX, &out.node_ids, "entity1", 500).unwrap();
+    let edge_ids: Vec<&str> = edges.iter().map(|e| e.id.as_str()).collect();
+    let expected_edge_ids: Vec<&str> = fx["expectedEdges"]
+        .as_array()
+        .expect("fixture must pin expectedEdges")
+        .iter()
+        .map(|e| e["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(edge_ids, expected_edge_ids);
 }
 
 #[test]

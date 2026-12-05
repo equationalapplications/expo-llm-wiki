@@ -443,6 +443,42 @@ describe('compatibility fixture generator (REQ-SLICE-02)', () => {
       await seedEdge(db, 'e1', 'entity1', 'a', 'b');
     }, true); counts.parity++;
 
+    await capture('okf_v03_read_rules', {
+      description: 'OKF v0.3 read rules at hydration: raw-stale and the generated_by currency cutoff',
+      category: 'parity',
+      entityId: 'entity1', sourceId: 'a', config: {},
+      options: { sourceId: 'a', maxDepth: 1, direction: 'outbound' },
+      captureFactProjections: true,
+      notes: 'Issue #506, specs/graphrag-v20-read-rules §6: a is the fresh unverified anchor; raw pins fail-stale from an unparsed stale_after_raw; rewritten pins that a rewrite after the only human event drops it to unverified; sticky pins that a row with no generated_by keeps human-reviewed whatever its updated_at; reverified pins the >= currency boundary through an offset timestamp; confirmed pins that only a current machine event yields machine-confirmed.',
+    }, async (db) => {
+      const human = 'human:reviewer-1';
+      const machine = 'process:llm-wiki';
+      const writer = 'llm-wiki/9.21.0';
+      const nodes = [
+        { id: 'a', updated_at: 1, generated_by: null, verified: [], stale_after_raw: null },
+        { id: 'raw', updated_at: 2, generated_by: null, verified: [], stale_after_raw: 'next tuesday' },
+        { id: 'rewritten', updated_at: 1767225600000, generated_by: writer,
+          verified: [{ by: human, at: '2025-06-01T00:00:00Z' }], stale_after_raw: null },
+        { id: 'sticky', updated_at: 1767225600001, generated_by: null,
+          verified: [{ by: human, at: '2025-06-01T00:00:00Z' }], stale_after_raw: null },
+        { id: 'reverified', updated_at: 1767229200000, generated_by: writer,
+          verified: [{ by: human, at: '2026-01-01T06:30:00+05:30' }], stale_after_raw: null },
+        { id: 'confirmed', updated_at: 1767232800000, generated_by: writer,
+          verified: [{ by: human, at: '2026-01-01T01:00:00Z' }, { by: machine, at: '2026-01-01T03:00:00Z' }],
+          stale_after_raw: null },
+      ];
+      for (const n of nodes) {
+        await seedEntry(db, { id: n.id, updated_at: n.updated_at });
+        await db.runAsync(
+          `UPDATE llm_wiki_entries SET generated_by = ?, okf_verified = ?, stale_after = ?, stale_after_raw = ? WHERE id = ?`,
+          [n.generated_by, JSON.stringify(n.verified), null, n.stale_after_raw, n.id],
+        );
+      }
+      for (const { id } of nodes.filter((n) => n.id !== 'a')) {
+        await seedEdge(db, `e_${id}`, 'entity1', 'a', id);
+      }
+    }, true); counts.parity++;
+
     // --- declared differences --------------------------------------------
     await capture('fractional_depth_1_5', {
       description: 'fractional maxDepth 1.5: native unrounded bound reaches depth 2; baseline CTE expansion stops earlier',
@@ -515,7 +551,7 @@ describe('compatibility fixture generator (REQ-SLICE-02)', () => {
     }, true); counts.robustness++;
 
     // --- invariants over what was written ---------------------------------
-    expect(counts.parity).toBe(22);
+    expect(counts.parity).toBe(23);
     expect(counts.declared_difference).toBe(2);
     expect(counts.robustness).toBe(3);
 
@@ -525,7 +561,8 @@ describe('compatibility fixture generator (REQ-SLICE-02)', () => {
     // must byte-match what is committed.
     const updateMode = process.env.UPDATE_FIXTURES === '1';
     for (const f of written) {
-      const onDisk = readFileSync(f.path, 'utf8');
+      // A new fixture has no file yet: null fails the drift check, or gets written.
+      const onDisk = existsSync(f.path) ? readFileSync(f.path, 'utf8') : null;
       if (!updateMode) {
         expect(onDisk, `fixture drift: ${f.path} (run with UPDATE_FIXTURES=1 to regenerate)`).toBe(f.serialized);
       } else if (onDisk !== f.serialized) {
@@ -548,6 +585,6 @@ describe('compatibility fixture generator (REQ-SLICE-02)', () => {
         total++;
       }
     }
-    expect(total).toBe(27);
+    expect(total).toBe(28);
   });
 });

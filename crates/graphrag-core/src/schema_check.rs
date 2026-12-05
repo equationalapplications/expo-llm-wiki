@@ -19,13 +19,6 @@ use rusqlite::Transaction;
 /// the migrations file and fails if this pin ever falls behind or ahead.
 pub const REQUIRED_SCHEMA_VERSION: i64 = 20;
 
-// Diverges from core v0.3 read rules (specs/okf-v03): `hydrate` ignores
-// `stale_after_raw` (raw-stale reads fresh here, never-fresh in core §13.2)
-// and derives trust tiers without the `generated_by`/`updated_at` currency
-// check (§A2/§B11). Scoped out by the spec ("unused experiment… noted for a
-// future cleanup"); tracked in #506 — do not trust this crate's tier/stale
-// projections against v20 stores until that lands.
-
 /// Required columns of `{prefix}entries` (schema.ts, verbatim names).
 const REQUIRED_ENTRIES_COLUMNS: &[&str] = &[
     "id",
@@ -51,6 +44,7 @@ const REQUIRED_ENTRIES_COLUMNS: &[&str] = &[
     "okf_usage_window",
     "last_verified_at",
     "last_verified_by",
+    "stale_after_raw",
 ];
 
 /// Required columns of `{prefix}edges` (schema.ts, verbatim names).

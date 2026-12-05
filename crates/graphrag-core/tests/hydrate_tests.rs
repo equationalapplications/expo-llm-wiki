@@ -1,8 +1,8 @@
 //! Hydration tests: REQ-SLICE-01 ordered chunked fact fetch (Task 9).
 //!
-//! Baseline: EntryRepository.findByIds (packages/core/src/repositories/
-//! EntryRepository.ts:115-146) + mapRowToFact (lines 33-80). The native port
-//! chunks ids (default 500, matching line 109), scopes by entity only when
+//! Baseline: the EntryRepository fetch-by-ids read path + mapRowToFact
+//! (packages/core/src/repositories/EntryRepository.ts:60-142). The native port
+//! chunks ids (default 500, matching chunkSize), scopes by entity only when
 //! entity ids are supplied, always excludes soft-deleted rows, restores INPUT
 //! id order with first-match-wins, and mirrors every mapRowToFact coercion
 //! including the derived isStale/trustTier fields. Declared difference
@@ -48,7 +48,9 @@ const ENTRIES_DDL: &str = "CREATE TABLE IF NOT EXISTS llm_wiki_entries (
       okf_usage_window TEXT,
       embedding_failed_at INTEGER,
       embedding_failure_kind TEXT,
-      embedding_attempts INTEGER NOT NULL DEFAULT 0
+      embedding_attempts INTEGER NOT NULL DEFAULT 0,
+      stale_after_raw TEXT,
+      okf_extra TEXT
     );";
 
 fn create_db(conn: &Connection) {
@@ -296,7 +298,9 @@ fn nullability_coercions_match_maprowtofact() {
            access_count INTEGER, deleted_at INTEGER, okf_type TEXT,
            lifecycle_status TEXT, stale_after INTEGER, generated_by TEXT,
            last_verified_at INTEGER, last_verified_by TEXT, okf_sources TEXT,
-           okf_verified TEXT, okf_usage_window TEXT
+           okf_verified TEXT, okf_usage_window TEXT,
+           stale_after_raw TEXT,
+           okf_extra TEXT
          );",
     )
     .unwrap();
@@ -424,4 +428,375 @@ fn replays_time_derived_fact_fields_fixture() {
         assert_eq!(Value::from(fact.is_stale), want["isStale"]);
         assert_eq!(Value::from(fact.trust_tier.as_str()), want["trustTier"]);
     }
+}
+
+// ---- fixture replay: okf_v03_read_rules.json (spec §6.3, test 12) ----
+
+#[test]
+fn replays_okf_v03_read_rules_fixture() {
+    let conn = Connection::open_in_memory().unwrap();
+    create_db(&conn);
+    let fixture = load_fixture("parity", "okf_v03_read_rules");
+    let entity = fixture["entityId"].as_str().unwrap();
+
+    // Seed source: generator scenario `okf_v03_read_rules` in
+    // packages/core/__tests__/traversalFixtures.generator.test.ts, value for
+    // value. Tuple: (id, generated_by, updated_at, okf_verified,
+    // stale_after_raw); stale_after is NULL on every row.
+    const WRITER: Option<&str> = Some("llm-wiki/9.21.0");
+    const HUMAN_2025: &str = r#"[{"by":"human:reviewer-1","at":"2025-06-01T00:00:00Z"}]"#;
+    let rows: [(&str, Option<&str>, i64, &str, Option<&str>); 6] = [
+        ("a", None, 1, "[]", None),
+        ("raw", None, 2, "[]", Some("next tuesday")),
+        ("rewritten", WRITER, 1_767_225_600_000, HUMAN_2025, None),
+        ("sticky", None, 1_767_225_600_001, HUMAN_2025, None),
+        (
+            "reverified",
+            WRITER,
+            1_767_229_200_000,
+            r#"[{"by":"human:reviewer-1","at":"2026-01-01T06:30:00+05:30"}]"#,
+            None,
+        ),
+        (
+            "confirmed",
+            WRITER,
+            1_767_232_800_000,
+            r#"[{"by":"human:reviewer-1","at":"2026-01-01T01:00:00Z"},{"by":"process:llm-wiki","at":"2026-01-01T03:00:00Z"}]"#,
+            None,
+        ),
+    ];
+    let sql = format!(
+        "INSERT INTO {PREFIX}entries
+           (id, entity_id, title, body, created_at, updated_at,
+            generated_by, okf_verified, stale_after, stale_after_raw)
+         VALUES (?1, ?2, 'title', 'body', 1, ?3, ?4, ?5, NULL, ?6)"
+    );
+    for (row_id, generated_by, updated_at, okf_verified, stale_after_raw) in rows {
+        conn.execute(
+            &sql,
+            rusqlite::params![
+                row_id,
+                entity,
+                updated_at,
+                generated_by,
+                okf_verified,
+                stale_after_raw
+            ],
+        )
+        .unwrap();
+    }
+
+    let facts = hydrate_facts(
+        &conn,
+        PREFIX,
+        &fixture["expectedNodeIds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(id)
+            .collect::<Vec<_>>(),
+        &[entity.to_string()],
+        500,
+        1_800_000_000_000,
+    )
+    .unwrap();
+
+    let expected = fixture["expectedFactProjections"].as_array().unwrap();
+    assert_eq!(facts.len(), expected.len());
+    for (fact, want) in facts.iter().zip(expected.iter()) {
+        assert_eq!(Value::from(fact.id.as_str()), want["id"]);
+        assert_eq!(Value::from(fact.is_stale), want["isStale"], "{}", fact.id);
+        assert_eq!(
+            Value::from(fact.trust_tier.as_str()),
+            want["trustTier"],
+            "{}",
+            fact.id
+        );
+    }
+}
+
+// ---- OKF v0.3 read rules (specs/graphrag-v20-read-rules §2, tests 6-11) ----
+
+/// Hydrate the single row `id` at `now_ms`.
+fn hydrate_one(conn: &Connection, id: &str, now_ms: i64) -> graphrag_core::types::WikiFact {
+    hydrate_facts(conn, PREFIX, &[id.to_string()], &[], 500, now_ms)
+        .unwrap()
+        .remove(0)
+}
+
+// Spec test 6: a raw-only stale_after is stale at every clock.
+#[test]
+fn raw_only_stale_after_reads_stale_at_every_clock() {
+    let conn = Connection::open_in_memory().unwrap();
+    create_db(&conn);
+    seed_row(
+        &conn,
+        "a",
+        "entity1",
+        &[("stale_after_raw", Value::from("next tuesday"))],
+    );
+    assert!(hydrate_one(&conn, "a", 0).is_stale);
+    assert!(hydrate_one(&conn, "a", i64::MAX).is_stale);
+}
+
+// Spec test 7: empty text is still a non-NULL raw value.
+#[test]
+fn empty_stale_after_raw_reads_stale() {
+    let conn = Connection::open_in_memory().unwrap();
+    create_db(&conn);
+    seed_row(
+        &conn,
+        "a",
+        "entity1",
+        &[("stale_after_raw", Value::from(""))],
+    );
+    assert!(hydrate_one(&conn, "a", 0).is_stale);
+}
+
+// Spec test 7: a non-NULL raw value overrides a future stale_after epoch.
+#[test]
+fn stale_after_raw_overrides_future_stale_after() {
+    let conn = Connection::open_in_memory().unwrap();
+    create_db(&conn);
+    seed_row(
+        &conn,
+        "a",
+        "entity1",
+        &[
+            ("stale_after", Value::from(4_102_444_800_000_i64)),
+            ("stale_after_raw", Value::from("next tuesday")),
+        ],
+    );
+    assert!(hydrate_one(&conn, "a", 0).is_stale);
+}
+
+/// Insert one row whose `stale_after` is the given SQL literal, verbatim
+/// (`seed_row` cannot express `X'05'` or `9e999`).
+fn seed_stale_after_literal(conn: &Connection, literal: &str) {
+    conn.execute(
+        &format!(
+            "INSERT INTO {PREFIX}entries \
+             (id, entity_id, title, body, created_at, updated_at, stale_after) \
+             VALUES ('a', 'entity1', 't', 'b', 1, 1, {literal})"
+        ),
+        [],
+    )
+    .unwrap();
+}
+
+// Spec test 8: TEXT in stale_after reads stale with a null DTO value.
+#[test]
+fn text_stale_after_reads_stale_without_value() {
+    let conn = Connection::open_in_memory().unwrap();
+    create_db(&conn);
+    seed_stale_after_literal(&conn, "'2999-01-01'");
+    let f = hydrate_one(&conn, "a", 0);
+    assert!(f.is_stale);
+    assert_eq!(f.stale_after, None);
+}
+
+// Spec test 8: a non-finite REAL reads stale (DTO value None per §2.3).
+#[test]
+fn non_finite_real_stale_after_reads_stale_without_value() {
+    let conn = Connection::open_in_memory().unwrap();
+    create_db(&conn);
+    seed_stale_after_literal(&conn, "9e999");
+    let f = hydrate_one(&conn, "a", 0);
+    assert!(f.is_stale);
+    assert_eq!(f.stale_after, None);
+}
+
+// Spec test 8: a BLOB reads stale with a null DTO value.
+#[test]
+fn blob_stale_after_reads_stale_without_value() {
+    let conn = Connection::open_in_memory().unwrap();
+    create_db(&conn);
+    seed_stale_after_literal(&conn, "X'05'");
+    let f = hydrate_one(&conn, "a", 0);
+    assert!(f.is_stale);
+    assert_eq!(f.stale_after, None);
+}
+
+// Review fold R2 (MINOR-3): a finite REAL stale_after compares against the
+// clock and reaches the DTO truncated. INTEGER affinity stores 1.5e12 as an
+// integer, so the fractional literal is what stays REAL.
+#[test]
+fn finite_real_stale_after_compares_against_clock() {
+    for literal in ["1.5e12", "1500000000000.5"] {
+        let conn = Connection::open_in_memory().unwrap();
+        create_db(&conn);
+        seed_stale_after_literal(&conn, literal);
+        let before = hydrate_one(&conn, "a", 1_499_999_999_999);
+        assert!(!before.is_stale, "{literal}");
+        assert_eq!(before.stale_after, Some(1_500_000_000_000), "{literal}");
+        let after = hydrate_one(&conn, "a", 1_500_000_000_001);
+        assert!(after.is_stale, "{literal}");
+        assert_eq!(after.stale_after, Some(1_500_000_000_000), "{literal}");
+    }
+}
+
+/// 2026-01-01T00:00:00Z in epoch ms.
+const REWRITTEN_AT: i64 = 1_767_225_600_000;
+
+/// Seed a row with `okf_verified` and `generated_by`, then move `updated_at`
+/// to `REWRITTEN_AT` (`seed_row` pins it to 1).
+fn seed_verified_row(conn: &Connection, id: &str, generated_by: Value, okf_verified: &str) {
+    seed_row(
+        conn,
+        id,
+        "entity1",
+        &[
+            ("generated_by", generated_by),
+            ("okf_verified", Value::from(okf_verified)),
+        ],
+    );
+    conn.execute(
+        &format!("UPDATE {PREFIX}entries SET updated_at = ?1 WHERE id = ?2"),
+        rusqlite::params![REWRITTEN_AT, id],
+    )
+    .unwrap();
+}
+
+// Spec test 9: with an actor, only events at or after updated_at count.
+#[test]
+fn actor_row_counts_only_events_at_or_after_updated_at() {
+    let conn = Connection::open_in_memory().unwrap();
+    create_db(&conn);
+    seed_verified_row(
+        &conn,
+        "before",
+        Value::from("llm-wiki/9.21.0"),
+        r#"[{"by":"human:x","at":"2025-06-01T00:00:00Z"}]"#,
+    );
+    seed_verified_row(
+        &conn,
+        "at",
+        Value::from("llm-wiki/9.21.0"),
+        r#"[{"by":"human:x","at":"2026-01-01T00:00:00Z"}]"#,
+    );
+    assert_eq!(hydrate_one(&conn, "before", 0).trust_tier, "unverified");
+    assert_eq!(hydrate_one(&conn, "at", 0).trust_tier, "human-reviewed");
+}
+
+// Spec test 10: empty-text generated_by restricts; NULL keeps the sticky tier.
+#[test]
+fn empty_generated_by_restricts_and_null_stays_sticky() {
+    let conn = Connection::open_in_memory().unwrap();
+    create_db(&conn);
+    let verified = r#"[{"by":"human:x","at":"2025-06-01T00:00:00Z"}]"#;
+    seed_verified_row(&conn, "empty", Value::from(""), verified);
+    seed_verified_row(&conn, "null", Value::Null, verified);
+    assert_eq!(hydrate_one(&conn, "empty", 0).trust_tier, "unverified");
+    assert_eq!(hydrate_one(&conn, "null", 0).trust_tier, "human-reviewed");
+}
+
+// Spec test 11: a null event under a restriction neither panics nor hides the
+// current human event.
+#[test]
+fn null_verified_element_under_restriction_does_not_panic() {
+    let conn = Connection::open_in_memory().unwrap();
+    create_db(&conn);
+    seed_verified_row(
+        &conn,
+        "a",
+        Value::from("llm-wiki/9.21.0"),
+        r#"[null, {"by":"human:x","at":"2026-06-01T00:00:00Z"}]"#,
+    );
+    assert_eq!(hydrate_one(&conn, "a", 0).trust_tier, "human-reviewed");
+}
+
+// Review fold R1 (MAJOR-1): invalid UTF-8 TEXT in stale_after reads stale with
+// a null DTO value instead of panicking.
+#[test]
+fn invalid_utf8_stale_after_reads_stale_without_value() {
+    let conn = Connection::open_in_memory().unwrap();
+    create_db(&conn);
+    seed_stale_after_literal(&conn, "CAST(X'FF' AS TEXT)");
+    let f = hydrate_one(&conn, "a", 0);
+    assert!(f.is_stale);
+    assert_eq!(f.stale_after, None);
+}
+
+// Review fold R1 (MAJOR-1): invalid UTF-8 TEXT in generated_by is still a
+// present actor, so the currency cutoff applies instead of panicking.
+#[test]
+fn invalid_utf8_generated_by_applies_currency_cutoff() {
+    let conn = Connection::open_in_memory().unwrap();
+    create_db(&conn);
+    seed_verified_row(
+        &conn,
+        "a",
+        Value::Null,
+        r#"[{"by":"human:x","at":"2025-06-01T00:00:00Z"}]"#,
+    );
+    conn.execute(
+        &format!("UPDATE {PREFIX}entries SET generated_by = CAST(X'FF' AS TEXT)"),
+        [],
+    )
+    .unwrap();
+    let f = hydrate_one(&conn, "a", 0);
+    assert_eq!(f.trust_tier, "unverified");
+    // Review fold R2 (MINOR-1): the DTO carries the lossily decoded actor.
+    assert_eq!(f.generated_by.as_deref(), Some("\u{FFFD}"));
+}
+
+// Review fold R3 (MAJOR-2): pins declared difference 4 for an INTEGER actor.
+// The `generated_by TEXT` column would store 42 as '42', so the column is first
+// re-added without a declared type to keep the INTEGER storage class.
+#[test]
+fn integer_generated_by_applies_currency_cutoff_without_dto_value() {
+    let conn = Connection::open_in_memory().unwrap();
+    create_db(&conn);
+    conn.execute_batch(&format!(
+        "ALTER TABLE {PREFIX}entries DROP COLUMN generated_by;
+         ALTER TABLE {PREFIX}entries ADD COLUMN generated_by;"
+    ))
+    .unwrap();
+    seed_verified_row(
+        &conn,
+        "a",
+        Value::Null,
+        r#"[{"by":"human:x","at":"2025-06-01T00:00:00Z"}]"#,
+    );
+    conn.execute(&format!("UPDATE {PREFIX}entries SET generated_by = 42"), [])
+        .unwrap();
+    let f = hydrate_one(&conn, "a", 0);
+    assert_eq!(f.trust_tier, "unverified");
+    assert_eq!(f.generated_by, None);
+}
+
+// Review fold R3 (MAJOR-2): pins declared difference 4 for a BLOB actor.
+#[test]
+fn blob_generated_by_applies_currency_cutoff_without_dto_value() {
+    let conn = Connection::open_in_memory().unwrap();
+    create_db(&conn);
+    seed_verified_row(
+        &conn,
+        "a",
+        Value::Null,
+        r#"[{"by":"human:x","at":"2025-06-01T00:00:00Z"}]"#,
+    );
+    conn.execute(
+        &format!("UPDATE {PREFIX}entries SET generated_by = X'01'"),
+        [],
+    )
+    .unwrap();
+    let f = hydrate_one(&conn, "a", 0);
+    assert_eq!(f.trust_tier, "unverified");
+    assert_eq!(f.generated_by, None);
+}
+
+// Review fold R1 (MAJOR-1): invalid UTF-8 TEXT in stale_after_raw is a present
+// raw value, so the row reads stale instead of panicking.
+#[test]
+fn invalid_utf8_stale_after_raw_reads_stale() {
+    let conn = Connection::open_in_memory().unwrap();
+    create_db(&conn);
+    seed_row(&conn, "a", "entity1", &[]);
+    conn.execute(
+        &format!("UPDATE {PREFIX}entries SET stale_after_raw = CAST(X'FF' AS TEXT)"),
+        [],
+    )
+    .unwrap();
+    assert!(hydrate_one(&conn, "a", 0).is_stale);
 }
