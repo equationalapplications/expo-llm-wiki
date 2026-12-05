@@ -64,14 +64,19 @@ export class OkfTrustWritesRepository {
    * explicit `null`; and every extra key the caller passes on an event rides
    * the stored JSON verbatim — inline extras for `verified[]` are the
    * documented §13.4 home, validated only by the §A3c wire bound at import.
-   * #510 (review M2 + r3 M1): the stored-history arm keeps only
-   * `json_type(value) = 'object'` elements — merge-patch would otherwise
-   * launder a stored scalar into `{}`, a fake event the unrestricted tier
-   * branch counts. A stored bare mapping makes `json_each` itself fail
-   * loudly ("malformed JSON" — this SQLite build rejects a top-level
-   * object there), exactly as before this lane: loud, not silent, and the
-   * row is untouched. The stored-row readers read such a row as absent
-   * (`parseJsonArray` / crate `parse_json_array` both return `[]`).
+   * #510 (review M2 + r3 M1; mechanism corrected T1.5 r1): the
+   * stored-history arm keeps only plain-object elements of a stored
+   * LIST — the arm is array-gated (`json_type(...) = 'array'`), so a
+   * non-array stored value (a bare mapping) contributes nothing,
+   * exactly like the stored-row readers (`parseJsonArray` / crate
+   * `parse_json_array` both return `[]`). Array-gating is load-bearing:
+   * `json_each` ACCEPTS a top-level object and iterates its VALUES, so
+   * an unfiltered bare mapping whose values are objects would sail
+   * through the `json_type(value)='object'` element filter and be
+   * laundered into fake events (probe-verified 2026-12-05). Corrupt
+   * elements INSIDE a list — a non-JSON string like `"human:x"` — still
+   * fail the append loudly (`json_type(value)` throws "malformed JSON"
+   * on them; the row is untouched): loud, not silent, pre-existing.
    * Engine writers never store these shapes — the import sanitizer
    * normalizes at the boundary.
    */
@@ -93,7 +98,7 @@ export class OkfTrustWritesRepository {
               SELECT value AS old_entry,
                      json_extract(value, '$.by') AS by_val,
                      json_extract(value, '$.at') AS at_val
-              FROM json_each(${this.prefix}entries.okf_verified)
+              FROM json_each(CASE json_type(${this.prefix}entries.okf_verified) WHEN 'array' THEN ${this.prefix}entries.okf_verified ELSE '[]' END)
               WHERE json_type(value) = 'object'
               UNION ALL
               SELECT value,
@@ -205,7 +210,7 @@ export class OkfTrustWritesRepository {
               SELECT value AS old_entry,
                      json_extract(value, '$.by') AS by_val,
                      json_extract(value, '$.at') AS at_val
-              FROM json_each(${this.prefix}tasks.okf_verified)
+              FROM json_each(CASE json_type(${this.prefix}tasks.okf_verified) WHEN 'array' THEN ${this.prefix}tasks.okf_verified ELSE '[]' END)
               WHERE json_type(value) = 'object'
               UNION ALL
               SELECT value,

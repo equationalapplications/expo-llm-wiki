@@ -1010,6 +1010,9 @@ export class ImportExportService {
         // (dropping it would read as fresh), and dropped entirely when a
         // finite stale_after rides the same row (§B3 mutual exclusion).
         const stalePair = sanitizeStaleAfterPair(fact.stale_after_raw, fact.stale_after);
+        // Sanitized once; the object literal and its derived mirrors share it
+        // (T1.5 r1: the two-call form could drift apart on a future edit).
+        const sanitizedVerified = sanitizeVerifiedElements(fact.okf_verified);
 
         const factObj: WikiFact = {
           id: fact.id,
@@ -1041,7 +1044,8 @@ export class ImportExportService {
           okf_sources: fact.okf_sources ?? [],
           // #510: sanitize through the plain-object rule so an engine write
           // path never persists a corrupt element the dump may carry.
-          okf_verified: sanitizeVerifiedElements(fact.okf_verified),
+          // Computed once and reused by the derived mirrors below (T1.5 r1).
+          okf_verified: sanitizedVerified,
           okf_usage_window: fact.okf_usage_window ?? null,
           // OKF v0.3 (§B12) — forwarded through the checks above.
           okf_extra: factExtra.value,
@@ -1051,7 +1055,7 @@ export class ImportExportService {
           // the invariant that a raw importDump cannot carry a
           // last_verified_by that contradicts its own okf_verified list.
           ...(() => {
-            const latest = latestVerified(sanitizeVerifiedElements(fact.okf_verified), Date.now());
+            const latest = latestVerified(sanitizedVerified, Date.now());
             return { last_verified_at: latest?.at ?? null, last_verified_by: latest?.by ?? null };
           })(),
         };
@@ -1154,6 +1158,9 @@ export class ImportExportService {
           });
         }
         const taskStalePair = sanitizeStaleAfterPair(task.stale_after_raw, task.stale_after);
+        // Sanitized once; shared by the literal and its derived mirrors (see
+        // the fact branch).
+        const sanitizedTaskVerified = sanitizeVerifiedElements(task.okf_verified);
 
         await this.taskRepo.upsertForImport(
           {
@@ -1174,14 +1181,14 @@ export class ImportExportService {
             okf_sources: task.okf_sources ?? [],
             // #510: same sanitize as the fact branch — never persist a
             // corrupt element from a dump.
-            okf_verified: sanitizeVerifiedElements(task.okf_verified),
+            okf_verified: sanitizedTaskVerified,
             okf_usage_window: task.okf_usage_window ?? null,
             // OKF v0.3 (§B12) — forwarded through the checks above.
             okf_extra: taskExtra.value,
             stale_after_raw: taskStalePair.stale_after_raw,
             // Derived mirrors — see fact branch above; same invariant.
             ...(() => {
-              const latest = latestVerified(sanitizeVerifiedElements(task.okf_verified), Date.now());
+              const latest = latestVerified(sanitizedTaskVerified, Date.now());
               return { last_verified_at: latest?.at ?? null, last_verified_by: latest?.by ?? null };
             })(),
           },
