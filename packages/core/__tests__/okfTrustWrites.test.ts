@@ -369,14 +369,21 @@ describe('OkfTrustWritesRepository', () => {
   it('#510 T4-D2 m2: an unwired host pays no extra count read', async () => {
     const { wiki, db } = await makeWiki(); // no onDiagnostic wired
     await insertProbeFact(db, 1_700_000_000_000);
-    const reads: string[] = [];
-    const orig = db.getFirstAsync.bind(db);
-    db.getFirstAsync = ((sql: string, ...rest: unknown[]) => {
-      reads.push(String(sql).slice(0, 40));
-      return orig(sql, ...rest);
+    const sql: string[] = [];
+    const origRun = db.runAsync.bind(db);
+    const origGet = db.getFirstAsync.bind(db);
+    db.runAsync = ((statement: string, ...rest: unknown[]) => {
+      sql.push(String(statement));
+      return origRun(statement, ...rest);
+    }) as typeof db.runAsync;
+    db.getFirstAsync = ((statement: string, ...rest: unknown[]) => {
+      sql.push(String(statement));
+      return origGet(statement, ...rest);
     }) as typeof db.getFirstAsync;
     await wiki.writeOkfTrust('probe', 'e1', [{ by: 'human:x', at: '2026-01-01T00:00:00Z' }]);
-    expect(reads).toHaveLength(0); // no count SELECT without a hook
+    // The rewrite itself must be the only statement — no COUNT read
+    // (T4-D5 #5: pinned on the actual property, not the driver method).
+    expect(sql.filter((statement) => statement.includes('COUNT('))).toHaveLength(0);
   });
 
   it('#510 T4-D2 m3: the tasks no-op arm counts only batch drops (copy-paste-twin guard)', async () => {
@@ -489,6 +496,43 @@ describe('OkfTrustWritesRepository', () => {
       `SELECT okf_verified FROM llm_wiki_tasks WHERE id = 'probe_t'`,
     );
     expect(JSON.parse(row?.okf_verified ?? '[]')).toEqual([{ by: 'human:x', at: '2026-01-01T00:00:00Z' }]);
+  });
+
+  it('#510 T4-D5 #3: an append against a MISSING row persists and reports nothing', async () => {
+    const diagnostics: Array<{ code: string; detail?: Record<string, unknown> }> = [];
+    const onDiagnostic = (d: unknown) => diagnostics.push(d as { code: string; detail?: Record<string, unknown> });
+    const { wiki, db } = await makeWiki(onDiagnostic);
+    await insertProbeFact(db, 1_700_000_000_000);
+    // no-op arm against a missing row: batch corrupt, row absent
+    await wiki.writeOkfTrust('no-such-id', 'e1', [7] as unknown as Parameters<
+      WikiMemory['writeOkfTrust']
+    >[2]);
+    // normal arm against a missing row
+    await wiki.writeOkfTrust('also-missing', 'e1', [{ by: 'human:x', at: '2026-01-01T00:00:00Z' }]);
+    expect(diagnostics.filter((d) => d.code === 'okf_verified_corrupt_dropped')).toHaveLength(0);
+  });
+
+  it('#510 T4-D5 #6: a stored JSON scalar counts one drop; stored JSON null counts zero', async () => {
+    const diagnostics: Array<{ code: string; detail?: Record<string, unknown> }> = [];
+    const onDiagnostic = (d: unknown) => diagnostics.push(d as { code: string; detail?: Record<string, unknown> });
+    const { wiki, db } = await makeWiki(onDiagnostic);
+    await insertProbeFact(db, 1_700_000_000_000);
+    await db.runAsync(`UPDATE llm_wiki_entries SET okf_verified = '5' WHERE id = 'probe'`);
+    await wiki.writeOkfTrust('probe', 'e1', [{ by: 'human:x', at: '2026-01-01T00:00:00Z' }]);
+    expect(diagnostics.filter((d) => d.code === 'okf_verified_corrupt_dropped')).toHaveLength(1);
+    const row = await db.getFirstAsync<{ okf_verified: string }>(
+      `SELECT okf_verified FROM llm_wiki_entries WHERE id = 'probe'`,
+    );
+    expect(JSON.parse(row?.okf_verified ?? '[]')).toEqual([{ by: 'human:x', at: '2026-01-01T00:00:00Z' }]);
+
+    await db.runAsync(`UPDATE llm_wiki_entries SET okf_verified = 'null' WHERE id = 'probe'`);
+    await wiki.writeOkfTrust('probe', 'e1', [{ by: 'human:y', at: '2026-02-01T00:00:00Z' }]);
+    // JSON null is ABSENT (sanitizer parity), not a drop — no new diagnostic.
+    expect(diagnostics.filter((d) => d.code === 'okf_verified_corrupt_dropped')).toHaveLength(1);
+    const row2 = await db.getFirstAsync<{ okf_verified: string }>(
+      `SELECT okf_verified FROM llm_wiki_entries WHERE id = 'probe'`,
+    );
+    expect(JSON.parse(row2?.okf_verified ?? '[]')).toEqual([{ by: 'human:y', at: '2026-02-01T00:00:00Z' }]);
   });
 
   it('#510: the tasks append arm drops corrupt elements the same way (SQL parity)', async () => {

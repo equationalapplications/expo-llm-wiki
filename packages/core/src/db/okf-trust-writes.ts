@@ -1,6 +1,6 @@
 import type { SQLiteAdapter } from '../types';
 import { isPlainObjectElement } from '../utils/okfVerified';
-import { DiagnosticBuffer } from '../utils/diagnostics';
+import type { DiagnosticBuffer } from '../utils/diagnostics';
 import {
   formatSourcesJson,
   formatVerifiedJson,
@@ -88,6 +88,11 @@ export class OkfTrustWritesRepository {
     rowId: string,
     entityId: string,
   ): Promise<number> {
+    const exists = await executor.getFirstAsync<{ okf_verified: string | null }>(
+      `SELECT ${table}.okf_verified FROM ${table} WHERE ${table}.id = ? AND ${table}.entity_id = ?`,
+      [rowId, entityId],
+    );
+    if (!exists) return -1; // no such row — nothing persisted, nothing to report
     const row = await executor.getFirstAsync<{ n: number | null }>(
       `SELECT CASE
               WHEN ${table}.okf_verified IS NULL THEN 0
@@ -118,8 +123,8 @@ export class OkfTrustWritesRepository {
    * events (the previous implementation serialized only the supplied array
    * and overwrote, dropping any pre-existing history).
    *
-   * ACCEPTED DIAGNOSTIC BOUNDS (T4-D3 M1 + T4-D4 M1; owner-reviewed at
-   * merge):
+   * DOCUMENTED DIAGNOSTIC BOUNDS (T4-D3 M1 + T4-D4 M1; owner sign-off
+   * requested at merge):
    * 1. Two concurrent appends on the same corrupt row can each count the
    *    same stored drops and double-report them.
    * 2. A host that appends inside its own transaction and then ROLLS BACK
@@ -192,6 +197,10 @@ export class OkfTrustWritesRepository {
       // T4-D1 M1: ONLY the batch drops — the stored history is untouched
       // on this path, so reporting stored drops would claim work that
       // never happened (and re-report on every repeat call).
+      const storedDropped = drops ? await this.countStoredDropped(executor, TABLE, id, entityId) : 0;
+      // countStoredDropped returns -1 when the row does not exist: nothing
+      // was persisted, so nothing is reported (T4-D5 #3).
+      if (storedDropped < 0) return;
       this.pushDroppedDiagnostic(drops, idField, id, entityId, batchDropped);
       return;
     }
@@ -202,7 +211,7 @@ export class OkfTrustWritesRepository {
     const storedDropped = drops
       ? await this.countStoredDropped(executor, TABLE, id, entityId)
       : 0;
-    await executor.runAsync(
+    const result = await executor.runAsync(
       `UPDATE ${this.prefix}entries
          SET okf_verified = COALESCE(
            (SELECT json_group_array(json_patch(s.old_entry, json_object('by', s.by_val, 'at', s.at_val)))
@@ -226,7 +235,11 @@ export class OkfTrustWritesRepository {
        WHERE id = ? AND entity_id = ?`,
       [newEventsJson, latest?.by ?? null, latest?.at ?? null, entryId, entityId],
     );
-    this.pushDroppedDiagnostic(drops, idField, id, entityId, batchDropped + storedDropped);
+    // T4-D5 #3: an id/entity pair that matches no row persisted nothing —
+    // report nothing.
+    if (result.changes > 0) {
+      this.pushDroppedDiagnostic(drops, idField, id, entityId, batchDropped + storedDropped);
+    }
   }
 
   /** Replace the `sources` list (provenance). */
@@ -328,6 +341,10 @@ export class OkfTrustWritesRepository {
       // T4-D1 M1: ONLY the batch drops — the stored history is untouched
       // on this path, so reporting stored drops would claim work that
       // never happened (and re-report on every repeat call).
+      const storedDropped = drops ? await this.countStoredDropped(executor, TABLE, id, entityId) : 0;
+      // countStoredDropped returns -1 when the row does not exist: nothing
+      // was persisted, so nothing is reported (T4-D5 #3).
+      if (storedDropped < 0) return;
       this.pushDroppedDiagnostic(drops, idField, id, entityId, batchDropped);
       return;
     }
@@ -338,7 +355,7 @@ export class OkfTrustWritesRepository {
     const storedDropped = drops
       ? await this.countStoredDropped(executor, TABLE, id, entityId)
       : 0;
-    await executor.runAsync(
+    const result = await executor.runAsync(
       `UPDATE ${this.prefix}tasks
          SET okf_verified = COALESCE(
            (SELECT json_group_array(json_patch(s.old_entry, json_object('by', s.by_val, 'at', s.at_val)))
@@ -362,7 +379,11 @@ export class OkfTrustWritesRepository {
        WHERE id = ? AND entity_id = ?`,
       [newEventsJson, latest?.by ?? null, latest?.at ?? null, taskId, entityId],
     );
-    this.pushDroppedDiagnostic(drops, idField, id, entityId, batchDropped + storedDropped);
+    // T4-D5 #3: an id/entity pair that matches no row persisted nothing —
+    // report nothing.
+    if (result.changes > 0) {
+      this.pushDroppedDiagnostic(drops, idField, id, entityId, batchDropped + storedDropped);
+    }
   }
 
   async writeOkfSourcesTask(

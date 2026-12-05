@@ -1569,11 +1569,12 @@ export class WikiMemory {
 
   /** Append a verification event to a fact. Does NOT touch `updated_at`. */
   async writeOkfTrust(entryId: string, entityId: string, verified: { by: string; at: string }[]): Promise<void> {
-    // Per-call buffer (T4-D2 M1): an ENGINE-owned rollback (this method's
-    // transaction) lets it fall out of scope — nothing delivered. A HOST's
-    // own transaction around this call is outside the engine's view: its
-    // rollback cannot be detected, and the drop diagnostic stays delivered
-    // (accepted bound 2, okf-trust-writes.ts header / diagnostics guide).
+    // Per-call buffer (T4-D2 M1): a throw from the count read or the UPDATE
+    // before flush drops the buffer — nothing delivered (INTENT §6 / spec
+    // §4.2.4 precedent). A HOST-owned transaction around this call is
+    // outside the engine's view: its rollback cannot be detected, and the
+    // drop diagnostic stays delivered (accepted bound 2,
+    // okf-trust-writes.ts header / diagnostics guide).
     const drops = this.okfDropsBuffer();
     await this.okfTrustWrites.writeOkfTrust(entryId, entityId, verified, undefined, drops);
     drops?.flush(this.options);
