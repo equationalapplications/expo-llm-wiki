@@ -510,9 +510,14 @@ describe('EntryRepository OKF v0.3 columns (specs/okf-v03 §F, §B11)', () => {
     const base = `INSERT INTO llm_wiki_entries (id, entity_id, title, body, tags, confidence, source_type, created_at, updated_at, access_count, okf_verified)
       VALUES (?, 'e_g', 'T', 'B', '[]', 'certain', 'user_stated', 1000, 2000, 0, ?)`;
     await db.runAsync(base, ['raw_mix', JSON.stringify(stored)]);
+    // Fable cycle 1 m6: scalar and nested-array element shapes ride raw too.
+    const storedShapes = [42, [[]], { by: 'human:alice', at: '1970-01-01T00:00:03.000Z' }];
+    await db.runAsync(base, ['raw_shapes', JSON.stringify(storedShapes)]);
 
-    const [fact] = await repo.findByIds(['raw_mix']);
-    expect(fact?.okf_verified).toEqual(stored);
-    expect(fact?.okf_verified?.[0]).toBeNull();
+    const facts = await repo.findByIds(['raw_mix', 'raw_shapes']);
+    const byId = new Map(facts.map((f) => [f.id, f]));
+    expect(byId.get('raw_mix')?.okf_verified).toEqual(stored);
+    expect(byId.get('raw_mix')?.okf_verified?.[0]).toBeNull();
+    expect(byId.get('raw_shapes')?.okf_verified).toEqual(storedShapes);
   });
 });

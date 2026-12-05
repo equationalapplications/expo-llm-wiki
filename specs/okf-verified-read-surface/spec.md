@@ -2,8 +2,11 @@
 
 **Status:** Implemented (2026-12-05, PR #518). Owner rulings recorded in §2.2:
 option (b); no predicate export; the predicate rides the docs inline.
-Review: Haiku r1 ($0.0091, REQUEST CHANGES → folded) + delta r2 ($0.0044, all
-findings resolved). Core suite 283 files / 3808 tests green; typecheck exit 0.
+Review: T1.5 Haiku r1 ($0.0091, REQUEST CHANGES → folded) + delta r2 ($0.0044,
+all resolved); T3 Opus delta cycle 2 ($0.36, APPROVE WITH NITS, 4 nits folded);
+T4 Fable cycle 1 ($1.96, APPROVE WITH NITS, 6 minors folded, export-serializer
+exception filed as #519). Core suite 283 files / 3809 tests green at the fold
+head; typecheck exit 0.
 **Date:** 2026-12-05
 **Issue:** #513. Follow-up from PR #512 (merged `03724852`, closes #510);
 T4 r1 m6 / T4-D4 m6, owner ruling: follow-up issue, not the PR.
@@ -49,7 +52,10 @@ Premises, all verified on `origin/main` at `e4b29ae2`:
    filters (`crates/graphrag-core/src/okf.rs:231`). Both DTOs carry corrupt
    elements; both tiers ignore them. The engines match today.
 5. The bundle export re-emits the DTO list verbatim as the wire `verified`
-   key (`packages/core/src/utils/formatOkfBundle.ts:235` and `:271`).
+   key (`packages/core/src/utils/formatOkfBundle.ts:235` and `:271`) — one
+   pre-existing exception (Fable cycle 1 m2, tracked as #519): the
+   frontmatter serializer rejects deeply nested element shapes, so a stored
+   list holding one fails the export rather than exporting it.
 
 ## 2. Deciding question (ruled 2026-12-05 — see §2.2)
 
@@ -72,7 +78,7 @@ returns the stored list verbatim; the docs state the contract: elements are
 stored raw, `deriveTrustTier` ignores non-objects on both engines (the crate
 mirrors it as `derive_trust_tier`, `crates/graphrag-core/src/okf.rs:231`),
 `latestVerified` guards them on the TS write paths
-(`packages/okf/src/v02-helpers.ts:175` — the crate keeps the
+(`packages/okf/src/v02-helpers.ts:176` — the crate keeps the
 `last_verified_*` columns raw with no equivalent helper), and hosts that
 touch elements must apply the plain-object rule.
 Nothing is dropped anywhere (rule 6 satisfied by construction); parity holds
@@ -89,7 +95,7 @@ without touching the crate; the lane stays small.
    stays strictly docs + pin tests with zero public-API or minor-release
    churn.
 3. **Premise check passed:** `latestVerified` carries the non-object guard
-   (`packages/okf/src/v02-helpers.ts:175`,
+   (`packages/okf/src/v02-helpers.ts:176`,
    `if (!isPlainObjectElement(e)) continue;`), so the "tiers ignore
    non-objects" prose names both helpers honestly.
 
@@ -106,10 +112,16 @@ without touching the crate; the lane stays small.
    `WikiTask.okf_verified` doc comments with the same contract and the same
    one-line predicate, so the typed-lie risk is stated at the type the host
    reads.
-3. Pin test (both repositories): a row stored with
+3. Pin tests: a row stored with
    `[null, {"by":"human:bob","at":...}]` reads back with
-   `okf_verified` deep-equal to the stored array — corrupt element present.
-   This pins the documented contract against a future accidental strip.
+   `okf_verified` deep-equal to the stored array — corrupt element present
+   (both repository suites; the fact pin also covers scalar `42` and nested
+   `[[]]` elements). Plus a wire pin in
+   `packages/core/__tests__/formatOkfBundle.test.ts` (Fable cycle 1 m4/m6):
+   the exported bundle's `verified` key carries the corrupt element
+   verbatim, pinning the export half of the rule-6 argument. These pin the
+   documented contract against a future accidental strip on either the read
+   or the export path.
 
 No engine code changes. No behavior change. This is a docs-plus-pin lane.
 
@@ -136,8 +148,11 @@ No engine code changes. No behavior change. This is a docs-plus-pin lane.
 - `packages/core/src/types.ts` — doc comments on the two `okf_verified`
   fields only (no type change).
 - `packages/core/__tests__/repositories/EntryRepository.test.ts` — raw-read
-  pin test.
+  pin test (null + scalar + nested-array elements).
 - `packages/core/__tests__/repositories/TaskRepository.test.ts` — same.
+- `packages/core/__tests__/formatOkfBundle.test.ts` — wire pin: the exported
+  bundle's `verified` key carries the corrupt element verbatim (Fable
+  cycle 1 m4/m6 fold).
 
 ## 6. Test plan
 
