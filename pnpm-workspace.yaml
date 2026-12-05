@@ -275,5 +275,11 @@ overrides:
   # gate); adopting the newest mature in-range 5.51.4. Reach: build tooling
   # only (metro-minify-terser ^5.15.0 for the RN bundler, vite's optional
   # minifier peer) — never shipped; `pnpm audit --prod` emits nothing.
-  # Drop once every parent floats past 5.51.4 on a routine lockfile regen.
+  # Retirement check: a routine regen CANNOT prove the parents floated past
+  # (pnpm matches ^5.15.0 against the override itself). To retire: temporarily
+  # remove BOTH selectors, regen, and confirm metro-minify-terser resolves
+  # terser past 5.51.4 on its own. The exact selector exists because a range
+  # selector does not replace an exact-pinned parent spec (see the undici
+  # entry below); drop both together.
   'terser@>=5.0.0 <5.51.4': 5.51.4
+  'terser@5.51.2': 5.51.4
