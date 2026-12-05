@@ -135,7 +135,7 @@ export const MESSAGE: Record<WikiDiagnosticCode, string> = {
   source_event_gone: 'A librarian candidate was dropped at apply time because the event it came from was no longer available: deleted (detail.reason gone) or forgotten with forget({ eventId }) (detail.reason forgotten) outside this instance while the pass ran.',
   derived_events_invalid: 'Import met a malformed derived_events value and stored null.',
   okf_extra_invalid: 'Import met a malformed or oversized okf_extra value and stored null, or dropped a raw-block entry no parse could have produced.',
-  okf_verified_corrupt_dropped: 'Import dropped corrupt okf_verified elements (non-object entries) before persisting; the sanitized list is what the row stores.',
+  okf_verified_corrupt_dropped: 'Append or import dropped corrupt okf_verified elements (non-object entries) under the #510 plain-object rule instead of persisting them; count aggregates the drop.',
   okf_bundle_metadata_invalid: 'Import met a malformed or oversized bundle metadata record and treated it as absent, or dropped a raw-block entry no parse could have produced.',
   source_store_source_too_large: 'A source document exceeded the per-document size cap and was not stored.',
   source_store_budget_exceeded: 'Storing a source document would exceed the store UTF-16 code-unit budget and it was not stored.',

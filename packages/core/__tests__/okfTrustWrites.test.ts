@@ -280,6 +280,79 @@ describe('OkfTrustWritesRepository', () => {
     expect(hits[0].detail).toEqual({ taskId: 'probe_t', count: 1 });
   });
 
+  it('#510 T4-D1 M1: a corrupt-only batch does NOT report stored drops that never happen', async () => {
+    // The no-op path leaves the stored history untouched, so its diagnostic
+    // counts ONLY the batch drops — stored `[42,null]` stays stored and is
+    // not claimed as healed.
+    const diagnostics: Array<{ code: string; detail?: Record<string, unknown> }> = [];
+    const onDiagnostic = (d: unknown) => diagnostics.push(d as { code: string; detail?: Record<string, unknown> });
+    const { wiki, db } = await makeWiki(onDiagnostic);
+    await insertProbeFact(db, 1_700_000_000_000);
+    await db.runAsync(`UPDATE llm_wiki_entries SET okf_verified = '[42,null]' WHERE id = 'probe'`);
+    await wiki.writeOkfTrust('probe', 'e1', [7] as unknown as Parameters<WikiMemory['writeOkfTrust']>[2]);
+    const row = await db.getFirstAsync<{ okf_verified: string }>(
+      `SELECT okf_verified FROM llm_wiki_entries WHERE id = 'probe'`,
+    );
+    expect(row?.okf_verified).toBe('[42,null]'); // untouched — nothing "healed"
+    const hits = diagnostics.filter((d) => d.code === 'okf_verified_corrupt_dropped');
+    expect(hits).toHaveLength(1);
+    expect(hits[0].detail).toEqual({ factId: 'probe', count: 1 }); // batch only, NOT 3
+  });
+
+  it('#510 T4-D1 m6: a stored bare mapping counts as one whole-value drop', async () => {
+    const diagnostics: Array<{ code: string; detail?: Record<string, unknown> }> = [];
+    const onDiagnostic = (d: unknown) => diagnostics.push(d as { code: string; detail?: Record<string, unknown> });
+    const { wiki, db } = await makeWiki(onDiagnostic);
+    await insertProbeFact(db, 1_700_000_000_000);
+    await db.runAsync(
+      `UPDATE llm_wiki_entries SET okf_verified = '{"by":"human:x","at":"2026-01-01T00:00:00Z"}' WHERE id = 'probe'`,
+    );
+    await wiki.writeOkfTrust('probe', 'e1', [{ by: 'process:y', at: '2026-02-01T00:00:00Z' }]);
+    const hits = diagnostics.filter((d) => d.code === 'okf_verified_corrupt_dropped');
+    expect(hits).toHaveLength(1);
+    expect(hits[0].detail).toEqual({ factId: 'probe', count: 1 });
+  });
+
+  it('#510 T4-D1 m6: a stored empty-string okf_verified counts as one whole-value drop', async () => {
+    const diagnostics: Array<{ code: string; detail?: Record<string, unknown> }> = [];
+    const onDiagnostic = (d: unknown) => diagnostics.push(d as { code: string; detail?: Record<string, unknown> });
+    const { wiki, db } = await makeWiki(onDiagnostic);
+    await insertProbeFact(db, 1_700_000_000_000);
+    await db.runAsync(`UPDATE llm_wiki_entries SET okf_verified = '' WHERE id = 'probe'`);
+    await wiki.writeOkfTrust('probe', 'e1', [{ by: 'human:x', at: '2026-01-01T00:00:00Z' }]);
+    const row = await db.getFirstAsync<{ okf_verified: string }>(
+      `SELECT okf_verified FROM llm_wiki_entries WHERE id = 'probe'`,
+    );
+    expect(JSON.parse(row?.okf_verified ?? '[]')).toEqual([{ by: 'human:x', at: '2026-01-01T00:00:00Z' }]);
+    const hits = diagnostics.filter((d) => d.code === 'okf_verified_corrupt_dropped');
+    expect(hits).toHaveLength(1);
+    expect(hits[0].detail).toEqual({ factId: 'probe', count: 1 });
+  });
+
+  it('#510 T4-D1 m2: promoteDraft reports stored drops only after the transaction resolves', async () => {
+    const diagnostics: Array<{ code: string; detail?: Record<string, unknown> }> = [];
+    const onDiagnostic = (d: unknown) => diagnostics.push(d as { code: string; detail?: Record<string, unknown> });
+    const { wiki, db } = await makeWiki(onDiagnostic);
+    await insertProbeFact(db, 1_700_000_000_000);
+    await db.runAsync(`UPDATE llm_wiki_entries SET lifecycle_status = 'draft' WHERE id = 'probe'`);
+    await db.runAsync(`UPDATE llm_wiki_entries SET okf_verified = '[42]' WHERE id = 'probe'`);
+    await wiki.promoteDraft('probe', 'e1', { by: 'human:kurt' });
+    const hits = diagnostics.filter((d) => d.code === 'okf_verified_corrupt_dropped');
+    expect(hits).toHaveLength(1);
+    expect(hits[0].detail).toEqual({ factId: 'probe', count: 1 });
+  });
+
+  it('#510 T4-D1 m2: a failed promoteDraft (unknown draft) delivers no diagnostic', async () => {
+    const diagnostics: Array<{ code: string }> = [];
+    const onDiagnostic = (d: unknown) => diagnostics.push(d as { code: string });
+    const { wiki, db } = await makeWiki(onDiagnostic);
+    await insertProbeFact(db, 1_700_000_000_000);
+    await db.runAsync(`UPDATE llm_wiki_entries SET okf_verified = '[42]', lifecycle_status = 'draft' WHERE id = 'probe'`);
+    await expect(wiki.promoteDraft('missing-draft', 'e1', { by: 'human:kurt' })).rejects.toThrow();
+    // The write rolled back / never ran: INTENT §6 — nothing delivered.
+    expect(diagnostics.filter((d) => d.code === 'okf_verified_corrupt_dropped')).toHaveLength(0);
+  });
+
   it('#510: the tasks append arm drops corrupt elements the same way (SQL parity)', async () => {
     const { wiki, db } = await makeWiki();
     await db.runAsync(

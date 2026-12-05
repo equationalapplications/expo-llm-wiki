@@ -1562,7 +1562,10 @@ export class WikiMemory {
 
   /** Append a verification event to a fact. Does NOT touch `updated_at`. */
   async writeOkfTrust(entryId: string, entityId: string, verified: { by: string; at: string }[]): Promise<void> {
-    return this.okfTrustWrites.writeOkfTrust(entryId, entityId, verified);
+    await this.okfTrustWrites.writeOkfTrust(entryId, entityId, verified);
+    // Deliver after the write resolves (T4-D1 m2): a rolled-back write
+    // delivers no diagnostic (INTENT §6 / spec §4.2.4 precedent).
+    this.flushOkfTrustDiagnostics();
   }
 
   /** Replace a fact's source list. Does NOT touch `updated_at`. */
@@ -1614,6 +1617,15 @@ export class WikiMemory {
       await this.okfTrustWrites.setLifecycleStatus(entryId, entityId, 'stable', tx);
       await this.okfTrustWrites.writeOkfTrust(entryId, entityId, [{ by, at: new Date().toISOString() }], tx);
     });
+    // Flush AFTER the transaction resolved (T4-D1 m2): a thrown/rolled-back
+    // promotion delivers no diagnostic (INTENT §6 / spec §4.2.4 precedent).
+    this.flushOkfTrustDiagnostics();
+  }
+
+  /** Deliver the okf trust-append diagnostics buffered during the last
+   * write. Only call once the write's transaction has resolved. */
+  private flushOkfTrustDiagnostics(): void {
+    for (const d of this.okfTrustWrites.drainDiagnostics()) emitDiagnostic(this.options, d);
   }
 
   /** Set a fact's stale_after (epoch ms) or clear it. Does NOT touch `updated_at`. */
@@ -1628,7 +1640,8 @@ export class WikiMemory {
 
   /** Task variants of the same five DAO methods. Symmetric per spec §2.5. */
   async writeOkfTrustTask(taskId: string, entityId: string, verified: { by: string; at: string }[]): Promise<void> {
-    return this.okfTrustWrites.writeOkfTrustTask(taskId, entityId, verified);
+    await this.okfTrustWrites.writeOkfTrustTask(taskId, entityId, verified);
+    this.flushOkfTrustDiagnostics();
   }
   async writeOkfSourcesTask(taskId: string, entityId: string, sources: Array<{ resource: string; [k: string]: unknown }>): Promise<void> {
     return this.okfTrustWrites.writeOkfSourcesTask(taskId, entityId, sources as any);

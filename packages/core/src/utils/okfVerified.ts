@@ -23,7 +23,8 @@ export function isPlainObjectElement(v: unknown): v is OkfVerifiedEntry {
  * `null`/`undefined` are ABSENT, not a drop (the common unset-field shape);
  * a bare non-object scalar is one dropped element; corrupt array elements
  * are dropped with a count (INTENT §6 honest reporting — the import path
- * emits `okf_verified_corrupt_dropped` when the count is non-zero).
+ * and the trust-append path both emit `okf_verified_corrupt_dropped` when
+ * the count is non-zero).
  */
 export function sanitizeOkfVerifiedElements(value: unknown): {
   verified: OkfVerified;
