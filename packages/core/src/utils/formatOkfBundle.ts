@@ -16,7 +16,7 @@ import {
   type OkfLogEntry,
   type OkfVerifiedEntry,
 } from '@equationalapplications/core-okf';
-import { emitDiagnostic } from './diagnostics';
+import { emitDiagnostic, type DiagnosticTarget } from './diagnostics';
 import { sanitizeOkfVerifiedElements } from './okfVerified';
 import { createdAtValue, isUsableDate } from '../services/importEventStamps';
 import { FACT_MAPPED_KEYS, TASK_MAPPED_KEYS } from './parseOkfBundle';
@@ -460,7 +460,7 @@ const OKF_DATE_MAX = 253402300799999;
 function exportSanitizedVerified(
   bundle: { facts: WikiFact[]; tasks: WikiTask[] },
   entityId: string,
-  onDiagnostic: FormatOkfBundleOptions['onDiagnostic'],
+  diagnosticTarget: DiagnosticTarget,
 ): { facts: WikiFact[]; tasks: WikiTask[] } {
   const serializable = (element: OkfVerifiedEntry): boolean => {
     try {
@@ -491,8 +491,12 @@ function exportSanitizedVerified(
     const verified = normalized.verified.filter((element) => serializable(element));
     const dropped = normalized.dropped + (normalized.verified.length - verified.length);
     if (dropped > 0) {
+      // `diagnosticTarget` is built ONCE per formatOkfBundle call (see the
+      // loop below): emitDiagnostic dedups its non-function-hook warning
+      // per options object, so a fresh literal here would spam the warning
+      // once per offending row instead of once per export (T3 minor 1).
       emitDiagnostic(
-        { onDiagnostic },
+        diagnosticTarget,
         {
           code: 'okf_verified_corrupt_dropped',
           operation: 'exportDump',
@@ -502,7 +506,10 @@ function exportSanitizedVerified(
         },
       );
     }
-    return { ...row, okf_verified: verified };
+    // Clean rows pass through untouched — no copy, no diagnostic (T3 item
+    // 5); only a wrapped bare object (not an array on input) or an actual
+    // drop produces a new row object.
+    return dropped > 0 || !Array.isArray(raw) ? { ...row, okf_verified: verified } : row;
   };
   return {
     facts: bundle.facts.map((f) => sanitize(f, 'factId')),
@@ -550,10 +557,13 @@ export function formatOkfBundle(
     // llm-wiki/1 profile omits `verified` from the wire entirely (by
     // design), so there is nothing to drop or report there — the pass is
     // skipped and v1 behaves exactly as before, diagnostics included.
+    // The diagnostic target is built once per export so emitDiagnostic's
+    // non-function-hook warning fires once, not once per row (T3 minor 1).
+    const diagnosticTarget: DiagnosticTarget = { onDiagnostic: options?.onDiagnostic };
     const { facts, tasks } =
       profile === 'llm-wiki/1'
         ? bundle
-        : exportSanitizedVerified(bundle, entityId, options?.onDiagnostic);
+        : exportSanitizedVerified(bundle, entityId, diagnosticTarget);
     const factIdToFilename = new Map(
       facts.map(f => [f.id, sanitizeConceptId(f.id)] as const),
     );

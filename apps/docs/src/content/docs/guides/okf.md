@@ -24,6 +24,13 @@ const { files } = formatOkfBundle(dump);
 formatOkfBundle(dump, { profile: 'llm-wiki/1' });
 // Or a v0.2 bundle — for a reader pinned to an older release of this library:
 formatOkfBundle(dump, { profile: 'llm-wiki/2' });
+
+// #519: a stored `okf_verified` element that violates the element contract
+// (non-object, or nested past the OKF §2.6 one-level bound) is omitted from
+// its row's exported `verified` list and the export keeps going. Pass your
+// engine `onDiagnostic` handler to see the drops
+// (`okf_verified_corrupt_dropped`, one per offending row, ids + count):
+const reported = formatOkfBundle(dump, { onDiagnostic });
 ```
 
 Write `files` to disk, or zip them (for example with `fflate`) for download.

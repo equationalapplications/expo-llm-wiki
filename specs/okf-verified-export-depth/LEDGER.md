@@ -1,7 +1,8 @@
 # LEDGER — okf-verified-export-depth (#519)
 
-In flight: Task 4 (review ladder — T1.5 rung 3 next; then T3 Opus, T4
-Fable). Worktree:
+In flight: Task 4 (review ladder — T1.5 converged r1/r3 nits + r2 MAJOR
+folded; T3 Opus returned no blocker/major, nits folded; T4 Fable next).
+Worktree:
 `~/.hermes/cache/scratch/expo-llm-wiki-519`, branch `spec/519-export-verified-depth`.
 
 - [x] Task 1 — RED pin: tests written (`formatOkfExportVerified.test.ts`).
