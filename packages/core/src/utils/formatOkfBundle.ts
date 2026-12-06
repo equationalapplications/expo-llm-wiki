@@ -568,17 +568,21 @@ function exportSanitizedVerified(
  * The #519 ruling is export-continues: strip the offending values, report
  * unconditionally through the `droppedNonFinite` receipt (Rule 6 — the
  * diagnostic stream alone is NOT unconditional, review r3 M1), and keep the
- * row. Walks top-level keys AND one nested level (the writer's flow depth;
- * nested values would otherwise still throw, review r3 M2 — this PR
- * introduced that regression; main emitted a lossy literal).
+ * row.
  *
- * Fallback policy: absence must never INVERT meaning. An absent `deleted_at`
- * re-imports as live (parseOkfBundle reads absent as null), so a non-finite
- * tombstone falls back to epoch 0 — still deleted — mirroring the parser's
- * own safe direction (present-but-unreadable -> 0). Fields whose absence
- * merely downgrades (resolved_at, timestamps) are omitted, not defaulted.
- * The input is MUTATED in place; every caller passes a freshly built
- * literal, so no shared state is touched.
+ * Depth accounting mirrors the writer (review r5 T4-M1): an array under a
+ * mapping and a mapping inside a sequence are the BASE shape and consume no
+ * budget; only array->array hops consume one — so every shape
+ * serializeFrontmatter can emit gets stripped instead of aborting the
+ * export.
+ *
+ * Fallback policy: absence must never INVERT meaning. The row's OWN
+ * `deleted_at` falls back to epoch 0 (an absent tombstone re-imports as
+ * live), mirroring the parser's own safe direction (present-but-unreadable
+ * -> 0). Nested keys and fields whose absence merely downgrades
+ * (resolved_at, valid_to, superseded_at, timestamps) are omitted, not
+ * defaulted — a nested deleted_at is foreign data, not the row's tombstone
+ * (review r5 M2). The input is never mutated: COPY-ON-WRITE (review r4 M1).
  */
 const NONFINITE_FALLBACK: Record<string, number> = { deleted_at: 0 };
 // Own-property check ONLY (review r4 M2): a plain-object lookup for a key
@@ -618,13 +622,17 @@ function stripNonFiniteNumerics(fm: OkfFrontmatter): { fm: OkfFrontmatter; keys:
       const path = prefix ? `${prefix}.${key}` : key;
       if (typeof value === 'number' && !Number.isFinite(value)) {
         ensure();
-        if (hasNonFiniteFallback(key)) out[key] = NONFINITE_FALLBACK[key];
+        // Root-only (review r5 M2): the tombstone rationale is the row's own
+        // column; a NESTED deleted_at is foreign data — omitted, not fabricated.
+        if (prefix === '' && hasNonFiniteFallback(key)) out[key] = NONFINITE_FALLBACK[key];
         else delete out[key];
         keys.push(path);
-      } else if (depth < 2 && Array.isArray(value)) {
-        const nestedArr = walkArray(value, path, depth + 1);
+      } else if (depth < 4 && Array.isArray(value)) {
+        // An array under a mapping is the BASE shape (serializeFlowSequence
+        // Value at the same depth) — no budget consumed (review r5 T4-M1).
+        const nestedArr = walkArray(value, path, depth);
         if (nestedArr !== value) setKey(key, nestedArr);
-      } else if (depth < 2 && value !== null && typeof value === 'object') {
+      } else if (depth < 4 && value !== null && typeof value === 'object') {
         const nestedObj = walkRecord(value as Record<string, unknown>, path, depth + 1);
         if (nestedObj !== value) setKey(key, nestedObj);
       }
@@ -646,10 +654,12 @@ function stripNonFiniteNumerics(fm: OkfFrontmatter): { fm: OkfFrontmatter; keys:
         ensure();
         arr.splice(i, 1);
         keys.push(`${prefix}[${i}]`);
-      } else if (depth < 2 && item !== null && typeof item === 'object') {
+      } else if (depth < 4 && item !== null && typeof item === 'object') {
+        // A mapping item inside a sequence is the base shape — no budget
+        // consumed; a NESTED array does consume one (review r5 T4-M1).
         const nested = Array.isArray(item)
           ? walkArray(item, `${prefix}[${i}]`, depth + 1)
-          : walkRecord(item as Record<string, unknown>, `${prefix}[${i}]`, depth + 1);
+          : walkRecord(item as Record<string, unknown>, `${prefix}[${i}]`, depth);
         if (nested !== item) {
           ensure();
           arr[i] = nested;

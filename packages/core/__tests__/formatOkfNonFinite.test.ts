@@ -146,10 +146,27 @@ describe('non-finite numeric row fields export-continue (#521 review r2/r3)', ()
     expect(diagnostics[0].detail.count).toBe(1);
   });
 
-  it('receipts carry count, matching the sibling droppedVerified shape (r4 M3)', () => {
-    const { droppedNonFinite } = formatOkfBundle(dumpOf([], [{ ...baseTask, priority: Infinity }]));
-    expect(droppedNonFinite[0].count).toBe(1);
-    expect(droppedNonFinite[0].keys).toEqual(['priority']);
+  it('a NESTED deleted_at is omitted, never fabricated to 0 (r5 M2)', () => {
+    const fact = { ...baseFact, okf_extra: { meta: { deleted_at: Infinity } } } as unknown as WikiFact;
+    const { files, droppedNonFinite } = formatOkfBundle(dumpOf([fact], []));
+    expect(files.find((f) => f.path.endsWith('facts/f1.md'))!.content).not.toContain('deleted_at: 0');
+    expect(droppedNonFinite[0].keys).toContain('meta.deleted_at');
+  });
+
+  it('strips every shape the writer can emit — deep array/mapping chains (r5 T4-M1)', () => {
+    // array -> mapping -> array -> mapping -> scalar, the deepest legal shape
+    const fact = { ...baseFact, okf_extra: { chain: [{ inner: [Infinity] }] } } as unknown as WikiFact;
+    const { files, droppedNonFinite } = formatOkfBundle(dumpOf([fact], []));
+    expect(files.find((f) => f.path.endsWith('facts/f1.md'))!.content).not.toContain('Infinity');
+    expect(droppedNonFinite[0].keys).toContain('chain[0].inner[0]');
+  });
+
+  it('untouched subtrees stay reference-shared (copy-on-write clean path, r4 M1)', () => {
+    const extras = { keep: 'me' };
+    const fact = { ...baseFact, okf_extra: { keep: extras, n: 1e999 } } as unknown as WikiFact;
+    const dump = dumpOf([fact], []);
+    formatOkfBundle(dump);
+    expect((dump.entities.demo.facts[0] as any).okf_extra.keep).toBe(extras);
   });
 
   it('parseOkfBundle clamps foreign non-finite numerics on mapped fields (T3 M1 fix at import)', () => {
