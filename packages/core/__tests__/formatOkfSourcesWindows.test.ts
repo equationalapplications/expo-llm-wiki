@@ -316,9 +316,13 @@ describe('#522 okf_usage_window whole-key omit (ruling Q2)', () => {
     expect(hostile.find((f) => f.path.endsWith('facts/f1.md'))!.content).not.toBe(content);
     const back = parseOkfBundle('demo', hostile);
     const f = back.entities.demo.facts[0] as any;
-    // The parser keeps the entry by its resource rule and silently drops
-    // the nested junk — a RECORDED disposition, untouched by this lane.
-    expect(f.okf_sources).toEqual([{ resource: 'r1' }]);
+    // VERIFIED (de-vacuous r3): the parser REJECTS the over-nested sources
+    // value WHOLESALE — okf_sources parses back EMPTY, so no junk can ride
+    // through parseOkfBundle. (The original 526 probe P7 reading — "entry
+    // kept, junk dropped" — was an artifact of a vacuous replace needle.)
+    // The writer-side filter is still required: verbatim importDump
+    // bypasses the parser entirely.
+    expect(f.okf_sources).toEqual([]);
   });
 });
 

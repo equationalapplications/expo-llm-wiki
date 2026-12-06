@@ -38,11 +38,16 @@ RED-first pins below re-pin every fact permanently).
    foreign dump with an over-nested entry imports fine, then bricks every
    later export of that entity (P5/P6/P9: import OK → `exportDump` OK →
    `formatOkfBundle` throws).
-4. **The parser already silently drops junk.** `parseOkfBundle` on a
-   hand-written over-nested source entry kept the entry's `resource` and
-   silently dropped the nested `usage_window` junk (P7).
+4. **The parser rejects an over-nested `sources` value wholesale.** A
+   hand-written bundle whose source entry carries an over-nested
+   `usage_window` parses back with `okf_sources` EMPTY — no junk rides
+   through `parseOkfBundle` (de-vacuous probe, r3 T1.5: the original P7
+   reading "entry kept, junk dropped" was an artifact of a replace needle
+   that never matched the writer's padded flow syntax). The writer-side
+   filter is still required: verbatim `importDump` bypasses the parser
+   entirely, so stored data can hold these shapes regardless.
    `parseSourcesFlexible` keeps entries by the required-`resource` rule;
-   extras ride along (okf-v03 refinement 47).
+   extras ride along (okf-v03 refinement 47) for shapes that do parse.
 5. **Shapes differ, and the difference picks the remedy shape.**
    `okf_sources` is a LIST of `OkfSource` entries (`resource` required;
    `id`/`title`/`author`/`usage_count`/`last_modified`/`usage_window`
