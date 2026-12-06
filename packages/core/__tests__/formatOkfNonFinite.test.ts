@@ -146,6 +146,38 @@ describe('non-finite numeric row fields export-continue (#521 review r2/r3)', ()
     expect(diagnostics[0].detail.count).toBe(1);
   });
 
+  it('strips the root-MAPPING-led deep shape: mapping -> array -> mapping -> scalar (r7 T4-M1)', () => {
+    // RED pre-fix: the root->record hop charged depth, so list's items sat
+    // at walker depth 2 and were never entered — the writer threw.
+    const fact = { ...baseFact, okf_extra: { meta: { list: [{ x: Infinity }] } } } as unknown as WikiFact;
+    const { files, droppedNonFinite } = formatOkfBundle(dumpOf([fact], []));
+    expect(files.find((f) => f.path.endsWith('facts/f1.md'))!.content).not.toContain('Infinity');
+    expect(droppedNonFinite[0].keys).toContain('meta.list[0].x');
+  });
+
+  it('the row COLUMN valid_to is sign-aware: -Infinity/NaN -> 0 (still ended), +Infinity -> omitted (r7 T4-M2)', () => {
+    // RED pre-fix: -Infinity aborted the export (writer throw); +Infinity was
+    // emitted lossily. factFrontmatterV2 emits `valid_to: f.valid_to`
+    // (formatOkfBundle.ts:264) — the r6 rejection citation was wrong.
+    const ended = dumpOf([{ ...baseFact, valid_to: -Infinity }], []);
+    const { files: f1, droppedNonFinite: r1 } = formatOkfBundle(ended);
+    const fact1 = f1.find((f) => f.path.endsWith('facts/f1.md'))!;
+    expect(fact1.content).toContain('valid_to: 0');
+    expect(r1[0].keys).toEqual(['valid_to']);
+    const { files: f2, droppedNonFinite: r2 } = formatOkfBundle(dumpOf([{ ...baseFact, valid_to: NaN }], []));
+    expect(f2.find((f) => f.path.endsWith('facts/f1.md'))!.content).toContain('valid_to: 0');
+    expect(r2[0].keys).toEqual(['valid_to']);
+    // +Infinity is semantically OPEN — omit (downgrade, not inversion)
+    const open = dumpOf([{ ...baseFact, valid_to: Infinity }], []);
+    const { files: f3, droppedNonFinite: r3 } = formatOkfBundle(open);
+    expect(f3.find((f) => f.path.endsWith('facts/f1.md'))!.content).not.toContain('valid_to:');
+    expect(r3[0].keys).toEqual(['valid_to']);
+    // ...and the ended fact still parses back as a row (not resurrected)
+    const back = parseOkfBundle('demo', f1);
+    expect(back.entities.demo.facts[0].id).toBe('f1');
+    expect(back.entities.demo.facts[0].valid_to).toBe(0);
+  });
+
   it('a NESTED deleted_at is omitted, never fabricated to 0 (r5 M2)', () => {
     const fact = { ...baseFact, okf_extra: { meta: { deleted_at: Infinity } } } as unknown as WikiFact;
     const { files, droppedNonFinite } = formatOkfBundle(dumpOf([fact], []));
@@ -192,11 +224,17 @@ describe('non-finite numeric row fields export-continue (#521 review r2/r3)', ()
   it('copy-on-write: a CLEANED nested container leaves the caller dump untouched (r4 M1, r6 m4)', () => {
     // The r3 in-place walk failed exactly here: meta is the caller's object
     // and n is non-finite — the assertion below can only pass copy-on-write.
-    const fact = { ...baseFact, okf_extra: { meta: { n: Infinity } } } as unknown as WikiFact;
+    const keep = { untouched: 'subtree' };
+    const fact = { ...baseFact, okf_extra: { meta: { n: Infinity }, keep } } as unknown as WikiFact;
     const dump = dumpOf([fact], []);
     const first = formatOkfBundle(dump);
     expect(first.droppedNonFinite[0].keys).toEqual(['meta.n']);
+    // The caller's data is untouched: the value survives, the cleaned parent
+    // was cloned.
     expect((dump.entities.demo.facts[0] as any).okf_extra.meta.n).toBe(Infinity);
+    // An untouched sibling subtree stays reference-shared ("zero copies on
+    // the clean path").
+    expect((dump.entities.demo.facts[0] as any).okf_extra.keep).toBe(keep);
     const second = formatOkfBundle(dump);
     expect(second.droppedNonFinite).toEqual(first.droppedNonFinite);
   });

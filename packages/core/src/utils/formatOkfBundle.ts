@@ -570,14 +570,9 @@ function exportSanitizedVerified(
  * diagnostic stream alone is NOT unconditional, review r3 M1), and keep the
  * row.
  *
- * Depth accounting mirrors the writer's budget (review r6 T4-m2/T3 nit1:
- * the r5 free-array-hop let alternating chains recurse without bound): a
- * mapping->array step consumes one below the root (free AT the root, where
- * serializeFrontmatter calls serializeFlowSequenceValue at depth 0);
- * array->mapping and array->record steps are the base shape and consume
- * nothing; record->record and array->array consume one. The deepest legal
- * writer shape sits at depth 1, so the depth < 2 bound covers it exactly
- * and the walk always terminates.
+ * Depth accounting mirrors the writer's budget (review r6 T4-m2/T3 nit1;
+ * corrected for the root->record exemption in r7 T4-M1 — see the block
+ * comment on stripNonFiniteNumerics for the full rules).
  *
  * Fallback policy: absence must never INVERT meaning. The row's OWN
  * `deleted_at` falls back to epoch 0 (an absent tombstone re-imports as
@@ -588,14 +583,17 @@ function exportSanitizedVerified(
  * (review r5 M2). The input is never mutated: COPY-ON-WRITE (review r4 M1).
  */
 const NONFINITE_FALLBACK: Record<string, number> = { deleted_at: 0 };
-// T4-r6-M1 proposed a sign-aware valid_to fallback — REJECTED with
-// citation: valid_to is engine-side only. The DTO carries it (types.ts
-// valid_to?: number | null) but NO frontmatter builder ever emits it —
-// wireProjectionV3 projects only `status` / `x-llm-wiki-lifecycle` keys —
-// so a non-finite valid_to can never reach serializeValue and the fallback
-// would be dead code. The downgrade->omit policy covers the only reachable
-// carrier (a host okf_extra key that happens to be named valid_to:
-// foreign data, omitted).
+// r7 T4-M2 (RETRACTION of the r6 rejection — its citation was wrong):
+// factFrontmatterV2 DOES emit `valid_to: f.valid_to` (formatOkfBundle.ts
+// temporal block; v3 spreads V2), so the row column reaches the strip.
+// Sign-aware fallback, absence-must-not-invert:
+// - -Infinity / NaN ("ended at no time" / garbage) -> 0: still ended at
+//   every T. Omitting would re-import the fact OPEN — an inversion.
+// - +Infinity is semantically OPEN (valid at every T) — omit; absence is
+//   the same meaning, a downgrade, not an inversion.
+// The wire projection reads the raw value BEFORE the strip runs
+// (wireProjectionV3 in the caller), so `status: deprecated` still projects
+// from the real value and import restores the stored lifecycle.
 // Own-property check ONLY (review r4 M2): a plain-object lookup for a key
 // like `constructor` returns the inherited function, which would be assigned
 // into the frontmatter and abort the export in serializeValue.
@@ -636,30 +634,40 @@ function stripNonFiniteNumerics(fm: OkfFrontmatter): { fm: OkfFrontmatter; keys:
       out[key] = v;
     };
     for (const [key, value] of Object.entries(obj)) {
-      const path = prefix ? `${prefix}.${key}` : key;
+      // An empty-string key must not melt into the prefix (review r6 T4-m1).
+      const shownKey = key === '' ? "''" : key;
+      const path = prefix ? `${prefix}.${shownKey}` : shownKey;
       if (typeof value === 'number' && !Number.isFinite(value)) {
         ensure();
         // Root-only (review r5 M2): the tombstone rationale is the row's own
         // column; a NESTED deleted_at is foreign data — omitted, not fabricated.
-        // An empty-string key must not read as root (review r6 T4-m1):
-        // isRoot is an explicit flag, never inferred from the prefix.
+        // isRoot is an explicit flag, never inferred from the prefix
+        // (review r6 T4-m1).
         if (isRoot && hasNonFiniteFallback(key)) out[key] = NONFINITE_FALLBACK[key];
+        else if (isRoot && key === 'valid_to') {
+          // Sign-aware (review r7 T4-M2): see the block at NONFINITE_FALLBACK.
+          if (value !== Number.POSITIVE_INFINITY) out[key] = 0;
+          else delete out[key];
+        }
         else delete out[key];
         keys.push(path);
       } else if (depth < 2 && Array.isArray(value)) {
-        // Depth mirrors the WRITER's budget (review r6 T4-m2/T3 nit1: the r5
-        // free-array-hop let alternating chains recurse unbounded): a
-        // mapping->array step consumes one below the root and is free at the
-        // root (serializeFrontmatter calls serializeFlowSequenceValue at
-        // depth 0); an array->mapping step is the base shape and consumes
-        // nothing; record->record and array->array consume one. The deepest
-        // legal writer shape sits at depth 1, so `depth < 2` covers it
-        // exactly and the walk always terminates.
+        // Depth mirrors the writer's budget: a root->array hop is FREE
+        // (serializeFrontmatter calls serializeFlowSequenceValue at depth 0)
+        // while a nested mapping->array hop consumes one
+        // (serializeFlowMappingValue passes depth + 1); an array->mapping
+        // step is the base shape and consumes nothing; record->record and
+        // array->array consume one. The deepest legal writer shape sits at
+        // depth 1 (root->record->array / root->array->array), so
+        // `depth < 2` covers every writer-emittable shape exactly and the
+        // walk always terminates (review r7 T4-M1: the root->record hop
+        // must be exempt like the root->array hop, or root-mapping-led
+        // chains lose their strip).
         const childDepth = isRoot ? depth : depth + 1;
         const nestedArr = walkArray(value, path, childDepth);
         if (nestedArr !== value) setKey(key, nestedArr);
       } else if (depth < 2 && value !== null && typeof value === 'object') {
-        const nestedObj = walkRecord(value as Record<string, unknown>, path, depth + 1);
+        const nestedObj = walkRecord(value as Record<string, unknown>, path, isRoot ? depth : depth + 1);
         if (nestedObj !== value) setKey(key, nestedObj);
       }
     }

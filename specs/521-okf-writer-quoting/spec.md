@@ -127,8 +127,7 @@ NaN through `Number(row.priority)`. So (r2 fold, corrected in r3):
   engine-side only — no frontmatter builder emits it, wireProjectionV3
   projects only status keys — so the proposed sign-aware fallback was
   dead code; the only carrier is a host okf_extra key named valid_to,
-  foreign data, omitted). The fallback lookup is own-property only
-  (review r4 M2).
+  foreign data, omitted).
   The fallback lookup is own-property only — an okf_extra key named
   `constructor` must not inherit `Object.prototype.constructor` into the
   frontmatter (review r4 M2). One documented caveat: when a stored raw
