@@ -76,20 +76,35 @@ corrupt when it is not a plain object (`null`, primitives, arrays — the #519
 `[null, 42]` class: scalars never trip the writer throw, so the probe must be
 the plain-object contract, NOT "what makes `serializeFrontmatter` throw"),
 when it violates the entry contract (no non-empty string `resource` — the
-`parseSourcesFlexible` keep rule, okf-v03 §5.1/§11.2 rule 3), when its
-structure exceeds the writer's depth budget, or when a nested per-entry
-`usage_window` violates the window contract (T3 c1 m3 — contract check 1
-holds inside entries). A non-finite LEAF is NOT corruption: the #521
-non-finite stripper owns values (field-level strip +
-`okf_nonfinite_row_field_omitted`, probed live on main —
-`sources[0].usage_count` was stripped, not the entry), so the probes run on
-a non-finite-neutralized clone (T3 c1 M1). Valid entries stay; valid rows
-are never touched. A bare valid object wraps to a one-element list (§11.2
-rule 2, mirroring the #519 verified normalizer) — DELIBERATE new wire
-output for hand-built dumps that previously emitted no `sources` key
-(T3 c1 m2, recorded here). Falsy scalar columns (`''`/`0`/`false`) were
-never emitted (truthiness gate) and stay absent with zero diagnostic
-(T3 c1 m1).
+`parseSourcesFlexible` keep rule, okf-v03 §5.1/§11.2 rule 3), or when its
+structure exceeds the writer's depth budget. Valid entries stay; valid rows
+are never touched.
+
+## Review folds (controller adjudications — NOT part of the owner's Q1–Q4 ruling)
+
+- **Non-finite leaves are not corruption** (T3 c1 M1, premise probed live on
+  main): the #521 stripper owns non-finite VALUES (field-level strip +
+  `okf_nonfinite_row_field_omitted` — `sources[0].usage_count` was stripped,
+  not the entry), so the probes run on a non-finite-neutralized clone.
+- **Bare valid object wraps** to a one-element list (§11.2 rule 2, mirroring
+  the #519 verified normalizer) — deliberate new wire output for hand-built
+  dumps that previously emitted no `sources` key (T3 c1 m2).
+- **Falsy scalar columns** (`''`/`0`/`false`) were never emitted (truthiness
+  gate) and stay absent with zero diagnostic (T3 c1 m1). A TRUTHY
+  non-array scalar (`42`, `true`, a non-empty string) counts as ONE dropped
+  entry even though only the string was ever on the wire pre-branch — the
+  same normalize-then-count semantics as the #519 verified normalizer
+  (T4 c1 m2, recorded here; consistent with precedent, not re-ruled).
+- **Per-entry `usage_window` must be a plain object** (T3 c1 m3 / T4 c1 m1
+  re-point): a scalar/array/non-plain window inside an entry would serialize
+  as a typed lie; the scalar-FIELD check is dead code there (a collection
+  under the depth-1 entry mapping already fails the writer probe).
+- **Own `__proto__` keys cannot bypass the probe** (T4 c1 M1): the probe
+  clone is null-prototype, so a JSON-parsed own `__proto__` key stays data,
+  fails the probe, and drops the entry — it can never vanish from the view
+  and brick the export.
+- **`windowProbe` needs no serialize call** (T4 c1 m6): plain object +
+  all-scalar fields cannot trip any writer throw.
 
 ### Ruling Q2 — `okf_usage_window`: whole-key omit
 
@@ -161,7 +176,8 @@ replace the fix.
 - `packages/core/src/utils/diagnostics.ts` — `SEVERITY` map entry + message
   per new code (one line each, added cleanly).
 - `apps/docs/src/content/docs/guides/diagnostics.md` — one table row per new
-  code (docs-table single-line rule).
+  code (docs-table single-line rule); `guides/okf.md` — the receipts comment
+  names all four receipt arrays.
 - `packages/core/src/services/ImportExportService.ts` — unchanged unless the
   owner picks (b) (rejected; see below).
 - Tests: RED-first pins committed from the probe set (writer abort both
@@ -196,7 +212,9 @@ replace the fix.
    `{ entityId, factId | taskId, count }` item shape, always present.
 4. ~~Diagnostic codes `okf_sources_corrupt_dropped` /
    `okf_usage_window_corrupt_dropped` — OK?~~ → Confirmed;
-   `feat(core):` MINOR release.
+   `feat(core):` MINOR release (`WikiDiagnosticCode` grows; the
+   `formatOkfBundle` return type grows with it — inline, there is no named
+   `FormatOkfBundleResult` type).
 
 ## Rejected alternatives
 

@@ -151,10 +151,27 @@ describe('#522 okf_sources per-element export filter (ruling Q1)', () => {
     } as unknown as WikiFact;
     const { files, droppedSources, droppedUsageWindow } = formatOkfBundle(dumpOf([fact], []));
     const content = factFile(files);
-    expect(content).toContain('r1');
-    expect(content).toContain('usage_window');
+    // Exact emitted lines, not just containment (T4 c1 m6: toContain is too
+    // thin to pin byte stability).
+    expect(content).toContain('sources: [ { resource: r1, usage_window: { from: 2026-01-01, to: 2026-01-02 } } ]');
+    expect(content).toContain('usage_window: { from: 2026-01-01, to: 2026-01-31 }');
     expect(droppedSources).toEqual([]);
     expect(droppedUsageWindow).toEqual([]);
+  });
+
+  it('llm-wiki/2 reaches the filters too — a corrupt entry drops with a receipt on the v2 builder path', () => {
+    // v2 is a distinct builder path that carries both keys (T4 c1 m6).
+    const fact = {
+      ...baseFact,
+      okf_sources: [{ resource: 'r1', meta: { deep: { x: 'y' } } }, { resource: 'r2' }],
+    } as unknown as WikiFact;
+    const { files, droppedSources } = formatOkfBundle(dumpOf([fact], []), {
+      profile: 'llm-wiki/2',
+    });
+    const content = factFile(files);
+    expect(content).not.toContain('r1');
+    expect(content).toContain('r2');
+    expect(droppedSources).toEqual([{ entityId: 'demo', factId: 'f1', count: 1 }]);
   });
 
   it('copy-on-write: the caller dump is never mutated', () => {
@@ -374,6 +391,40 @@ describe('#522 T3 c1 folds (Opus cycle 1)', () => {
       ...baseFact,
       okf_sources: [
         { resource: 'bad', usage_window: { from: ['a'], to: 'b' } },
+        { resource: 'good' },
+      ],
+    } as unknown as WikiFact;
+    const { files, droppedSources } = formatOkfBundle(dumpOf([fact], []));
+    const content = factFile(files);
+    expect(content).not.toContain('bad');
+    expect(content).toContain('good');
+    expect(droppedSources).toEqual([{ entityId: 'demo', factId: 'f1', count: 1 }]);
+  });
+
+  it('M1 (T4): a JSON-parsed own __proto__ key inside an entry cannot brick the export — RED-first via JSON.parse', () => {
+    // An object literal cannot create an own '__proto__' key; JSON.parse
+    // can. probeView's clone must not let the key vanish (assignment on a
+    // prototype-carrying object swaps the prototype instead), or the probe
+    // passes while the real writer throws on the original.
+    const entry = JSON.parse('{"resource":"r1","meta":{"__proto__":{}}}');
+    const entry2 = JSON.parse('{"resource":"r2","__proto__":{"a":{"b":1}}}');
+    const fact = { ...baseFact, okf_sources: [entry, entry2] } as unknown as WikiFact;
+    const diagnostics: WikiDiagnostic[] = [];
+    const { droppedSources } = formatOkfBundle(dumpOf([fact], []), {
+      onDiagnostic: (d) => diagnostics.push(d),
+    });
+    expect(droppedSources).toEqual([{ entityId: 'demo', factId: 'f1', count: 2 }]);
+    expect(diagnostics.map((d) => d.code)).toEqual(['okf_sources_corrupt_dropped']);
+  });
+
+  it('m3 re-point (T4): an entry with a SCALAR usage_window is dropped — the live branch of the entry-window contract', () => {
+    // A sequence-valued window already fails the writer probe; the scalar
+    // window is the shape ONLY entryWindowOk catches (it would serialize as
+    // `usage_window: 2026-01` — a typed lie).
+    const fact = {
+      ...baseFact,
+      okf_sources: [
+        { resource: 'bad', usage_window: '2026-01' },
         { resource: 'good' },
       ],
     } as unknown as WikiFact;

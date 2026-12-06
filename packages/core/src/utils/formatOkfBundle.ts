@@ -49,12 +49,15 @@ export interface FormatOkfBundleOptions {
   /** Defaults to 'llm-wiki/3'. Pass 'llm-wiki/1' or 'llm-wiki/2' to force the older subsets. */
   profile?: OkfFormatProfile;
   /**
-   * #519: receives one hydrated `okf_verified_corrupt_dropped` per stored
-   * row whose `okf_verified` list held elements the export had to omit
-   * (same shape as the engine's `onDiagnostic` option, so a host's
-   * existing handler wires here directly). Omitting it changes nothing
-   * about the exported bytes — the filter is unconditional; the callback
-   * only controls reporting.
+   * #519 (+ #522): receives one hydrated diagnostic per stored row the
+   * export had to fix — `okf_verified_corrupt_dropped`,
+   * `okf_sources_corrupt_dropped`, `okf_usage_window_corrupt_dropped`
+   * (one per offending row per column) and, downstream in the same call,
+   * `okf_nonfinite_row_field_omitted` (same shape as the engine's
+   * `onDiagnostic` option, so a host's existing handler wires here
+   * directly). Omitting it changes nothing about the exported bytes — the
+   * filters are unconditional; the callback only controls reporting (the
+   * return receipts fire either way).
    */
   onDiagnostic?: (diagnostic: WikiDiagnostic) => void;
 }
@@ -617,7 +620,12 @@ function exportSanitizedSiblingColumns(
     if (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) {
       return Corrupt;
     }
-    const out: Record<string, unknown> = {};
+    // NULL-PROTOTYPE clone (T4 c1 M1): on a prototype-carrying `{}`, the
+    // assignment `out.__proto__ = x` swaps the prototype instead of creating
+    // an own key, so a JSON-parsed own `__proto__` key would VANISH from the
+    // view — the probe would pass while the real writer throws on the
+    // original. On a null-prototype object `__proto__` is plain data.
+    const out: Record<string, unknown> = Object.create(null);
     for (const [k, v] of Object.entries(value)) {
       const p = probeView(v, depth + 1);
       if (p === Corrupt) return Corrupt;
@@ -655,24 +663,19 @@ function exportSanitizedSiblingColumns(
       return false;
     }
   };
-  // Contract check 1 applied INSIDE source entries too (T3 c1 m3): a
-  // nested `usage_window` follows the same window contract — plain object,
-  // scalar (or absent) fields. A sequence-valued field must not ship as a
-  // typed lie just because it serializes.
+  // Contract check 1 applied INSIDE source entries too (T4 c1 m1 re-point:
+  // the LIVE branch). A nested `usage_window` must be a plain object (or
+  // absent) — a scalar/array/non-plain value would serialize as a typed lie
+  // (`usage_window: 2026-01`) that the writer probe happily accepts. The
+  // scalar-FIELD check is deliberately absent here: a collection under the
+  // depth-1 entry mapping already fails the writer probe (depth throw), so
+  // that branch would be dead code (T4 c1 m1).
   const entryWindowOk = (element: OkfSource): boolean => {
     const window = (element as { usage_window?: unknown }).usage_window;
-    if (window === undefined) return true;
-    if (window === null) return true;
-    if (
-      typeof window !== 'object' ||
-      Array.isArray(window) ||
-      Object.getPrototypeOf(window) !== Object.prototype && Object.getPrototypeOf(window) !== null
-    ) {
-      return false;
-    }
-    return Object.values(window as Record<string, unknown>).every(
-      (v) => v === undefined || isScalar(v),
-    );
+    if (window === undefined || window === null) return true;
+    if (typeof window !== 'object' || Array.isArray(window)) return false;
+    const proto = Object.getPrototypeOf(window);
+    return proto === Object.prototype || proto === null;
   };
   const windowProbe = (window: Record<string, unknown>): boolean => {
     // Q2 contract check FIRST: every field must be a scalar — or ABSENT:
@@ -683,20 +686,11 @@ function exportSanitizedSiblingColumns(
     // writer probe alone would pass it, and a half-typed window must not
     // ship.
     if (!Object.values(window).every((v) => v === undefined || isScalar(v))) return false;
-    const view = probeView(window);
-    if (view === Corrupt) return false;
-    try {
-      serializeFrontmatter({
-        type: 'fact',
-        id: 'probe',
-        title: 'probe',
-        timestamp: '1970-01-01T00:00:00.000Z',
-        usage_window: view as unknown as OkfFrontmatterValue,
-      });
-      return true;
-    } catch {
-      return false;
-    }
+    // The scalar check subsumes the serialize probe here: a window whose
+    // fields are all scalars (on a plain object, enforced by the corrupt
+    // check) cannot trip any writer throw — depth is bounded and values are
+    // representable (T4 c1 m6: the redundant second writer call removed).
+    return true;
   };
   const emitDrop = (
     row: WikiFact | WikiTask,
@@ -1053,12 +1047,14 @@ export function formatOkfBundle(
 
   for (const [entityId, bundle] of Object.entries(dump.entities)) {
     const dir = sanitizeForFilename(entityId);
-    // #519: drop contract-violating `okf_verified` elements up front, per
-    // row, with a diagnostic — every later use (paths, index entries,
-    // frontmatter, v2 and v3 builders) sees the sanitized rows. The
-    // llm-wiki/1 profile omits `verified` from the wire entirely (by
-    // design), so there is nothing to drop or report there — the pass is
-    // skipped and v1 behaves exactly as before, diagnostics included.
+    // #519 (+ #522 sibling columns): drop contract-violating `okf_verified`
+    // elements up front, per row, with diagnostics — every later use (paths,
+    // index entries, frontmatter, v2 and v3 builders) sees the sanitized
+    // rows; `exportSanitizedSiblingColumns` then filters `okf_sources` /
+    // `okf_usage_window` the same way. The llm-wiki/1 profile omits all
+    // three trust columns from the wire entirely (by design), so there is
+    // nothing to drop or report there — the passes are skipped and v1
+    // behaves exactly as before, diagnostics included.
     const { facts, tasks } =
       profile === 'llm-wiki/1'
         ? bundle
