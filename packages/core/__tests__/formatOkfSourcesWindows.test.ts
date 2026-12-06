@@ -223,7 +223,7 @@ describe('#522 okf_usage_window whole-key omit (ruling Q2)', () => {
     expect(droppedUsageWindow).toEqual([{ entityId: 'demo', factId: 'f1', count: 1 }]);
   });
 
-  it('a non-plain-object window (array / scalar) is dropped, not serialized', () => {
+  it('a non-plain-object window (array / scalar / Date) is dropped, not serialized', () => {
     const arrayWin = {
       ...baseFact,
       okf_usage_window: ['2026-01-01', '2026-01-02'],
@@ -232,11 +232,21 @@ describe('#522 okf_usage_window whole-key omit (ruling Q2)', () => {
       ...baseFact,
       okf_usage_window: '2026-01' as unknown as WikiFact['okf_usage_window'],
     };
+    const dateWin = {
+      ...baseFact,
+      okf_usage_window: new Date(1_700_000_000_000) as unknown as WikiFact['okf_usage_window'],
+    };
     const a = formatOkfBundle(dumpOf([arrayWin], []));
     expect(a.droppedUsageWindow).toEqual([{ entityId: 'demo', factId: 'f1', count: 1 }]);
     expect(factFile(a.files)).not.toContain('usage_window');
     const s = formatOkfBundle(dumpOf([scalarWin], []));
     expect(s.droppedUsageWindow).toEqual([{ entityId: 'demo', factId: 'f1', count: 1 }]);
+    // A Date would pass the scalar check with zero own enumerable fields
+    // and ship as `usage_window: {}` — the plain-object guard drops it (r2
+    // T1.5 minor 3).
+    const d = formatOkfBundle(dumpOf([dateWin], []));
+    expect(d.droppedUsageWindow).toEqual([{ entityId: 'demo', factId: 'f1', count: 1 }]);
+    expect(factFile(d.files)).not.toContain('usage_window');
   });
 
   it('null / undefined windows stay absent with ZERO diagnostic (ruling Q2)', () => {

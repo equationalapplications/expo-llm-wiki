@@ -116,15 +116,12 @@ but it runs when entries are written or parsed, never on a repository read:
 `last_verified_by` are stored columns, and a row written by a non-engine
 writer can carry values that disagree with the entries in the list.
 Nothing is stripped at read time. Exports re-emit the stored `verified`
-list verbatim **except** for the #519 export filter (scoped to
-`verified` — a stored `sources` or `usage_window` entry that the writer
-rejects still fails the export; tracked in
-[#522](https://github.com/equationalapplications/expo-llm-wiki/issues/522)):
+list verbatim **except** for the #519 export filter:
 an element that violates the OKF element contract (a `null`, primitive, or
 array entry) or is nested past the §2.6 one-level bound is omitted from
 that row's exported `verified` list, and the export keeps going. The drop
 is reported **unconditionally** through the `droppedVerified` field on the
-`formatOkfBundle` return (`{ files, droppedVerified, droppedNonFinite }`; 1-for-1 with the
+`formatOkfBundle` return (`{ files, droppedVerified, droppedNonFinite, droppedSources, droppedUsageWindow }`; 1-for-1 with the
 emissions, `[]` when nothing dropped) and through
 `okf_verified_corrupt_dropped` (see the table above) **when the export
 call carries your `onDiagnostic` handler** — the formatter has no engine
@@ -135,6 +132,14 @@ diagnostic but still returns the receipt:
 const { files, droppedVerified } = formatOkfBundle(dump, { onDiagnostic });
 // droppedVerified: [{ entityId, factId | taskId, count }, …] — same handler as engine options
 ```
+
+The #522 sibling columns carry the same export-continue contract:
+`okf_sources` entries that violate the entry contract are dropped
+per-element (valid entries stay — `okf_sources_corrupt_dropped` +
+`droppedSources`), and a corrupt `usage_window` value is omitted whole,
+never a half-window (`okf_usage_window_corrupt_dropped` +
+`droppedUsageWindow`; `count: 1`) — see the table rows above. The v1
+profile emits neither key, so nothing is dropped or reported there.
 
 `okf_nonfinite_row_field_omitted` (#521) is the sibling export-continue path
 for **numeric** row fields: a non-finite `priority`/`access_count` (reachable

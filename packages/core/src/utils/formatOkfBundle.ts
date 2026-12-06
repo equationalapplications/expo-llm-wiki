@@ -596,6 +596,7 @@ function exportSanitizedSiblingColumns(
     !!v &&
     typeof v === 'object' &&
     !Array.isArray(v) &&
+    (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null) &&
     typeof (v as { resource?: unknown }).resource === 'string' &&
     (v as { resource: string }).resource !== '';
   const sourcesProbe = (element: OkfSource): boolean => {
@@ -696,9 +697,14 @@ function exportSanitizedSiblingColumns(
     const rawWindow: unknown = (row as unknown as { okf_usage_window?: unknown }).okf_usage_window;
     let windowOmitted = false;
     if (rawWindow !== undefined && rawWindow !== null) {
+      const winProto = typeof rawWindow === 'object' ? Object.getPrototypeOf(rawWindow) : null;
       const corrupt =
         typeof rawWindow !== 'object' ||
         Array.isArray(rawWindow) ||
+        // PLAIN object only (r2 T1.5 minor 3): a Date/Map would pass the
+        // scalar check with zero own enumerable fields and ship as
+        // `usage_window: {}` — drop it instead.
+        (winProto !== Object.prototype && winProto !== null) ||
         !windowProbe(rawWindow as Record<string, unknown>);
       if (corrupt) {
         emitDrop(row, key, 'okf_usage_window_corrupt_dropped', 1, droppedUsageWindow);

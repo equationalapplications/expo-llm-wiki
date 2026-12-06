@@ -14,6 +14,8 @@ export {
   type OkfFormatProfile,
   type OkfVerifiedDropReceipt,
   type OkfNonFiniteDropReceipt,
+  type OkfSourcesDropReceipt,
+  type OkfUsageWindowDropReceipt,
 } from './utils/formatOkfBundle';
 export { parseOkfBundle, type OkfImportOptions } from './utils/parseOkfBundle';
 export { parseEmbedding } from './utils/embedding';
