@@ -3,6 +3,9 @@
 Status: Implemented
 Issue: equationalapplications/expo-llm-wiki#522
 Lane: okf sibling columns (the #519 hazard on `okf_verified`'s siblings)
+Plan/LEDGER: existed and were deleted by the cleanup commit (`654a6a10`) per
+`specs/README.md` (transient, deleted before the ready flip) — the folder
+carries only `spec.md` post-cleanup, matching the `521` precedent.
 
 ## Problem
 
@@ -176,8 +179,9 @@ replace the fix.
 - `pnpm --filter @equationalapplications/core-llm-wiki test` full suite green;
   also run the okf package suite if `packages/okf` is touched (target: not
   touched — the probes live core-side like #519/#520).
-- No core SOURCE changes outside `formatOkfBundle.ts` + types + tests
-  (benchmark-lane scope rule).
+- No core SOURCE changes outside `formatOkfBundle.ts`, `types.ts`,
+  `diagnostics.ts` (SEVERITY/messages for the new codes), `index.ts`
+  (receipt re-exports), and tests (benchmark-lane scope rule).
 - Docs: if diagnostics tables list `okf_verified_corrupt_dropped`, add the two
   new codes on one line each (docs-table single-line rule).
 
