@@ -807,6 +807,11 @@ describe('#521 writer/parser round-trip matrix', () => {
     ['NEL (U+0085)', 'a\u0085b'],
     ['line separator (U+2028)', 'a\u2028b'],
     ['paragraph separator (U+2029)', 'a\u2029b'],
+    // Degenerate forms (review fold, 2026-12-06): the hazard alone.
+    ['only apostrophe', "'"],
+    ['only double quote', '"'],
+    ['only backslash', '\\'],
+    ['empty string', ''],
   ];
 
   function expectRoundTrip(fm: Record<string, unknown>): void {
@@ -835,14 +840,14 @@ describe('#521 writer/parser round-trip matrix', () => {
   });
 
   it('round-trips every hazard character as a flow mapping KEY', () => {
-    const keys = [',', 'a,b', '{', '}', '[', ']', '#', ':', '"', "'", '\\', 'a b', '2026-01-01T00:00:00.000Z', 'null', 'true', '5'];
+    const keys = [',', 'a,b', '{', '}', '[', ']', '#', ':', '"', "'", '\\', 'a b', '2026-01-01T00:00:00.000Z', 'null', 'true', '5', 'a\x01b', 'a\nb', 'a '];
     for (const k of keys) {
       expectRoundTrip({ type: 'fact', meta: { [k]: 1, plain: 'x' } });
     }
   });
 
   it('round-trips every hazard character as a TOP-LEVEL key', () => {
-    const keys = ['a,b', 'a{b', 'a}b', 'a[b', 'a]b', 'a:b', 'a"b', "a'b", 'a\\b', 'a b', '2026-01-01T00:00:00.000Z', 'null', 'true', '5'];
+    const keys = ['a,b', 'a{b', 'a}b', 'a[b', 'a]b', 'a:b', 'a"b', "a'b", 'a\\b', 'a b', '2026-01-01T00:00:00.000Z', 'null', 'true', '5', 'a\x01b', 'a\nb'];
     for (const k of keys) {
       expectRoundTrip({ type: 'fact', [k]: 1 });
     }

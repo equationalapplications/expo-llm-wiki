@@ -1,6 +1,6 @@
 # Spec: okf writer-side quoting — every emitted shape parses back (#521)
 
-Status: Draft
+Status: Implemented
 Issue: equationalapplications/expo-llm-wiki#521
 Branch: fix/okf-writer-quoting
 Owner gate: merge held for Kurt VanDusen. Path ruled in-thread (msg 1578961135711948852):
