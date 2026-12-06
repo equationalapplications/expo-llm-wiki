@@ -1,3 +1,32 @@
+## [9.23.0](https://github.com/equationalapplications/expo-llm-wiki/compare/v9.22.2...v9.23.0) (2026-12-06)
+
+### Features
+
+* **core:** export-continue filters for okf_sources / okf_usage_window ([#522](https://github.com/equationalapplications/expo-llm-wiki/issues/522)) ([831d29a](https://github.com/equationalapplications/expo-llm-wiki/commit/831d29abd22afa718913519cf4bff4ac530f4dc6)), references [#519](https://github.com/equationalapplications/expo-llm-wiki/issues/519) [#527](https://github.com/equationalapplications/expo-llm-wiki/issues/527) [#519](https://github.com/equationalapplications/expo-llm-wiki/issues/519)
+
+### Bug Fixes
+
+* **core:** r1 T1.5 folds — writer-tolerated undefined window fields, spec Implemented, parser pin ([c949ed3](https://github.com/equationalapplications/expo-llm-wiki/commit/c949ed38db6c933dc151724b32d3b2b9f6d4eaec)), references [#521-family](https://github.com/equationalapplications/expo-llm-wiki/issues/521-family)
+* **core:** r2 T1.5 folds — stale docs prose, receipt re-exports, plain-object guard ([996a6cf](https://github.com/equationalapplications/expo-llm-wiki/commit/996a6cf5a0065d99890e7d805e9b433e6fd9010f)), references [#519](https://github.com/equationalapplications/expo-llm-wiki/issues/519) [#522](https://github.com/equationalapplications/expo-llm-wiki/issues/522) [#522](https://github.com/equationalapplications/expo-llm-wiki/issues/522)
+* **core:** T3 c1 folds — non-finite ownership, falsy guards, entry-window contract, spec sync ([ff7436e](https://github.com/equationalapplications/expo-llm-wiki/commit/ff7436e9415574954ec2844849ba6c65b96c73dc)), references [#521](https://github.com/equationalapplications/expo-llm-wiki/issues/521) [#519](https://github.com/equationalapplications/expo-llm-wiki/issues/519)
+* **core:** T4 c1 folds — __proto__ probe bypass, entry-window live branch, provenance + prose ([d83503d](https://github.com/equationalapplications/expo-llm-wiki/commit/d83503d83888728b9beb3944d79abd0d74f7b697)), references [#519](https://github.com/equationalapplications/expo-llm-wiki/issues/519)
+
+### Documentation
+
+* **specs:** [#522](https://github.com/equationalapplications/expo-llm-wiki/issues/522) owner rulings folded (Q1-Q4 + 2 contract checks); Status: Reviewed ([9041af9](https://github.com/equationalapplications/expo-llm-wiki/commit/9041af98ac5dfd1a5bfa1d733844df0fd300aab5)), references [#519](https://github.com/equationalapplications/expo-llm-wiki/issues/519) [#529](https://github.com/equationalapplications/expo-llm-wiki/issues/529)
+* **specs:** [#522](https://github.com/equationalapplications/expo-llm-wiki/issues/522) sibling-column export-abort spec (owner ruling carrier) ([80e72f8](https://github.com/equationalapplications/expo-llm-wiki/commit/80e72f870f7e550bfc40fd40bac24430c40d9a17)), references [#527](https://github.com/equationalapplications/expo-llm-wiki/issues/527) [519/#520](https://github.com/equationalapplications/expo-llm-wiki/issues/520)
+* **specs:** [#522](https://github.com/equationalapplications/expo-llm-wiki/issues/522) T3 delta residuals — Gates scope line, plan/ledger disposition recorded ([7efefb5](https://github.com/equationalapplications/expo-llm-wiki/commit/7efefb5265cd9300330f18f53b8c030220132ef4))
+
+### Miscellaneous Chores
+
+* **specs:** [#522](https://github.com/equationalapplications/expo-llm-wiki/issues/522) cleanup — delete transient plan/ledger per specs/README lifecycle ([654a6a1](https://github.com/equationalapplications/expo-llm-wiki/commit/654a6a1059ab69fef02a30bc7e6bb43d464db60f))
+
+### Tests
+
+* **core:** pin the [#527](https://github.com/equationalapplications/expo-llm-wiki/issues/527) by-design loud throw for non-finite root bundleMetadata ([2b6cfcf](https://github.com/equationalapplications/expo-llm-wiki/commit/2b6cfcfabbc6070a51e0a3ccd971437f4baeda94)), references [519/#522](https://github.com/equationalapplications/expo-llm-wiki/issues/522)
+* **core:** r3 follow-up — the parser pin exposed a wrong ground truth, spec corrected ([f5ef66f](https://github.com/equationalapplications/expo-llm-wiki/commit/f5ef66f9d14bc4512ea1338e5d01460bd6fc55c4))
+* **core:** r3 T1.5 fold — de-vacuous the parser silent-drop pin ([bbec072](https://github.com/equationalapplications/expo-llm-wiki/commit/bbec07274f42d2a33675f8d57406427888d1c84e))
+
 ## [9.22.2](https://github.com/equationalapplications/expo-llm-wiki/compare/v9.22.1...v9.22.2) (2026-12-06)
 
 ### Bug Fixes
