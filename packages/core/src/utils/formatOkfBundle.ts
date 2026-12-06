@@ -317,7 +317,10 @@ function wireProjectionV3(
   idToConceptPath: Map<string, string>,
 ): Partial<OkfFrontmatter> {
   const stored = f.lifecycle_status ?? 'stable';
-  const ended = Number.isFinite(dumpGeneratedAt) && f.valid_to != null && f.valid_to <= dumpGeneratedAt;
+  // !(v > T) rather than v <= T: NaN valid_to reads as ENDED, matching
+  // isLiveAt and the strip's NaN -> 0 fallback (review r9 m5). For finite
+  // values the two forms are identical.
+  const ended = Number.isFinite(dumpGeneratedAt) && f.valid_to != null && !(f.valid_to > dumpGeneratedAt);
   return {
     ...(f.superseded_by != null && idToConceptPath.has(f.superseded_by)
       ? { superseded_by: `/${idToConceptPath.get(f.superseded_by)}` }
@@ -578,8 +581,11 @@ function exportSanitizedVerified(
  * `deleted_at` falls back to epoch 0 (an absent tombstone re-imports as
  * live), mirroring the parser's own safe direction (present-but-unreadable
  * -> 0). The row's OWN `valid_to` is sign-aware (-Infinity/NaN -> 0,
- * +Infinity -> omitted — both non-inverting); `valid_from` +Infinity
- * (never-live) has no finite representation and THROWS on fact rows.
+ * +Infinity -> omitted — both non-inverting); the row's OWN `valid_from`
+ * is receipted: -Infinity/NaN -> 0, +Infinity -> MAX_SAFE_INTEGER
+ * (never-live for every real instant; residual disclosed), replacing the
+ * r8 throw which contradicted the #519 export-continues ruling
+ * (review r9 M1).
  * Nested keys and fields whose absence merely downgrades (resolved_at,
  * superseded_at, timestamps, and every task-row extra) are omitted, not
  * defaulted — a nested deleted_at is foreign data, not the row's tombstone
@@ -674,14 +680,19 @@ function stripNonFiniteNumerics(
           if (value !== Number.POSITIVE_INFINITY) out[key] = 0;
           else delete out[key];
         }
-        else if (isRoot && rowKind === 'fact' && key === 'valid_from' && value === Number.POSITIVE_INFINITY) {
-          // r8 T4-M2: +Infinity means NEVER-live (isLiveAt: from > t is true
-          // for every T) and the bundle has no finite representation for
-          // that — omission would re-import the fact as valid, an inversion.
-          // Like NaN in the r1 contract, fail explicitly with the key named.
-          throw new Error(
-            `serializeFrontmatter: valid_from +Infinity (never-live) has no finite representation and cannot be exported (key "valid_from")`,
-          );
+        else if (isRoot && rowKind === 'fact' && key === 'valid_from' && !Number.isFinite(value)) {
+          // r8 T4-M2 + r9 M1 (finite fallback over the r8 throw — the throw
+          // contradicted the #519 export-continues ruling and its error
+          // named no row):
+          // - +Infinity means NEVER-live (isLiveAt: from > t for every T).
+          //   MAX_SAFE_INTEGER preserves that for every real instant and
+          //   passes optionalEpoch on re-import; the residual (a host
+          //   comparing beyond 2^53-1) is disclosed here.
+          // - -Infinity / NaN downgrade to 0 (live since epoch 0 — exact
+          //   for every T >= 0 under asOf too, review r9 m1).
+          // Both are receipted (droppedNonFinite + diagnostic), so nothing
+          // is silent.
+          out[key] = value === Number.POSITIVE_INFINITY ? Number.MAX_SAFE_INTEGER : 0;
         }
         else delete out[key];
         keys.push(path);

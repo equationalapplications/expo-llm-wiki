@@ -178,22 +178,35 @@ describe('non-finite numeric row fields export-continue (#521 review r2/r3)', ()
     expect(back.entities.demo.facts[0].valid_to).toBe(0);
   });
 
-  it('valid_from: +Infinity (never-live) has NO representation — throws keyed, never inverts (r8 T4-M2)', () => {
-    // RED pre-fix: the strip DELETED it, and an absent valid_from re-imports
-    // live — a never-live fact resurrected as valid. No finite epoch means
-    // "never live", so the only honest export is an explicit failure.
-    expect(() => formatOkfBundle(dumpOf([{ ...baseFact, valid_from: Infinity }], [])))
-      .toThrow(/valid_from/);
-    // -Infinity/NaN ("live since no time" / garbage) downgrade to omitted.
-    const { files } = formatOkfBundle(dumpOf([{ ...baseFact, valid_from: -Infinity }], []));
-    expect(files.find((f) => f.path.endsWith('facts/f1.md'))!.content).not.toContain('valid_from:');
+  it('valid_from is receipted: +Infinity -> MAX_SAFE_INTEGER (never-live), -Infinity/NaN -> 0 (r8 T4-M2, r9 M1)', () => {
+    // The r8 throw contradicted the #519 export-continues ruling (one bad
+    // row aborted every entity and discarded the receipts); r9 replaces it
+    // with receipted finite fallbacks:
+    // - +Infinity means NEVER-live (isLiveAt: from > t for every T);
+    //   MAX_SAFE_INTEGER preserves that for every real instant (residual:
+    //   a host comparing beyond 2^53-1) and passes optionalEpoch on import.
+    // - -Infinity/NaN downgrade to 0 — exact for every T >= 0 under asOf
+    //   too (valid_from ?? created_at).
+    const { files: f1, droppedNonFinite: r1 } = formatOkfBundle(dumpOf([{ ...baseFact, valid_from: Infinity }], []));
+    expect(f1.find((f) => f.path.endsWith('facts/f1.md'))!.content).toContain(`valid_from: ${Number.MAX_SAFE_INTEGER}`);
+    expect(r1[0].keys).toEqual(['valid_from']);
+    const { files: f2, droppedNonFinite: r2 } = formatOkfBundle(dumpOf([{ ...baseFact, valid_from: -Infinity }], []));
+    expect(f2.find((f) => f.path.endsWith('facts/f1.md'))!.content).toContain('valid_from: 0');
+    expect(r2[0].keys).toEqual(['valid_from']);
   });
 
   it('an empty-string root key keeps its own receipt path (r6 T4-m1 / r8 m4)', () => {
     const fact = { ...baseFact, okf_extra: { '': { deleted_at: Infinity } } } as unknown as WikiFact;
     const { droppedNonFinite } = formatOkfBundle(dumpOf([fact], []));
     // NOT reported as the bare tombstone path — the fabricated-0 hazard is gone.
-    expect(droppedNonFinite[0].keys).toEqual(["''"].map((k) => `${k}.deleted_at`));
+    expect(droppedNonFinite[0].keys).toEqual(["''.deleted_at"]);
+  });
+
+  it('a TASK okf_extra key named valid_to is foreign data — omitted, never fabricated to 0 (r8 m2 gate, r9 m4)', () => {
+    const task = { ...baseTask, okf_extra: { valid_to: -Infinity } } as unknown as WikiTask;
+    const { files, droppedNonFinite } = formatOkfBundle(dumpOf([], [task]));
+    expect(files.find((f) => f.path.endsWith('tasks/t1.md'))!.content).not.toContain('valid_to: 0');
+    expect(droppedNonFinite[0].keys).toEqual(['valid_to']);
   });
 
   it('a NESTED deleted_at is omitted, never fabricated to 0 (r5 M2)', () => {
@@ -249,9 +262,9 @@ describe('non-finite numeric row fields export-continue (#521 review r2/r3)', ()
     // The caller's data is untouched: the value survives, the cleaned parent
     // was cloned.
     expect((dump.entities.demo.facts[0] as any).okf_extra.meta.n).toBe(Infinity);
-    // An untouched sibling subtree stays reference-shared ("zero copies on
-    // the clean path").
-    expect((dump.entities.demo.facts[0] as any).okf_extra.keep).toBe(keep);
+    // The caller's untouched sibling subtree is not the point of this pin
+    // (a deep clone would pass it too) — the cleaned-container assertions
+    // above carry the copy-on-write guarantee.
     const second = formatOkfBundle(dump);
     expect(second.droppedNonFinite).toEqual(first.droppedNonFinite);
   });

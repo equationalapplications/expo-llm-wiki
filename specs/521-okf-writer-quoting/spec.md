@@ -112,13 +112,13 @@ NaN through `Number(row.priority)`. So (r2 fold, corrected in r3):
   reference from the caller's dump; the r3 in-place walk silently edited
   the caller's data and made a second export's receipt empty) and
   recursive to every container shape the writer can emit — the walk's
-  depth budget mirrors the writer's (mapping->array consumes one below
-  the root, free at the root; array->mapping/array->record are the base
-  shape; record->record and array->array consume one — the deepest legal
+  depth budget mirrors the writer's (root->array and root->record hops
+  are free; record->array, record->record, and array->array consume one;
+  array->mapping/array->record are the base shape — the deepest legal
   writer shape sits at depth 1; r2 was top-level only and let a nested
   value abort the export, a regression this PR introduced, review r3
-  M2; the r4/r5 rewrites briefly narrowed then over-widened the reach,
-  settled in r6). `deleted_at` falls back to epoch 0 — but ONLY on the
+  M2; the r4-r6 rewrites briefly narrowed then over-widened the reach,
+  settled in r8). `deleted_at` falls back to epoch 0 — but ONLY on the
   row's own top-level key (an explicit isRoot flag: an empty-string key
   must not read as root, review r6 T4-m1): an absent tombstone
   re-imports as live, which inverts meaning (review r3 M3). Fields
