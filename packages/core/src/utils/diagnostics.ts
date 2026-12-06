@@ -69,6 +69,7 @@ export const SEVERITY: Record<WikiDiagnosticCode, WikiDiagnosticSeverity> = {
   derived_events_invalid: 'warn',
   okf_extra_invalid: 'warn',
   okf_verified_corrupt_dropped: 'warn',
+  okf_nonfinite_row_field_omitted: 'warn',
   okf_bundle_metadata_invalid: 'warn',
   source_store_source_too_large: 'warn',
   source_store_budget_exceeded: 'warn',
@@ -136,6 +137,7 @@ export const MESSAGE: Record<WikiDiagnosticCode, string> = {
   derived_events_invalid: 'Import met a malformed derived_events value and stored null.',
   okf_extra_invalid: 'Import met a malformed or oversized okf_extra value and stored null, or dropped a raw-block entry no parse could have produced.',
   okf_verified_corrupt_dropped: 'Append, import or export dropped okf_verified elements that violate the element contract (non-object, or on export nested too deeply); count aggregates the drop.',
+  okf_nonfinite_row_field_omitted: 'Export omitted a non-finite numeric row field (e.g. priority or access_count holding Infinity or NaN) instead of aborting the whole export; count aggregates the omissions.',
   okf_bundle_metadata_invalid: 'Import met a malformed or oversized bundle metadata record and treated it as absent, or dropped a raw-block entry no parse could have produced.',
   source_store_source_too_large: 'A source document exceeded the per-document size cap and was not stored.',
   source_store_budget_exceeded: 'Storing a source document would exceed the store UTF-16 code-unit budget and it was not stored.',
@@ -206,6 +208,10 @@ const warnedNonFunction = new WeakSet<object>();
 function copyDetail(detail: WikiDiagnosticDetail): WikiDiagnosticDetail {
   const copy: WikiDiagnosticDetail = { ...detail };
   if (detail.chunkIndexes) copy.chunkIndexes = detail.chunkIndexes.slice();
+  // The non-finite receipt's `keys` array rides BOTH the emitted diagnostic
+  // and the returned `droppedNonFinite` entry — a hook mutating the detail
+  // must not corrupt the receipt (CodeRabbit r3 m1).
+  if (detail.keys) copy.keys = detail.keys.slice();
   return copy;
 }
 

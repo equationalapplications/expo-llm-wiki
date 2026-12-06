@@ -303,8 +303,9 @@ function taskFrontmatterV2(t: WikiTask): OkfFrontmatter {
  * the caller holds the dump instant and the id→path map:
  * - `superseded_by` emits the `/`-rooted bundle path when the successor is
  *   in the dump; otherwise the stored value goes out verbatim.
- * - `ended` = `valid_to != null && valid_to <= dump.generatedAt` (a
- *   non-finite dump instant projects nothing). When `ended` and the stored
+ * - `ended` = `valid_to != null && !(valid_to > dump.generatedAt)` (a
+ *   non-finite dump instant projects nothing; a NaN valid_to reads as
+ *   ended, matching isLiveAt). When `ended` and the stored
  *   lifecycle is not `deprecated`, the wire carries `status: deprecated`
  *   with the stored value riding `x-llm-wiki-lifecycle`; otherwise the
  *   stored status goes out and no key is written. Import restores the
@@ -317,7 +318,10 @@ function wireProjectionV3(
   idToConceptPath: Map<string, string>,
 ): Partial<OkfFrontmatter> {
   const stored = f.lifecycle_status ?? 'stable';
-  const ended = Number.isFinite(dumpGeneratedAt) && f.valid_to != null && f.valid_to <= dumpGeneratedAt;
+  // !(v > T) rather than v <= T: NaN valid_to reads as ENDED, matching
+  // isLiveAt and the strip's NaN -> 0 fallback (review r9 m5). For finite
+  // values the two forms are identical.
+  const ended = Number.isFinite(dumpGeneratedAt) && f.valid_to != null && !(f.valid_to > dumpGeneratedAt);
   return {
     ...(f.superseded_by != null && idToConceptPath.has(f.superseded_by)
       ? { superseded_by: `/${idToConceptPath.get(f.superseded_by)}` }
@@ -558,10 +562,212 @@ function exportSanitizedVerified(
  * amendment); hosts that also want the hydrated diagnostic stream pass
  * `options.onDiagnostic`.
  */
+
+/**
+ * #521 review r2/r3 fold (T3 M1 / T4 B1/M1/M2/M3, convergent): a non-finite
+ * number in a row field — a foreign `priority: 1e999` persisted as REAL
+ * (better-sqlite3 stores ±Infinity; only NaN binds as NULL) or a legacy TEXT
+ * priority mapped through `Number(row.priority)` — used to abort the WHOLE
+ * export: serializeValue throws and nothing on the concept path catches.
+ * The #519 ruling is export-continues: strip the offending values, report
+ * unconditionally through the `droppedNonFinite` receipt (Rule 6 — the
+ * diagnostic stream alone is NOT unconditional, review r3 M1), and keep the
+ * row.
+ *
+ * Depth accounting mirrors the writer's budget (review r6 T4-m2/T3 nit1;
+ * corrected for the root->record exemption in r7 T4-M1 — see the block
+ * comment on stripNonFiniteNumerics for the full rules).
+ *
+ * Fallback policy: absence must never INVERT meaning. The row's OWN
+ * `deleted_at` falls back to epoch 0 (an absent tombstone re-imports as
+ * live), mirroring the parser's own safe direction (present-but-unreadable
+ * -> 0). The row's OWN `valid_to` is sign-aware (-Infinity/NaN -> 0,
+ * +Infinity -> omitted — both non-inverting); the row's OWN `valid_from`
+ * is receipted: -Infinity/NaN -> 0, +Infinity -> OKF_MAX_DATE_MS
+ * (never-live for every asOf < the sentinel; AT 8.64e15 the `<=`-inclusive
+ * asOf predicate reads the fact live), replacing the r8 throw
+ * which contradicted the #519 export-continues ruling (review r9 M1).
+ * Nested keys and fields whose absence merely downgrades (resolved_at,
+ * superseded_at, timestamps, and every task-row extra) are omitted, not
+ * defaulted — a nested deleted_at is foreign data, not the row's tombstone
+ * (review r5 M2). The input is never mutated: COPY-ON-WRITE (review r4 M1).
+ */
+const NONFINITE_FALLBACK: Record<string, number> = { deleted_at: 0 };
+/** r7/r10: never-live sentinel for a receipted `valid_from` fallback — the
+ *  ECMAScript Date maximum (8.64e15): never-live for every asOf < 8.64e15
+ *  the read APIs accept (AT the sentinel instant the `<=`-inclusive asOf
+ *  predicate reads the fact live — disclosed boundary, CodeRabbit round 4),
+ *  Date-safe (new Date(v) does not throw), passes optionalEpoch. */
+export const OKF_MAX_DATE_MS = 8_640_000_000_000_000;
+// r7 T4-M2 (RETRACTION of the r6 rejection — its citation was wrong):
+// factFrontmatterV2 DOES emit `valid_to: f.valid_to` (formatOkfBundle.ts
+// temporal block; v3 spreads V2), so the row column reaches the strip.
+// Sign-aware fallback, absence-must-not-invert:
+// - -Infinity / NaN ("ended at no time" / garbage) -> 0: still ended at
+//   every T. Omitting would re-import the fact OPEN — an inversion.
+// - +Infinity is semantically OPEN (valid at every T) — omit; absence is
+//   the same meaning, a downgrade, not an inversion.
+// The wire projection reads the raw value BEFORE the strip runs
+// (wireProjectionV3 in the caller), so `status: deprecated` still projects
+// from the real value and import restores the stored lifecycle.
+// Own-property check ONLY (review r4 M2): a plain-object lookup for a key
+// like `constructor` returns the inherited function, which would be assigned
+// into the frontmatter and abort the export in serializeValue.
+const hasNonFiniteFallback = (key: string): boolean =>
+  Object.prototype.hasOwnProperty.call(NONFINITE_FALLBACK, key);
+
+/**
+ * COPY-ON-WRITE (review r4 M1, convergent): nested containers arrive by
+ * reference from the caller's dump (okf_extra values, tags, source_pointer,
+ * derived_events) — mutating them would silently edit the caller's data and
+ * make a second export return an empty receipt. Every container is cloned on
+ * FIRST change instead; the caller's data is never edited. (Subtrees that
+ * need no change are shared, not copied.) Depth rules — the writer's own
+ * budget, mirrored (r6 T4-m2/T3 nit1; root->record exemption added r7
+ * T4-M1):
+ *   root->array      free (serializeFrontmatter calls serializeFlowSequence
+ *                    Value at depth 0)
+ *   root->record     free (serializeFlowMappingValue at depth 0)
+ *   record->array    +1   (serializeFlowMappingValue passes depth + 1)
+ *   record->record   +1   (same)
+ *   array->record    free (base shape: a mapping item rides the sequence's
+ *                    depth)
+ *   array->array     +1   (serializeFlowSequenceValue throws past one
+ *                    nested array)
+ * The deepest legal writer shape sits at depth 1 (root->record->array or
+ * root->array->array), so `depth < 2` covers every writer-emittable shape
+ * (and some the writer rejects — harmless over-walk) and the walk always
+ * terminates.
+ * Array indices in `keys` are the item's ORIGINAL position; within one array
+ * they are listed in descending order (the splice walk is backwards).
+ */
+function stripNonFiniteNumerics(
+  fm: OkfFrontmatter,
+  rowKind: 'fact' | 'task',
+): { fm: OkfFrontmatter; keys: string[] } {
+  const keys: string[] = [];
+  const walkRecord = (
+    obj: Record<string, unknown>,
+    prefix: string,
+    depth: number,
+    isRoot = false,
+  ): Record<string, unknown> => {
+    let out: Record<string, unknown> = obj;
+    let changed = false;
+    const ensure = (): void => {
+      if (!changed) {
+        out = { ...obj };
+        changed = true;
+      }
+    };
+    const setKey = (key: string, v: unknown): void => {
+      ensure();
+      out[key] = v;
+    };
+    for (const [key, value] of Object.entries(obj)) {
+      // An empty-string key must not melt into the prefix (review r6 T4-m1).
+      const shownKey = key === '' ? "''" : key;
+      const path = prefix ? `${prefix}.${shownKey}` : shownKey;
+      if (typeof value === 'number' && !Number.isFinite(value)) {
+        ensure();
+        // Root-only (review r5 M2): the tombstone rationale is the row's own
+        // column; a NESTED deleted_at is foreign data — omitted, not fabricated.
+        // isRoot is an explicit flag, never inferred from the prefix
+        // (review r6 T4-m1).
+        if (isRoot && hasNonFiniteFallback(key)) out[key] = NONFINITE_FALLBACK[key];
+        else if (isRoot && rowKind === 'fact' && key === 'valid_to') {
+          // Sign-aware (review r7 T4-M2): -Infinity/NaN -> 0 (still ended;
+          // the wire projection's !(v > T) reads NaN as ended too, r9 m5);
+          // +Infinity is semantically open -> omitted. Fact rows only — the
+          // valid_to column is fact-only, so a task okf_extra key of that
+          // name is foreign data and is omitted (review r8 m2).
+          if (value !== Number.POSITIVE_INFINITY) out[key] = 0;
+          else delete out[key];
+        }
+        else if (isRoot && rowKind === 'fact' && key === 'valid_from') {
+          // r8 T4-M2 + r9 M1 (finite fallback over the r8 throw — the throw
+          // contradicted the #519 export-continues ruling and its error
+          // named no row):
+          // - +Infinity means NEVER-live (isLiveAt: from > t for every T
+          //   strictly below the sentinel). OKF_MAX_DATE_MS preserves that
+          //   for every asOf < 8.64e15 and passes optionalEpoch on
+          //   re-import; the residual (asOf AT the sentinel — the
+          //   `<=`-inclusive predicate reads the fact live —, a host
+          //   comparing beyond it, or rendering the expanded-year form
+          //   +275760-09-13 via toISOString) is disclosed here.
+          // - -Infinity / NaN downgrade to 0 (live since epoch 0 — exact
+          //   for every T >= 0 under asOf too, review r9 m1).
+          // Both are receipted (droppedNonFinite + diagnostic), so nothing
+          // is silent.
+          out[key] = value === Number.POSITIVE_INFINITY ? OKF_MAX_DATE_MS : 0;
+        }
+        else delete out[key];
+        keys.push(path);
+      } else if (depth < 2 && Array.isArray(value)) {
+        // Depth rules: see the table on stripNonFiniteNumerics (r6 T4-m2/
+        // T3 nit1; root->record exemption r7 T4-M1).
+        const childDepth = isRoot ? depth : depth + 1;
+        const nestedArr = walkArray(value, path, childDepth);
+        if (nestedArr !== value) setKey(key, nestedArr);
+      } else if (depth < 2 && value !== null && typeof value === 'object') {
+        const nestedObj = walkRecord(value as Record<string, unknown>, path, isRoot ? depth : depth + 1);
+        if (nestedObj !== value) setKey(key, nestedObj);
+      }
+    }
+    return out;
+  };
+  const walkArray = (arr0: unknown[], prefix: string, depth: number): unknown[] => {
+    let arr = arr0;
+    let changed = false;
+    const ensure = (): void => {
+      if (!changed) {
+        arr = [...arr];
+        changed = true;
+      }
+    };
+    for (let i = arr.length - 1; i >= 0; i--) {
+      const item = arr[i];
+      if (typeof item === 'number' && !Number.isFinite(item)) {
+        ensure();
+        arr.splice(i, 1);
+        keys.push(`${prefix}[${i}]`);
+      } else if (depth < 2 && item !== null && typeof item === 'object') {
+        // A mapping item inside a sequence is the base shape — no budget
+        // consumed; a NESTED array consumes one (writer: serializeFlow-
+        // SequenceValue throws past one level of nested arrays).
+        const nested = Array.isArray(item)
+          ? walkArray(item, `${prefix}[${i}]`, depth + 1)
+          : walkRecord(item as Record<string, unknown>, `${prefix}[${i}]`, depth);
+        if (nested !== item) {
+          ensure();
+          arr[i] = nested;
+        }
+      }
+    }
+    return arr;
+  };
+  const out = walkRecord(fm as Record<string, unknown>, '', 0, true);
+  return { fm: out as OkfFrontmatter, keys };
+}
+
+/** One row's non-finite numeric omissions/fallbacks (`#521` review r3). */
+export interface OkfNonFiniteDropReceipt {
+  entityId: string;
+  /** Present when the row was a fact. */
+  factId?: string;
+  /** Present when the row was a task. */
+  taskId?: string;
+  /** Frontmatter key paths affected (dots for nested maps, `[i]` for array
+   *  items — original positions, descending within one array). */
+  keys: string[];
+  /** `keys.length`, matching the sibling `droppedVerified` shape. */
+  count: number;
+}
+
 export function formatOkfBundle(
   dump: MemoryDump,
   options?: FormatOkfBundleOptions,
-): { files: OkfFile[]; droppedVerified: OkfVerifiedDropReceipt[] } {
+): { files: OkfFile[]; droppedVerified: OkfVerifiedDropReceipt[]; droppedNonFinite: OkfNonFiniteDropReceipt[] } {
   const profile: OkfFormatProfile = options?.profile ?? DEFAULT_PROFILE;
   const isV3 = profile === 'llm-wiki/3';
   const okfVersion = profile === 'llm-wiki/1' ? '0.1' : profile === 'llm-wiki/2' ? '0.2' : '0.3';
@@ -596,6 +802,7 @@ export function formatOkfBundle(
   // warning once per offending entity instead of once per export.
   const diagnosticTarget: DiagnosticTarget = { onDiagnostic: options?.onDiagnostic };
   const droppedVerified: OkfVerifiedDropReceipt[] = [];
+  const droppedNonFinite: OkfNonFiniteDropReceipt[] = [];
 
   for (const [entityId, bundle] of Object.entries(dump.entities)) {
     const dir = sanitizeForFilename(entityId);
@@ -646,18 +853,41 @@ export function formatOkfBundle(
       const factPath = `entities/${dir}/facts/${factIdToFilename.get(f.id)!}.md`;
       const factBody = appendRelatedSection(f.body, relatedLinksFor(factPath, f.id));
       let content: string;
+      // okfExtraEmission only when v3 consumes it (review r3 m4: v1/v2 must
+      // not compute-and-discard it per row).
+      const factEmission = isV3 ? okfExtraEmission(f.okf_extra, FACT_MAPPED) : null;
+      const factFmBuilt = isV3
+        ? factFrontmatterV3(f, factEmission!, wireProjectionV3(f, dump.generatedAt, idToConceptPath))
+        : factFm(f);
+      const factStripped = stripNonFiniteNumerics(factFmBuilt, 'fact');
+      if (factStripped.keys.length > 0) {
+        // #519 ruling: export-continues. Reporting is unconditional via the
+        // droppedNonFinite receipt (Rule 6, review r3 M1); hosts that also
+        // want the hydrated stream pass onDiagnostic.
+        const receipt: OkfNonFiniteDropReceipt = { entityId, factId: f.id, keys: factStripped.keys, count: factStripped.keys.length };
+        droppedNonFinite.push(receipt);
+        emitDiagnostic(
+          diagnosticTarget,
+          {
+            code: 'okf_nonfinite_row_field_omitted',
+            operation: 'exportDump',
+            trigger: 'call',
+            entityId,
+            detail: { factId: f.id, keys: receipt.keys, count: receipt.keys.length },
+          },
+        );
+      }
       if (isV3) {
-        const emission = okfExtraEmission(f.okf_extra, FACT_MAPPED);
         content = buildConceptDocument(
-          factFrontmatterV3(f, emission, wireProjectionV3(f, dump.generatedAt, idToConceptPath)),
+          factStripped.fm,
           factBody,
           // §A7/§B8: the stored raw lines go out verbatim, after the builder's
           // keys; the option is omitted so an extras-free row keeps the exact
           // pre-v0.3 bytes.
-          emission.rawBlocks.length > 0 ? { rawBlocks: emission.rawBlocks } : undefined,
+          factEmission!.rawBlocks.length > 0 ? { rawBlocks: factEmission!.rawBlocks } : undefined,
         );
       } else {
-        content = buildConceptDocument(factFm(f), factBody);
+        content = buildConceptDocument(factStripped.fm, factBody);
       }
       files.push({ path: factPath, content });
     }
@@ -670,15 +900,31 @@ export function formatOkfBundle(
       const taskPath = `entities/${dir}/tasks/${sanitizeConceptId(t.id)}.md`;
       const taskBody = appendRelatedSection('', relatedLinksFor(taskPath, t.id));
       let content: string;
+      const taskEmission = isV3 ? okfExtraEmission(t.okf_extra, TASK_MAPPED) : null;
+      const taskFmBuilt = isV3 ? taskFrontmatterV3(t, taskEmission!) : taskFm(t);
+      const taskStripped = stripNonFiniteNumerics(taskFmBuilt, 'task');
+      if (taskStripped.keys.length > 0) {
+        const receipt: OkfNonFiniteDropReceipt = { entityId, taskId: t.id, keys: taskStripped.keys, count: taskStripped.keys.length };
+        droppedNonFinite.push(receipt);
+        emitDiagnostic(
+          diagnosticTarget,
+          {
+            code: 'okf_nonfinite_row_field_omitted',
+            operation: 'exportDump',
+            trigger: 'call',
+            entityId,
+            detail: { taskId: t.id, keys: receipt.keys, count: receipt.keys.length },
+          },
+        );
+      }
       if (isV3) {
-        const emission = okfExtraEmission(t.okf_extra, TASK_MAPPED);
         content = buildConceptDocument(
-          taskFrontmatterV3(t, emission),
+          taskStripped.fm,
           taskBody,
-          emission.rawBlocks.length > 0 ? { rawBlocks: emission.rawBlocks } : undefined,
+          taskEmission!.rawBlocks.length > 0 ? { rawBlocks: taskEmission!.rawBlocks } : undefined,
         );
       } else {
-        content = buildConceptDocument(taskFm(t), taskBody);
+        content = buildConceptDocument(taskStripped.fm, taskBody);
       }
       files.push({ path: taskPath, content });
     }
@@ -714,5 +960,5 @@ export function formatOkfBundle(
     ),
   });
 
-  return { files, droppedVerified };
+  return { files, droppedVerified, droppedNonFinite };
 }

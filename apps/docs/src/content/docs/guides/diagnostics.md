@@ -67,6 +67,7 @@ const wiki = createWiki(db, {
 | `source_pointer_invalid` | A dump import met a malformed source pointer value and stored a null pointer (OKF frontmatter reports malformed pointers differently: check `dropped_pointer_values` on the `parseOkfBundle` result) |
 | `okf_extra_invalid` (`warn`) | `importDump` met a malformed or oversized `okf_extra` and stored null, or dropped one raw-block entry no parse could have produced (`detail.factId` or `detail.taskId`, plus `detail.reason`: `not_object`, `too_large`, `not_serializable`, `raw_block_invalid` — ids and a slug, never the value). Unmapped OKF frontmatter keys report through `okf_parse_report.droppedValues` instead |
 | `okf_verified_corrupt_dropped` (`warn`) | `okf_verified` elements that violate the element contract were dropped instead of being persisted or exported — a non-object entry under the #510 plain-object rule, or (on export only) a plain object nested past the OKF §2.6 one-level bound: on `importDump` from a dump's fact or task row, on `write` when an append filters the caller's batch or rewrites stored history over corrupt elements, and on `formatOkfBundle` export (#519). On export the element is omitted from that row's wire `verified` list and the export keeps going (`operation: 'exportDump'`; `detail.factId` or `detail.taskId` names the row; `detail.count` aggregates; ids and a count, never the values). Accepted bounds: two concurrent appends on one corrupt row can double-report the same stored drops, and a drop appended inside a **host-owned transaction that later rolls back** stays delivered — the engine cannot see the host's rollback; only engine-owned transactions (e.g. `promoteDraft`) suppress delivery on rollback. On export the diagnostic is emitted by the `formatOkfBundle` call itself, not by `wiki.exportDump()` — hosts routing on `operation` should expect it outside the engine call (details in [Reading `okf_verified`](#reading-okf_verified-off-a-fact-or-task)) |
+| `okf_nonfinite_row_field_omitted` (`warn`) | A non-finite numeric row field (e.g. `priority` or `access_count` holding `Infinity`/`NaN` — reachable from a foreign bundle's `1e999` persisted as REAL, or a legacy TEXT priority mapped through `Number()`) was omitted from the exported frontmatter instead of aborting the whole export; `deleted_at` falls back to epoch 0 so a tombstone stays a tombstone (`detail.factId`/`detail.taskId` names the row; `detail.keys` names the paths; `detail.count` aggregates) |
 | `okf_bundle_metadata_invalid` (`warn`) | `importDump` met a malformed or oversized root-index metadata record and treated it as absent (a replace-mode import then deletes the stored key), or dropped one raw-block entry no parse could have produced (`detail.reason`; same slugs) |
 | `llm_usage` | Token usage per LLM call (requires `config.reportLlmUsage: true`) |
 | `read_budget` | How many facts a `tokenBudget` read packed |
@@ -121,7 +122,7 @@ an element that violates the OKF element contract (a `null`, primitive, or
 array entry) or is nested past the §2.6 one-level bound is omitted from
 that row's exported `verified` list, and the export keeps going. The drop
 is reported **unconditionally** through the `droppedVerified` field on the
-`formatOkfBundle` return (`{ files, droppedVerified }`; 1-for-1 with the
+`formatOkfBundle` return (`{ files, droppedVerified, droppedNonFinite }`; 1-for-1 with the
 emissions, `[]` when nothing dropped) and through
 `okf_verified_corrupt_dropped` (see the table above) **when the export
 call carries your `onDiagnostic` handler** — the formatter has no engine
@@ -132,6 +133,16 @@ diagnostic but still returns the receipt:
 const { files, droppedVerified } = formatOkfBundle(dump, { onDiagnostic });
 // droppedVerified: [{ entityId, factId | taskId, count }, …] — same handler as engine options
 ```
+
+`okf_nonfinite_row_field_omitted` (#521) is the sibling export-continue path
+for **numeric** row fields: a non-finite `priority`/`access_count` (reachable
+from a foreign `1e999` — SQLite stores ±Infinity as REAL — or a legacy TEXT
+priority mapped through `Number()`) is omitted from the exported frontmatter
+instead of throwing out of `serializeFrontmatter` and aborting the whole
+bundle. Reported the same way: unconditionally via `droppedNonFinite` on the
+return (`{ entityId, factId | taskId, keys, count }`), hydrated through
+`onDiagnostic` when passed. A non-finite `deleted_at` falls back to epoch 0
+(a tombstone stays a tombstone; an omitted key would re-import as live).
 
 One more export-time consequence: a dropped event is gone from the
 restored row's verification history, so a dropped `human:*` event can

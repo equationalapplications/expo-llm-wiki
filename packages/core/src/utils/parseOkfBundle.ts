@@ -625,7 +625,9 @@ function frontmatterToFact(
       frontmatter.last_accessed_at != null
         ? parseFrontmatterTimestamp(frontmatter.last_accessed_at, now)
         : null,
-    access_count: typeof frontmatter.access_count === 'number' ? frontmatter.access_count : 0,
+    access_count: typeof frontmatter.access_count === 'number' && Number.isFinite(frontmatter.access_count)
+      ? frontmatter.access_count
+      : 0,
     deleted_at:
       frontmatter.deleted_at != null ? parseFrontmatterTimestamp(frontmatter.deleted_at, 0) : null,
     okf_type: frontmatter.type,
@@ -793,7 +795,9 @@ function frontmatterToTask(
     entity_id: entityId,
     description: typeof frontmatter.title === 'string' ? frontmatter.title : '',
     status: executionState,
-    priority: typeof frontmatter.priority === 'number' ? frontmatter.priority : 0,
+    priority: typeof frontmatter.priority === 'number' && Number.isFinite(frontmatter.priority)
+      ? frontmatter.priority
+      : 0,
     created_at,
     updated_at,
     resolved_at:

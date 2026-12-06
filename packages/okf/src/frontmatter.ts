@@ -17,7 +17,18 @@ function isIso8601Timestamp(value: string): boolean {
 function needsQuoting(value: string): boolean {
   if (value !== value.trim()) return true;
   if (/[\n\r\t]/.test(value)) return true;
+  // #521: control characters (remaining C0, DEL, the full C1 range, NEL,
+  // U+2028/2029, U+FFFE/FFFF) must not ride raw in a scalar — strict YAML
+  // consumers treat NEL as a line break and the rest as non-printable.
+  // Quoting routes them through quoteString's \xNN / \N / \L / \P / \uXXXX
+  // escapes, all decoded by the parser.
+  if (/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\u0080-\u009F\u2028\u2029\uFFFE\uFFFF]/.test(value)) return true;
   if (isIso8601Timestamp(value)) return false;
+  // #521 (review T3-r1 M1 / T4-r1 M1): a value the parser's node-start scan
+  // would reject as an anchor/alias (`Notes - *draft*`, `Sales, &Marketing`)
+  // must be quoted — quoting shields it from the scan, exactly as for
+  // comment `#`. Mid-scalar `&`/`*` without a node boundary stays data.
+  if (hasNodeStartAnchorOrAlias(value)) return true;
 
   // Quote strings that YAML could otherwise parse as collections/indicators.
   if (/^[-?:]\s/.test(value)) return true;
@@ -35,7 +46,17 @@ function quoteString(value: string): string {
     .replace(/"/g, '\\"')
     .replace(/\n/g, '\\n')
     .replace(/\r/g, '\\r')
-    .replace(/\t/g, '\\t');
+    .replace(/\t/g, '\\t')
+    // YAML line-break characters beyond \n: escaped in the same forms the
+    // parser decodes (CT #231 interop with the Rust write path).
+    .replace(/\u0085/g, '\\N')
+    .replace(/\u2028/g, '\\L')
+    .replace(/\u2029/g, '\\P')
+    // Full C1 range (minus the line-break family above) + U+FFFE/FFFF:
+    // \uXXXX 4-hex, the form the parser decodes from the Rust write path.
+    .replace(/[\u0080-\u009F\uFFFE\uFFFF]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
+    // Remaining C0 controls + DEL: \xNN, decoded by the parser.
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, '0')}`);
   return `"${escaped}"`;
 }
 
@@ -59,12 +80,21 @@ function serializeKey(key: string): string {
   return key;
 }
 
-function serializeValue(value: unknown): string {
+function serializeValue(value: unknown, keyHint?: string): string {
   if (value === null) return 'null';
   if (typeof value === 'boolean') return String(value);
-  if (typeof value === 'number') return String(value);
+  if (typeof value === 'number') {
+    // #521: a non-finite number would serialize as a bare `NaN`/`Infinity`
+    // literal, which the parser reads back as a STRING — a silent type
+    // change. Fail explicitly instead (issue #521 round-trip contract).
+    if (!Number.isFinite(value)) {
+      const where = keyHint ? ` (key "${keyHint}")` : '';
+      throw new Error(`serializeFrontmatter: non-finite number cannot be represented${where} (value: ${String(value)})`);
+    }
+    return String(value);
+  }
   if (typeof value === 'string') return serializeScalarString(value);
-  if (Array.isArray(value)) return serializeFlowSequenceValue(value);
+  if (Array.isArray(value)) return serializeFlowSequenceValue(value, 0, keyHint);
   if (typeof value === 'object') return serializeFlowMappingValue(value as Record<string, OkfFrontmatterValue>);
   throw new Error(`Unsupported frontmatter value type: ${typeof value}`);
 }
@@ -83,11 +113,28 @@ function serializeValue(value: unknown): string {
  * which key it's under.
  */
 function needsFlowQuoting(value: string): boolean {
-  return needsQuoting(value) || /[,{}[\]/:]/.test(value);
+  return needsQuoting(value) || /[,{}[\]/:'"\\]/.test(value);
 }
 
 function serializeFlowScalarString(value: string): string {
   return needsFlowQuoting(value) ? quoteString(value) : value;
+}
+
+/**
+ * Quote a flow-MAPPING KEY. Keys ride the same span scan as values inside
+ * `splitFlowEntries`, so a key holding `, { } [ ]` breaks entry splitting and
+ * a key holding `'`, `"`, or `\` mid-token breaks the quote-span scan — each
+ * must be quoted (issue #521). On top of that, the same rules as the
+ * top-level `serializeKey` apply (whitespace, `needsQuoting`, ISO timestamp).
+ * `/` is deliberately NOT in the flow-key set: an unquoted `/` in a key is
+ * inert to both the entry splitter and the span scan, and quoting it would
+ * change bytes for existing hazard-free keys (byte-stability contract).
+ */
+function serializeFlowKey(key: string): string {
+  if (/[,{}[\]:'"\\]/.test(key) || /\s/.test(key) || needsQuoting(key) || isIso8601Timestamp(key)) {
+    return quoteString(key);
+  }
+  return key;
 }
 
 /** Emit a plain object as an inline flow mapping `{ k: v, k: v }`. At most one
@@ -99,17 +146,17 @@ function serializeFlowMappingValue(obj: Record<string, OkfFrontmatterValue>, dep
   const parts = entries.map(([k, v]) => {
     let rendered: string;
     if (typeof v === 'string') rendered = serializeFlowScalarString(v);
-    else if (v === null || typeof v === 'boolean' || typeof v === 'number') rendered = serializeValue(v);
+    else if (v === null || typeof v === 'boolean' || typeof v === 'number') rendered = serializeValue(v, k);
     else if (Array.isArray(v)) {
       if (depth >= 1) throw new Error(`serializeFlowMappingValue: nesting deeper than one level is not supported (key "${k}")`);
-      rendered = serializeFlowSequenceValue(v, depth + 1);
+      rendered = serializeFlowSequenceValue(v, depth + 1, k);
     } else if (typeof v === 'object') {
       if (depth >= 1) throw new Error(`serializeFlowMappingValue: nesting deeper than one level is not supported (key "${k}")`);
       rendered = serializeFlowMappingValue(v as Record<string, OkfFrontmatterValue>, depth + 1);
     } else {
       throw new Error(`serializeFlowMappingValue: unsupported value type for key "${k}"`);
     }
-    return `${serializeKey(k)}: ${rendered}`;
+    return `${serializeFlowKey(k)}: ${rendered}`;
   });
   return `{ ${parts.join(', ')} }`;
 }
@@ -121,18 +168,20 @@ function serializeFlowMappingValue(obj: Record<string, OkfFrontmatterValue>, dep
  *  `parameters` field in v0.2 §10 is a sequence of values, not a sequence
  *  of mappings, and recursing with the same depth would let a hostile
  *  `[[[[...]]]]` exhaust the JS stack. */
-function serializeFlowSequenceValue(arr: unknown[], depth = 0): string {
+function serializeFlowSequenceValue(arr: unknown[], depth = 0, keyHint?: string): string {
   if (arr.length === 0) return '[]';
   const parts = arr.map((item) => {
     if (typeof item === 'string') return serializeFlowScalarString(item);
-    if (item === null || typeof item === 'boolean' || typeof item === 'number') return serializeValue(item);
+    // A bare non-finite number item has no key of its own — the hint names
+    // the key the sequence sits under (review r2 m1/m3).
+    if (item === null || typeof item === 'boolean' || typeof item === 'number') return serializeValue(item, keyHint);
     if (item !== null && typeof item === 'object' && !Array.isArray(item)) {
       // Sequence item that is itself a mapping: same depth (base shape, not nesting).
       return serializeFlowMappingValue(item as Record<string, OkfFrontmatterValue>, depth);
     }
     if (Array.isArray(item)) {
       if (depth >= 1) throw new Error(`serializeFlowSequenceValue: nested array deeper than one level is not supported`);
-      return serializeFlowSequenceValue(item, depth + 1);
+      return serializeFlowSequenceValue(item, depth + 1, keyHint);
     }
     throw new Error('serializeFlowSequenceValue: unsupported item type');
   });
@@ -164,18 +213,18 @@ export function serializeFrontmatter(fm: OkfFrontmatter, options?: SerializeFron
         // items — the §A3 parser reads that form now, but the serializer
         // still emits the one-line flow form (T26 note; the old
         // "cannot round-trip" sentence is obsolete).
-        lines.push(`${serializeKey(key)}: ${serializeFlowSequenceValue(value as unknown[])}`);
+        lines.push(`${serializeKey(key)}: ${serializeFlowSequenceValue(value as unknown[], 0, key)}`);
       } else {
         // Plain scalar array: existing v0.1 block-sequence form, unchanged.
         lines.push(`${serializeKey(key)}:`);
         for (const item of value as unknown[]) {
-          lines.push(`  - ${typeof item === 'string' ? serializeScalarString(item) : serializeValue(item)}`);
+          lines.push(`  - ${typeof item === 'string' ? serializeScalarString(item) : serializeValue(item, key)}`);
         }
       }
     } else if (value !== null && typeof value === 'object') {
       lines.push(`${serializeKey(key)}: ${serializeFlowMappingValue(value as Record<string, OkfFrontmatterValue>)}`);
     } else {
-      lines.push(`${serializeKey(key)}: ${serializeValue(value)}`);
+      lines.push(`${serializeKey(key)}: ${serializeValue(value, key)}`);
     }
   }
   // §A7: raw blocks go out verbatim (lines.join preserves their newlines),
@@ -1076,7 +1125,13 @@ export function parseFrontmatter(content: string): {
     frontmatter[key] = value;
     // §A3f: an inexact plain scalar keeps its parsed value AND its line —
     // re-serializing it would differ from the source text — with no issue.
-    if (valueText[0] !== '"' && valueText[0] !== "'" && serializeValue(value) !== valueText) {
+    // A non-finite number (e.g. a foreign `n: 1e999`) is exactness-checked
+    // WITHOUT calling serializeValue — throwing there would abort the whole
+    // import and break the "a foreign bundle never crashes the parse"
+    // contract (review T4-r1 B1). Inexact → raw handback, like any other
+    // lossy scalar.
+    const valueIsNonFinite = typeof value === 'number' && !Number.isFinite(value);
+    if (valueText[0] !== '"' && valueText[0] !== "'" && (valueIsNonFinite || serializeValue(value) !== valueText)) {
       raw[key] = line;
     }
     i = region.next;
