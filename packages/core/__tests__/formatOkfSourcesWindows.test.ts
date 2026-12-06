@@ -249,13 +249,10 @@ describe('#522 okf_usage_window whole-key omit (ruling Q2)', () => {
     expect(diagnostics).toEqual([]);
   });
 
-  it('a window with a NON-STRING from/to scalar... a numeric field is still a scalar — contract keeps scalar-valued extra fields', () => {
-    // The contract rejects non-scalar FIELDS; scalar extras (the index
-    // signature) ride along. A numeric `from` violates the YYYY-MM-DD
-    // string contract... but the writer wrote numbers before this lane for
-    // extras; the filter is the plain-object + scalar-field contract, not a
-    // date-format validator (that is parseOkfBundle's job). Pin the chosen
-    // boundary: scalar-valued fields are kept.
+  it('scalar-valued extra fields are kept — the contract rejects non-scalar FIELDS, not scalar extras', () => {
+    // The index-signature extras ride along; the filter is the
+    // plain-object + scalar-field contract, not a date-format validator
+    // (that is parseOkfBundle's job).
     const fact = {
       ...baseFact,
       okf_usage_window: { from: '2026-01-01', to: '2026-01-02', note: 7 },
@@ -263,6 +260,46 @@ describe('#522 okf_usage_window whole-key omit (ruling Q2)', () => {
     const { files, droppedUsageWindow } = formatOkfBundle(dumpOf([fact], []));
     expect(factFile(files)).toContain('usage_window');
     expect(droppedUsageWindow).toEqual([]);
+  });
+
+  it('a window with an undefined field is writer-tolerated, not corrupt — exported as-is, no receipt (r1 T1.5 MAJOR 1)', () => {
+    // frontmatter.ts:144 filters `v !== undefined`, so the writer emits
+    // `{ from: 2026-01-01 }` for this shape pre-#522; the filter must not
+    // regress it.
+    const fact = {
+      ...baseFact,
+      okf_usage_window: { from: '2026-01-01', to: undefined },
+    } as unknown as WikiFact;
+    const diagnostics: WikiDiagnostic[] = [];
+    const { files, droppedUsageWindow } = formatOkfBundle(dumpOf([fact], []), {
+      onDiagnostic: (d) => diagnostics.push(d),
+    });
+    expect(factFile(files)).toContain('usage_window');
+    expect(factFile(files)).toContain('2026-01-01');
+    expect(droppedUsageWindow).toEqual([]);
+    expect(diagnostics).toEqual([]);
+  });
+
+  it('the PARSER silent drop of junk inside a source entry is unchanged (spec pin; 526 probe P7)', () => {
+    const { files } = formatOkfBundle(
+      dumpOf([{ ...baseFact, okf_sources: [{ resource: 'r1' }] }] as WikiFact[], []),
+    );
+    const hostile = files.map((f) =>
+      f.path.endsWith('facts/f1.md')
+        ? {
+            ...f,
+            content: f.content.replace(
+              'sources: [{resource: r1}]',
+              'sources:\n  - resource: r1\n    usage_window:\n      from:\n        deep: x\n      to: 2026-01-02',
+            ),
+          }
+        : f,
+    );
+    const back = parseOkfBundle('demo', hostile);
+    const f = back.entities.demo.facts[0] as any;
+    // The parser keeps the entry by its resource rule and silently drops
+    // the nested junk — a RECORDED disposition, untouched by this lane.
+    expect(f.okf_sources).toEqual([{ resource: 'r1' }]);
   });
 });
 

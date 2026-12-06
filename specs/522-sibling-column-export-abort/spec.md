@@ -1,6 +1,6 @@
 # Spec — #522: `okf_sources` / `okf_usage_window` can abort the whole bundle export
 
-Status: Reviewed
+Status: Implemented
 Issue: equationalapplications/expo-llm-wiki#522
 Lane: okf sibling columns (the #519 hazard on `okf_verified`'s siblings)
 

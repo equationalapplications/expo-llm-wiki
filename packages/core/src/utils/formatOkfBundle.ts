@@ -617,10 +617,14 @@ function exportSanitizedSiblingColumns(
     }
   };
   const windowProbe = (window: Record<string, unknown>): boolean => {
-    // Q2 contract check FIRST: every field must be a scalar. The P8 shape
-    // (`from: { deep: x }`) serializes fine at two levels — the writer
-    // probe alone would pass it, and a half-typed window must not ship.
-    if (!Object.values(window).every(isScalar)) return false;
+    // Q2 contract check FIRST: every field must be a scalar — or ABSENT:
+    // the writer skips `undefined` fields (frontmatter.ts:144 filters
+    // `v !== undefined`), so `{ from: '2026-01-01', to: undefined }` is a
+    // writer-tolerated shape, not a corrupt one (r1 T1.5 MAJOR 1). The P8
+    // shape (`from: { deep: x }`) serializes fine at two levels — the
+    // writer probe alone would pass it, and a half-typed window must not
+    // ship.
+    if (!Object.values(window).every((v) => v === undefined || isScalar(v))) return false;
     try {
       serializeFrontmatter({
         type: 'fact',
