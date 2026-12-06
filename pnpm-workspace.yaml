@@ -270,20 +270,19 @@ overrides:
   ws@>=7.0.0 <7.5.14: 7.5.14
   ws@>=8.0.0 <8.23.0: 8.23.0
   # Dependabot #211 (MEDIUM, GHSA-6jpm-p5cq-9q44): terser >=5.0.0 <5.51.3
-  # leaks input source code via sourcemap sourcesContent. Fixed 5.51.3 /
-  # 5.51.4 (both published 2026-11-20, 15.7 days old — clears the 14-day
-  # gate); adopting the newest mature in-range 5.51.4. Reach: build tooling
-  # only (metro-minify-terser ^5.15.0 for the RN bundler, vite's optional
-  # minifier peer) — never shipped; `pnpm audit --prod` emits nothing.
-  # Retirement check: a routine regen CANNOT prove the parents floated past
-  # (pnpm matches ^5.15.0 against the override itself). To retire: temporarily
-  # remove BOTH selectors, regen, and confirm metro-minify-terser resolves
-  # terser past 5.51.4 on its own. The exact selector is a DEFENSIVE guard,
-  # not a verified need: every current parent declares a range spec
-  # (metro-minify-terser ^5.15.0, @rollup/plugin-terser's range spec, vite's
-  # optional peer ^5.16.0), so the range selector alone covers the tree
-  # today. It exists for the case a regen resolves an EXACT-pinned 5.51.2
-  # parent spec, which a range selector cannot replace (undici precedent,
-  # entry above); it covers 5.51.2 only. Drop both together.
+  # leaks input source code via sourcemap sourcesContent. Fixed in 5.51.3
+  # (2026-11-20T08:40Z) and 5.51.4 (2026-11-20T18:14Z — 15.2 days old at the
+  # fix commit, clearing the 14-day gate); adopting the newest mature
+  # in-range 5.51.4. Reach: build tooling only (metro-minify-terser ^5.15.0
+  # for the RN bundler, @rollup/plugin-terser via workbox-build, vite's
+  # optional minifier peer) — never shipped; `pnpm audit --prod` emits
+  # nothing. Retirement check: a routine regen CANNOT prove the parents
+  # floated past (pnpm matches ^5.15.0 against the override itself). To
+  # retire: temporarily remove this selector, regen, and confirm the tree
+  # resolves terser >= 5.51.3 (the first patched version) on its own.
+  # An exact 'terser@5.51.2' companion selector was tried and REMOVED
+  # (T4 Fable cycle-1 review): pnpm 10.33.2 matches overrides by semver
+  # intersection, so the range selector already covers exact-pinned parent
+  # specs — probe-verified 2026-12-05 (exact 'terser: "5.51.2"' dep +
+  # range-only override resolved 5.51.4).
   'terser@>=5.0.0 <5.51.4': 5.51.4
-  'terser@5.51.2': 5.51.4
