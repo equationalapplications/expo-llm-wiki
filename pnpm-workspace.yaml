@@ -269,3 +269,20 @@ overrides:
   # 14-day gate 2026-11-26). Resolves in-range — no major forcing.
   ws@>=7.0.0 <7.5.14: 7.5.14
   ws@>=8.0.0 <8.23.0: 8.23.0
+  # Dependabot #211 (MEDIUM, GHSA-6jpm-p5cq-9q44): terser >=5.0.0 <5.51.3
+  # leaks input source code via sourcemap sourcesContent. Fixed in 5.51.3
+  # (2026-11-20T08:40Z) and 5.51.4 (2026-11-20T18:14Z — 15.2 days old at the
+  # fix commit, clearing the 14-day gate); adopting the newest mature
+  # in-range 5.51.4. Reach: build tooling only (metro-minify-terser ^5.15.0
+  # for the RN bundler, @rollup/plugin-terser via workbox-build, vite's
+  # optional minifier peer) — never shipped; `pnpm audit --prod` emits
+  # nothing. Retirement check: a routine regen CANNOT prove the parents
+  # floated past (pnpm matches ^5.15.0 against the override itself). To
+  # retire: temporarily remove this selector, regen, and confirm the tree
+  # resolves terser >= 5.51.3 (the first patched version) on its own.
+  # An exact 'terser@5.51.2' companion selector was tried and REMOVED
+  # (T4 Fable cycle-1 review): pnpm 10.33.2 matches overrides by semver
+  # intersection, so the range selector already covers exact-pinned parent
+  # specs — probe-verified 2026-12-05 (exact 'terser: "5.51.2"' dep +
+  # range-only override resolved 5.51.4).
+  'terser@>=5.0.0 <5.51.4': 5.51.4
