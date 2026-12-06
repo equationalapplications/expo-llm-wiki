@@ -294,17 +294,26 @@ describe('#522 okf_usage_window whole-key omit (ruling Q2)', () => {
     const { files } = formatOkfBundle(
       dumpOf([{ ...baseFact, okf_sources: [{ resource: 'r1' }] }] as WikiFact[], []),
     );
+    // The needle must exist EXACTLY as the writer emits it (r3 T1.5 MAJOR:
+    // flow collections are space-padded — `sources: [ { resource: r1 } ]` —
+    // and a replace against the unpadded guess matches nothing, making the
+    // pin vacuous).
+    const emitted = 'sources: [ { resource: r1 } ]';
+    const content = files.find((f) => f.path.endsWith('facts/f1.md'))!.content;
+    expect(content).toContain(emitted);
     const hostile = files.map((f) =>
       f.path.endsWith('facts/f1.md')
         ? {
             ...f,
             content: f.content.replace(
-              'sources: [{resource: r1}]',
+              emitted,
               'sources:\n  - resource: r1\n    usage_window:\n      from:\n        deep: x\n      to: 2026-01-02',
             ),
           }
         : f,
     );
+    // The injection must have LANDED (not a no-op replace).
+    expect(hostile.find((f) => f.path.endsWith('facts/f1.md'))!.content).not.toBe(content);
     const back = parseOkfBundle('demo', hostile);
     const f = back.entities.demo.facts[0] as any;
     // The parser keeps the entry by its resource rule and silently drops
