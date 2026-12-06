@@ -73,9 +73,20 @@ corrupt when it is not a plain object (`null`, primitives, arrays — the #519
 `[null, 42]` class: scalars never trip the writer throw, so the probe must be
 the plain-object contract, NOT "what makes `serializeFrontmatter` throw"),
 when it violates the entry contract (no non-empty string `resource` — the
-`parseSourcesFlexible` keep rule, okf-v03 §5.1/§11.2 rule 3), or when its
-structure exceeds the writer's depth budget. Valid entries stay; valid rows
-are never touched.
+`parseSourcesFlexible` keep rule, okf-v03 §5.1/§11.2 rule 3), when its
+structure exceeds the writer's depth budget, or when a nested per-entry
+`usage_window` violates the window contract (T3 c1 m3 — contract check 1
+holds inside entries). A non-finite LEAF is NOT corruption: the #521
+non-finite stripper owns values (field-level strip +
+`okf_nonfinite_row_field_omitted`, probed live on main —
+`sources[0].usage_count` was stripped, not the entry), so the probes run on
+a non-finite-neutralized clone (T3 c1 M1). Valid entries stay; valid rows
+are never touched. A bare valid object wraps to a one-element list (§11.2
+rule 2, mirroring the #519 verified normalizer) — DELIBERATE new wire
+output for hand-built dumps that previously emitted no `sources` key
+(T3 c1 m2, recorded here). Falsy scalar columns (`''`/`0`/`false`) were
+never emitted (truthiness gate) and stay absent with zero diagnostic
+(T3 c1 m1).
 
 ### Ruling Q2 — `okf_usage_window`: whole-key omit
 
@@ -137,9 +148,13 @@ replace the fix.
 ## Files touched
 
 - `packages/core/src/utils/formatOkfBundle.ts` — the two probes + receipt
-  plumbing (mirrors `exportSanitizedVerified` / `droppedVerified`).
-- `packages/core/src/types.ts` — receipt types (`droppedSources`,
-  `droppedUsageWindow`) and the two new `WikiDiagnosticCode` union members.
+  plumbing (mirrors `exportSanitizedVerified` / `droppedVerified`), the
+  receipt types (`OkfSourcesDropReceipt` / `OkfUsageWindowDropReceipt`,
+  aliases of the shared item shape — there is no named
+  `FormatOkfBundleResult` type; the return type is inline on
+  `formatOkfBundle`), re-exported from `packages/core/src/index.ts`.
+- `packages/core/src/types.ts` — the two new `WikiDiagnosticCode` union
+  members.
 - `packages/core/src/utils/diagnostics.ts` — `SEVERITY` map entry + message
   per new code (one line each, added cleanly).
 - `apps/docs/src/content/docs/guides/diagnostics.md` — one table row per new

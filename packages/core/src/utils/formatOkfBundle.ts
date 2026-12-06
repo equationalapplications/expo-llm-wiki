@@ -592,6 +592,39 @@ function exportSanitizedSiblingColumns(
 ): { facts: WikiFact[]; tasks: WikiTask[] } {
   const isScalar = (v: unknown): boolean =>
     v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean';
+  const Corrupt = Symbol('corrupt');
+  // Probe-neutralize non-finite leaves BEFORE the serialize probe (T3 c1
+  // M1): the #521 non-finite stripper owns non-finite VALUES (field-level
+  // strip + okf_nonfinite_row_field_omitted, probed live on main —
+  // `sources[0].usage_count` was stripped, not the entry), so a non-finite
+  // leaf must not read as depth-corruption here. Depth corruption survives
+  // the neutralization and still fails the probe. Depth-capped (writer
+  // budget is 2 levels; deeper than 4 is corrupt by any reading) and
+  // cycle-safe.
+  const probeView = (value: unknown, depth = 0): unknown | typeof Corrupt => {
+    if (depth > 4) return Corrupt;
+    if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+    if (value === null || typeof value !== 'object') return value;
+    if (Array.isArray(value)) {
+      const out: unknown[] = [];
+      for (const item of value) {
+        const v = probeView(item, depth + 1);
+        if (v === Corrupt) return Corrupt;
+        out.push(v);
+      }
+      return out;
+    }
+    if (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) {
+      return Corrupt;
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      const p = probeView(v, depth + 1);
+      if (p === Corrupt) return Corrupt;
+      if (p !== undefined) out[k] = p;
+    }
+    return out;
+  };
   const isValidSourceShape = (v: unknown): v is OkfSource =>
     !!v &&
     typeof v === 'object' &&
@@ -600,39 +633,65 @@ function exportSanitizedSiblingColumns(
     typeof (v as { resource?: unknown }).resource === 'string' &&
     (v as { resource: string }).resource !== '';
   const sourcesProbe = (element: OkfSource): boolean => {
+    const view = probeView(element);
+    if (view === Corrupt) return false;
     try {
       // The probe frontmatter is a real writer call on a minimal fact —
       // same probe discipline as `exportSanitizedVerified` (the catch is
       // deliberately TOTAL: any writer exception marks the entry
-      // unexportable; err on the side of keeping the export alive).
+      // unexportable; err on the side of keeping the export alive). The
+      // view is the non-finite-neutralized clone: a non-finite leaf is the
+      // #521 stripper's ownership (field-level strip + receipt downstream),
+      // not depth corruption (T3 c1 M1).
       serializeFrontmatter({
         type: 'fact',
         id: 'probe',
         title: 'probe',
         timestamp: '1970-01-01T00:00:00.000Z',
-        sources: [element],
+        sources: [view as OkfSource],
       });
       return true;
     } catch {
       return false;
     }
   };
+  // Contract check 1 applied INSIDE source entries too (T3 c1 m3): a
+  // nested `usage_window` follows the same window contract — plain object,
+  // scalar (or absent) fields. A sequence-valued field must not ship as a
+  // typed lie just because it serializes.
+  const entryWindowOk = (element: OkfSource): boolean => {
+    const window = (element as { usage_window?: unknown }).usage_window;
+    if (window === undefined) return true;
+    if (window === null) return true;
+    if (
+      typeof window !== 'object' ||
+      Array.isArray(window) ||
+      Object.getPrototypeOf(window) !== Object.prototype && Object.getPrototypeOf(window) !== null
+    ) {
+      return false;
+    }
+    return Object.values(window as Record<string, unknown>).every(
+      (v) => v === undefined || isScalar(v),
+    );
+  };
   const windowProbe = (window: Record<string, unknown>): boolean => {
     // Q2 contract check FIRST: every field must be a scalar — or ABSENT:
-    // the writer skips `undefined` fields (frontmatter.ts:144 filters
-    // `v !== undefined`), so `{ from: '2026-01-01', to: undefined }` is a
-    // writer-tolerated shape, not a corrupt one (r1 T1.5 MAJOR 1). The P8
-    // shape (`from: { deep: x }`) serializes fine at two levels — the
+    // the writer skips `undefined` fields (the entry filter in
+    // serializeFlowMappingValue), so `{ from: '2026-01-01', to: undefined }`
+    // is a writer-tolerated shape, not a corrupt one (r1 T1.5 MAJOR 1). The
+    // P8 shape (`from: { deep: x }`) serializes fine at two levels — the
     // writer probe alone would pass it, and a half-typed window must not
     // ship.
     if (!Object.values(window).every((v) => v === undefined || isScalar(v))) return false;
+    const view = probeView(window);
+    if (view === Corrupt) return false;
     try {
       serializeFrontmatter({
         type: 'fact',
         id: 'probe',
         title: 'probe',
         timestamp: '1970-01-01T00:00:00.000Z',
-        usage_window: window as unknown as OkfFrontmatterValue,
+        usage_window: view as unknown as OkfFrontmatterValue,
       });
       return true;
     } catch {
@@ -669,8 +728,12 @@ function exportSanitizedSiblingColumns(
     let changed = false;
     let sources: OkfSource[] | undefined;
     // --- okf_sources (per-element, Q1) ---
+    // Truthiness guard (T3 c1 m1): the builders gate on truthiness, so a
+    // falsy scalar ('' | 0 | false) was NEVER on the wire — absent, zero
+    // diagnostic ("nothing dropped ⇒ nothing reported"). `[]` is truthy and
+    // flows through with no drops.
     const rawSources: unknown = (row as unknown as { okf_sources?: unknown }).okf_sources;
-    if (rawSources !== undefined && rawSources !== null) {
+    if (rawSources) {
       let list: unknown[];
       let dropped = 0;
       if (Array.isArray(rawSources)) {
@@ -682,7 +745,8 @@ function exportSanitizedSiblingColumns(
         dropped = 1; // a bare scalar is one dropped entry
       }
       const kept = list.filter(
-        (entry): entry is OkfSource => isValidSourceShape(entry) && sourcesProbe(entry),
+        (entry): entry is OkfSource =>
+          isValidSourceShape(entry) && entryWindowOk(entry) && sourcesProbe(entry),
       );
       dropped += list.length - kept.length;
       if (dropped > 0) {
@@ -694,9 +758,10 @@ function exportSanitizedSiblingColumns(
       sources = kept;
     }
     // --- okf_usage_window (whole-key omit, Q2) ---
+    // Same truthiness guard: falsy scalars were never emitted.
     const rawWindow: unknown = (row as unknown as { okf_usage_window?: unknown }).okf_usage_window;
     let windowOmitted = false;
-    if (rawWindow !== undefined && rawWindow !== null) {
+    if (rawWindow) {
       const winProto = typeof rawWindow === 'object' ? Object.getPrototypeOf(rawWindow) : null;
       const corrupt =
         typeof rawWindow !== 'object' ||

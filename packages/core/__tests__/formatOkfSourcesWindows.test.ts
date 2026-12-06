@@ -290,7 +290,7 @@ describe('#522 okf_usage_window whole-key omit (ruling Q2)', () => {
     expect(diagnostics).toEqual([]);
   });
 
-  it('the PARSER silent drop of junk inside a source entry is unchanged (spec pin; 526 probe P7)', () => {
+  it('the parser REJECTS an over-nested sources value wholesale — no junk rides through parseOkfBundle (spec pin; corrected r3)', () => {
     const { files } = formatOkfBundle(
       dumpOf([{ ...baseFact, okf_sources: [{ resource: 'r1' }] }] as WikiFact[], []),
     );
@@ -323,6 +323,65 @@ describe('#522 okf_usage_window whole-key omit (ruling Q2)', () => {
     // The writer-side filter is still required: verbatim importDump
     // bypasses the parser entirely.
     expect(f.okf_sources).toEqual([]);
+  });
+});
+
+describe('#522 T3 c1 folds (Opus cycle 1)', () => {
+  it('M1: a non-finite field inside a source entry is the #521 stripper\'s ownership — entry kept, field stripped, nonfinite receipt', () => {
+    // Pre-branch main probed live: `sources[0].usage_count` was stripped and
+    // the entry survived with an okf_nonfinite_row_field_omitted receipt.
+    // The depth filter must not reclassify that as corrupt_dropped.
+    const fact = {
+      ...baseFact,
+      okf_sources: [{ resource: 'r1', usage_count: Infinity }, { resource: 'r2' }],
+    } as unknown as WikiFact;
+    const { files, droppedSources, droppedNonFinite } = formatOkfBundle(dumpOf([fact], []));
+    const content = factFile(files);
+    expect(content).toContain('r1'); // the entry SURVIVES
+    expect(content).toContain('r2');
+    expect(content).not.toContain('usage_count'); // the VALUE is the stripper's
+    expect(droppedSources).toEqual([]); // not corrupt
+    expect(droppedNonFinite.map((r) => r.keys)).toEqual([['sources[0].usage_count']]);
+  });
+
+  it('M1: a non-finite field inside the window keeps the window (field stripped, nonfinite receipt)', () => {
+    const fact = {
+      ...baseFact,
+      okf_usage_window: { from: '2026-01-01', to: '2026-01-31', note: NaN },
+    } as unknown as WikiFact;
+    const { files, droppedUsageWindow, droppedNonFinite } = formatOkfBundle(dumpOf([fact], []));
+    const content = factFile(files);
+    expect(content).toContain('usage_window');
+    expect(content).toContain('2026-01-31');
+    expect(content).not.toContain('note');
+    expect(droppedUsageWindow).toEqual([]);
+    expect(droppedNonFinite.map((r) => r.keys)).toEqual([['usage_window.note']]);
+  });
+
+  it('m1: falsy scalar columns were never emitted — absent, zero diagnostic, zero receipt', () => {
+    const emptyStr = { ...baseFact, okf_usage_window: '' } as unknown as WikiFact;
+    const zero = { ...baseFact, okf_sources: 0 } as unknown as WikiFact;
+    const diagnostics: WikiDiagnostic[] = [];
+    const a = formatOkfBundle(dumpOf([emptyStr], []), { onDiagnostic: (d) => diagnostics.push(d) });
+    expect(a.droppedUsageWindow).toEqual([]);
+    const b = formatOkfBundle(dumpOf([zero], []), { onDiagnostic: (d) => diagnostics.push(d) });
+    expect(b.droppedSources).toEqual([]);
+    expect(diagnostics).toEqual([]);
+  });
+
+  it('m3: an entry whose usage_window carries a sequence field is dropped — the window contract holds inside entries', () => {
+    const fact = {
+      ...baseFact,
+      okf_sources: [
+        { resource: 'bad', usage_window: { from: ['a'], to: 'b' } },
+        { resource: 'good' },
+      ],
+    } as unknown as WikiFact;
+    const { files, droppedSources } = formatOkfBundle(dumpOf([fact], []));
+    const content = factFile(files);
+    expect(content).not.toContain('bad');
+    expect(content).toContain('good');
+    expect(droppedSources).toEqual([{ entityId: 'demo', factId: 'f1', count: 1 }]);
   });
 });
 
