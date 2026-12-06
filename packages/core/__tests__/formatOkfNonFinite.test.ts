@@ -3,13 +3,19 @@ import { formatOkfBundle } from '../src/utils/formatOkfBundle';
 import { parseOkfBundle } from '../src/utils/parseOkfBundle';
 import type { MemoryDump, WikiDiagnostic, WikiFact, WikiTask } from '../src/types';
 
-// Review r2 fold (T3 M1 / T4 B1 — convergent, controller-verified): a
+// Review r2/r3 fold (T3 M1 / T4 B1 — convergent, controller-verified): a
 // non-finite numeric row field used to abort the WHOLE export
 // (serializeValue throws, nothing on the concept path catches). The #519
-// ruling is export-continues: omit the offending field + diagnostic, keep
-// the row. And the values ARE reachable from stored data — better-sqlite3
-// binds ±Infinity as REAL (only NaN -> NULL), and a legacy TEXT priority
-// maps to NaN through `Number(row.priority)`.
+// ruling is export-continue: omit the offending field + report
+// UNCONDITIONALLY (receipt), keep the row. The values ARE reachable from
+// stored data — better-sqlite3 binds ±Infinity as REAL (only NaN -> NULL,
+// probed live 2026-12-06), and a legacy TEXT priority maps to NaN through
+// `Number(row.priority)`.
+//
+// r3 additions: droppedNonFinite receipt (Rule 6 — hookless callers get the
+// signal), deleted_at fallback (a stripped tombstone would re-import LIVE),
+// nested coverage (this PR's throw made nested non-finite values abort the
+// export where main emitted a lossy literal), and v1/v2 profile parity.
 
 beforeEach(() => vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000));
 afterEach(() => vi.restoreAllMocks());
@@ -40,46 +46,84 @@ function dumpOf(facts: WikiFact[], tasks: WikiTask[]): MemoryDump {
   } as MemoryDump;
 }
 
-describe('non-finite numeric row fields export-continue (#521 review r2)', () => {
-  it('a task with priority: Infinity exports WITHOUT the priority key + one diagnostic (RED pre-fix: whole export threw)', () => {
+describe('non-finite numeric row fields export-continue (#521 review r2/r3)', () => {
+  it('a task with priority: Infinity exports WITHOUT the key + receipt + diagnostic', () => {
     const diagnostics: WikiDiagnostic[] = [];
-    const { files } = formatOkfBundle(dumpOf([], [{ ...baseTask, priority: Infinity }]), {
+    const { files, droppedNonFinite } = formatOkfBundle(dumpOf([], [{ ...baseTask, priority: Infinity }]), {
       onDiagnostic: (d) => diagnostics.push(d),
     });
     const task = files.find((f) => f.path.endsWith('tasks/t1.md'))!;
     expect(task.content).not.toContain('priority:');
-    expect(diagnostics.some((d) => d.code === 'okf_nonfinite_row_field_omitted')).toBe(true);
-    const diag = diagnostics.find((d) => d.code === 'okf_nonfinite_row_field_omitted')!;
-    expect(diag.detail.taskId).toBe('t1');
-    expect(diag.detail.count).toBe(1);
-    // ...and the row still round-trips as a task (export-continues, #519)
+    // Rule 6: the receipt is unconditional, the diagnostic names the keys.
+    expect(droppedNonFinite).toEqual([{ entityId: 'demo', taskId: 't1', keys: ['priority'] }]);
+    expect(diagnostics.length).toBe(1);
+    expect(diagnostics[0].code).toBe('okf_nonfinite_row_field_omitted');
+    expect(diagnostics[0].detail).toEqual({ taskId: 't1', keys: ['priority'], count: 1 });
     const back = parseOkfBundle('demo', files);
     expect(back.entities.demo.tasks[0].id).toBe('t1');
   });
 
-  it('a fact with access_count: NaN exports WITHOUT the key + diagnostic', () => {
-    const diagnostics: WikiDiagnostic[] = [];
-    const { files } = formatOkfBundle(dumpOf([{ ...baseFact, access_count: NaN }], []), {
-      onDiagnostic: (d) => diagnostics.push(d),
-    });
-    const fact = files.find((f) => f.path.endsWith('facts/f1.md'))!;
-    expect(fact.content).not.toContain('access_count:');
-    expect(diagnostics.some((d) => d.code === 'okf_nonfinite_row_field_omitted' && d.detail.factId === 'f1')).toBe(true);
+  it('a bare formatOkfBundle call (no hooks) still gets the droppedNonFinite receipt (r3 M1)', () => {
+    const { files, droppedNonFinite } = formatOkfBundle(dumpOf([], [{ ...baseTask, priority: -Infinity }]));
+    expect(files.find((f) => f.path.endsWith('tasks/t1.md'))!.content).not.toContain('priority:');
+    expect(droppedNonFinite).toEqual([{ entityId: 'demo', taskId: 't1', keys: ['priority'] }]);
   });
 
-  it('clean rows stay byte-identical — no diagnostic, no omission', () => {
+  it('a fact with access_count: NaN exports WITHOUT the key + receipt', () => {
     const diagnostics: WikiDiagnostic[] = [];
-    const { files } = formatOkfBundle(dumpOf([baseFact], [baseTask]), {
+    const { files, droppedNonFinite } = formatOkfBundle(dumpOf([{ ...baseFact, access_count: NaN }], []), {
+      onDiagnostic: (d) => diagnostics.push(d),
+    });
+    expect(files.find((f) => f.path.endsWith('facts/f1.md'))!.content).not.toContain('access_count:');
+    expect(droppedNonFinite).toEqual([{ entityId: 'demo', factId: 'f1', keys: ['access_count'] }]);
+    expect(diagnostics[0].detail.factId).toBe('f1');
+  });
+
+  it('a non-finite deleted_at falls back to epoch 0 — a tombstone stays a tombstone (r3 M3)', () => {
+    const { files, droppedNonFinite } = formatOkfBundle(dumpOf([], [{ ...baseTask, deleted_at: Infinity }]));
+    const task = files.find((f) => f.path.endsWith('tasks/t1.md'))!;
+    expect(task.content).toContain('deleted_at: 0');
+    expect(droppedNonFinite[0].keys).toEqual(['deleted_at']);
+    // Re-import: the row must still read as deleted.
+    const back = parseOkfBundle('demo', files);
+    expect(back.entities.demo.tasks[0].deleted_at).toBe(0);
+  });
+
+  it('nested non-finite values (v3 okf_extra) are stripped too — the export keeps going (r3 M2)', () => {
+    const fact = { ...baseFact, okf_extra: { n: 1e999 } } as unknown as WikiFact;
+    const diagnostics: WikiDiagnostic[] = [];
+    const { files, droppedNonFinite } = formatOkfBundle(dumpOf([fact], []), {
+      onDiagnostic: (d) => diagnostics.push(d),
+    });
+    const factFile = files.find((f) => f.path.endsWith('facts/f1.md'))!;
+    expect(factFile.content).not.toContain('1e999');
+    expect(droppedNonFinite[0].keys).toContain('n');
+    expect(diagnostics[0].detail.count).toBe(1);
+  });
+
+  it('v1/v2 profiles strip as well (r3 m6: the restructured branches are exercised)', () => {
+    for (const profile of ['llm-wiki/1', 'llm-wiki/2'] as const) {
+      const { files, droppedNonFinite } = formatOkfBundle(dumpOf([], [{ ...baseTask, priority: NaN }]), {
+        profile,
+      });
+      expect(files.find((f) => f.path.endsWith('tasks/t1.md'))!.content).not.toContain('priority:');
+      expect(droppedNonFinite).toEqual([{ entityId: 'demo', taskId: 't1', keys: ['priority'] }]);
+    }
+  });
+
+  it('clean rows stay byte-stable — no receipt, no diagnostic', () => {
+    const diagnostics: WikiDiagnostic[] = [];
+    const { files, droppedNonFinite } = formatOkfBundle(dumpOf([baseFact], [baseTask]), {
       onDiagnostic: (d) => diagnostics.push(d),
     });
     expect(diagnostics).toEqual([]);
+    expect(droppedNonFinite).toEqual([]);
     expect(files.find((f) => f.path.endsWith('tasks/t1.md'))!.content).toContain('priority: 1');
     expect(files.find((f) => f.path.endsWith('facts/f1.md'))!.content).toContain('access_count: 0');
   });
 
   it('parseOkfBundle clamps foreign non-finite numerics on mapped fields (T3 M1 fix at import)', () => {
     const files = formatOkfBundle(dumpOf([], [{ ...baseTask, priority: 1 }])).files;
-    // Foreign bundle hand-edited to a non-finite literal:
     const hostile = files.map((f) =>
       f.path.endsWith('tasks/t1.md')
         ? { ...f, content: f.content.replace('priority: 1', 'priority: 1e999') }

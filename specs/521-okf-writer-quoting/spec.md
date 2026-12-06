@@ -106,15 +106,27 @@ Consumer guard (review r2, T3 M1 / T4 B1, convergent — verified live):
 the throw CAN reach stored data. better-sqlite3 binds ±Infinity as REAL
 (only NaN becomes NULL — probed empirically 2026-12-06), a foreign
 `priority: 1e999` parses to Infinity, and a legacy TEXT priority maps to
-NaN through `Number(row.priority)`. So `formatOkfBundle` now strips
-non-finite numerics from row frontmatter (omit the key, one
-`okf_nonfinite_row_field_omitted` diagnostic per row) — the #519
-export-continues ruling — and `parseOkfBundle` clamps `priority` and
-`access_count` to 0 when non-finite (same guard style as the existing
-`optionalEpoch` finite check). In-memory non-finite values nested inside
-flow collections still parse to Infinity without a raw handback (main
-parity; no exactness check exists there) — a hand-built dump with such a
-value now hits the export strip instead of a lossy literal.
+NaN through `Number(row.priority)`. So (r2 fold, corrected in r3):
+- `formatOkfBundle` strips non-finite numerics from row frontmatter —
+  top-level keys AND one nested level (the writer's flow depth; the r2
+  top-level-only strip would have let a nested value abort the export,
+  a regression this PR introduced — review r3 M2). `deleted_at` falls
+  back to epoch 0 instead of being omitted: an absent tombstone
+  re-imports as live, which inverts meaning (review r3 M3).
+- Reporting is UNCONDITIONAL: a `droppedNonFinite` receipt rides the
+  `formatOkfBundle` return (`{ entityId, factId | taskId, keys, count }`)
+  alongside `droppedVerified`, 1-for-1 with the new
+  `okf_nonfinite_row_field_omitted` diagnostics (severity warn, keyed
+  paths) — Rule 6, review r3 M1.
+- `parseOkfBundle` clamps `priority` and `access_count` to 0 when
+  non-finite (same finite-guard style as the existing `optionalEpoch`
+  check). The other numeric frontmatter fields are already finite-safe on
+  import: `parseFrontmatterTimestamp` finite-checks before accepting, and
+  the v0.2/v0.3 optional keys ride `optionalEpoch` (verified at the r3
+  fold; T3 r3 m3 closed by that read).
+- In-memory non-finite values nested inside flow collections still parse
+  to Infinity without a raw handback (main parity; no exactness check
+  exists there) — such a dump now hits the export strip.
 
 Emissions for hazard-free shapes stay byte-identical to today (the quoting
 helpers fire only on the new hazard sets; `/` keys are deliberately exempt,

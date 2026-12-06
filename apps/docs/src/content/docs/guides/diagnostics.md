@@ -77,6 +77,7 @@ const wiki = createWiki(db, {
 | `event_created_at_restamped` | `importDump` re-dated events that would have sorted behind the librarian position or had an unusable `created_at`, or cleared an unusable `occurred_at` (`detail.count`, `detail.reason`) |
 | `source_store_source_too_large` | A source document exceeded the per-document size cap and was not stored |
 | `source_store_budget_exceeded` | Storing a source document would exceed the store UTF-16 code-unit budget and it was not stored |
+| `okf_nonfinite_row_field_omitted` (`warn`) | A non-finite numeric row field (e.g. `priority` or `access_count` holding `Infinity`/`NaN` — reachable from a foreign bundle's `1e999` persisted as REAL, or a legacy TEXT priority mapped through `Number()`) was omitted from the exported frontmatter instead of aborting the whole export; `deleted_at` falls back to epoch 0 so a tombstone stays a tombstone (`detail.factId`/`detail.taskId` names the row; `detail.keys` names the paths; `detail.count` aggregates) |
 | `source_store_hash_mismatch` | A source document text did not match its recorded hash and was not stored |
 | `source_store_duplicate_hash` | A source document duplicated the hash of one already stored and was not stored |
 | `source_store_text_not_storable` | A source document text could not be stored as given |
@@ -121,7 +122,7 @@ an element that violates the OKF element contract (a `null`, primitive, or
 array entry) or is nested past the §2.6 one-level bound is omitted from
 that row's exported `verified` list, and the export keeps going. The drop
 is reported **unconditionally** through the `droppedVerified` field on the
-`formatOkfBundle` return (`{ files, droppedVerified }`; 1-for-1 with the
+`formatOkfBundle` return (`{ files, droppedVerified, droppedNonFinite }`; 1-for-1 with the
 emissions, `[]` when nothing dropped) and through
 `okf_verified_corrupt_dropped` (see the table above) **when the export
 call carries your `onDiagnostic` handler** — the formatter has no engine
@@ -132,6 +133,16 @@ diagnostic but still returns the receipt:
 const { files, droppedVerified } = formatOkfBundle(dump, { onDiagnostic });
 // droppedVerified: [{ entityId, factId | taskId, count }, …] — same handler as engine options
 ```
+
+`okf_nonfinite_row_field_omitted` (#521) is the sibling export-continue path
+for **numeric** row fields: a non-finite `priority`/`access_count` (reachable
+from a foreign `1e999` — SQLite stores ±Infinity as REAL — or a legacy TEXT
+priority mapped through `Number()`) is omitted from the exported frontmatter
+instead of throwing out of `serializeFrontmatter` and aborting the whole
+bundle. Reported the same way: unconditionally via `droppedNonFinite` on the
+return (`{ entityId, factId | taskId, keys, count }`), hydrated through
+`onDiagnostic` when passed. A non-finite `deleted_at` falls back to epoch 0
+(a tombstone stays a tombstone; an omitted key would re-import as live).
 
 One more export-time consequence: a dropped event is gone from the
 restored row's verification history, so a dropped `human:*` event can

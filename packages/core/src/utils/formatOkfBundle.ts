@@ -560,30 +560,72 @@ function exportSanitizedVerified(
  */
 
 /**
- * #521 review r2 (T3 M1 / T4 B1, convergent): a non-finite number in a row
- * field (a foreign `priority: 1e999` persisted as REAL — better-sqlite3
- * stores ±Infinity, only NaN binds as NULL — or a legacy TEXT priority
- * mapped through `Number(row.priority)`) used to abort the WHOLE export:
- * serializeValue throws and nothing on the concept path catches. The #519
- * ruling is export-continues: strip the offending keys and count them; the
- * caller emits one diagnostic per row. Clean frontmatter is returned
- * UNTOUCHED (same object, zero allocations on the hot path).
+ * #521 review r2/r3 fold (T3 M1 / T4 B1/M1/M2/M3, convergent): a non-finite
+ * number in a row field — a foreign `priority: 1e999` persisted as REAL
+ * (better-sqlite3 stores ±Infinity; only NaN binds as NULL) or a legacy TEXT
+ * priority mapped through `Number(row.priority)` — used to abort the WHOLE
+ * export: serializeValue throws and nothing on the concept path catches.
+ * The #519 ruling is export-continues: strip the offending values, report
+ * unconditionally through the `droppedNonFinite` receipt (Rule 6 — the
+ * diagnostic stream alone is NOT unconditional, review r3 M1), and keep the
+ * row. Walks top-level keys AND one nested level (the writer's flow depth;
+ * nested values would otherwise still throw, review r3 M2 — this PR
+ * introduced that regression; main emitted a lossy literal).
+ *
+ * Fallback policy: absence must never INVERT meaning. An absent `deleted_at`
+ * re-imports as live (parseOkfBundle reads absent as null), so a non-finite
+ * tombstone falls back to epoch 0 — still deleted — mirroring the parser's
+ * own safe direction (present-but-unreadable -> 0). Fields whose absence
+ * merely downgrades (resolved_at, timestamps) are omitted, not defaulted.
+ * The input is MUTATED in place; every caller passes a freshly built
+ * literal, so no shared state is touched.
  */
-function stripNonFiniteNumerics(fm: OkfFrontmatter): { fm: OkfFrontmatter; dropped: number } {
-  let dropped = 0;
-  for (const [key, value] of Object.entries(fm)) {
-    if (typeof value === 'number' && !Number.isFinite(value)) {
-      delete fm[key];
-      dropped++;
+const NONFINITE_FALLBACK: Record<string, number> = { deleted_at: 0 };
+
+function stripNonFiniteNumerics(fm: OkfFrontmatter): { fm: OkfFrontmatter; keys: string[] } {
+  const keys: string[] = [];
+  const walk = (obj: Record<string, unknown>, prefix: string, depth: number): void => {
+    for (const [key, value] of Object.entries(obj)) {
+      const path = prefix ? `${prefix}.${key}` : key;
+      if (typeof value === 'number' && !Number.isFinite(value)) {
+        const fallback = prefix === '' ? NONFINITE_FALLBACK[key] : undefined;
+        if (fallback !== undefined) obj[key] = fallback;
+        else delete obj[key];
+        keys.push(path);
+      } else if (depth < 2 && Array.isArray(value)) {
+        for (let i = value.length - 1; i >= 0; i--) {
+          const item = value[i];
+          if (typeof item === 'number' && !Number.isFinite(item)) {
+            value.splice(i, 1);
+            keys.push(`${path}[${i}]`);
+          } else if (item !== null && typeof item === 'object') {
+            walk(item as Record<string, unknown>, `${path}[${i}]`, depth + 1);
+          }
+        }
+      } else if (depth < 2 && value !== null && typeof value === 'object') {
+        walk(value as Record<string, unknown>, path, depth + 1);
+      }
     }
-  }
-  return { fm, dropped };
+  };
+  walk(fm as Record<string, unknown>, '', 0);
+  return { fm, keys };
+}
+
+/** One row's non-finite numeric omissions/fallbacks (`#521` review r3). */
+export interface OkfNonFiniteDropReceipt {
+  entityId: string;
+  /** Present when the row was a fact. */
+  factId?: string;
+  /** Present when the row was a task. */
+  taskId?: string;
+  /** Frontmatter key paths affected (dots for nested maps, `[i]` for array items). */
+  keys: string[];
 }
 
 export function formatOkfBundle(
   dump: MemoryDump,
   options?: FormatOkfBundleOptions,
-): { files: OkfFile[]; droppedVerified: OkfVerifiedDropReceipt[] } {
+): { files: OkfFile[]; droppedVerified: OkfVerifiedDropReceipt[]; droppedNonFinite: OkfNonFiniteDropReceipt[] } {
   const profile: OkfFormatProfile = options?.profile ?? DEFAULT_PROFILE;
   const isV3 = profile === 'llm-wiki/3';
   const okfVersion = profile === 'llm-wiki/1' ? '0.1' : profile === 'llm-wiki/2' ? '0.2' : '0.3';
@@ -618,6 +660,7 @@ export function formatOkfBundle(
   // warning once per offending entity instead of once per export.
   const diagnosticTarget: DiagnosticTarget = { onDiagnostic: options?.onDiagnostic };
   const droppedVerified: OkfVerifiedDropReceipt[] = [];
+  const droppedNonFinite: OkfNonFiniteDropReceipt[] = [];
 
   for (const [entityId, bundle] of Object.entries(dump.entities)) {
     const dir = sanitizeForFilename(entityId);
@@ -668,14 +711,19 @@ export function formatOkfBundle(
       const factPath = `entities/${dir}/facts/${factIdToFilename.get(f.id)!}.md`;
       const factBody = appendRelatedSection(f.body, relatedLinksFor(factPath, f.id));
       let content: string;
-      // One okfExtraEmission per row (it carries the rawBlocks handback).
-      const emission = okfExtraEmission(f.okf_extra, FACT_MAPPED);
+      // okfExtraEmission only when v3 consumes it (review r3 m4: v1/v2 must
+      // not compute-and-discard it per row).
+      const factEmission = isV3 ? okfExtraEmission(f.okf_extra, FACT_MAPPED) : null;
       const factFmBuilt = isV3
-        ? factFrontmatterV3(f, emission, wireProjectionV3(f, dump.generatedAt, idToConceptPath))
+        ? factFrontmatterV3(f, factEmission!, wireProjectionV3(f, dump.generatedAt, idToConceptPath))
         : factFm(f);
       const factStripped = stripNonFiniteNumerics(factFmBuilt);
-      if (factStripped.dropped > 0) {
-        // #519 ruling: export-continues, omission + unconditional diagnostic.
+      if (factStripped.keys.length > 0) {
+        // #519 ruling: export-continues. Reporting is unconditional via the
+        // droppedNonFinite receipt (Rule 6, review r3 M1); hosts that also
+        // want the hydrated stream pass onDiagnostic.
+        const receipt: OkfNonFiniteDropReceipt = { entityId, factId: f.id, keys: factStripped.keys };
+        droppedNonFinite.push(receipt);
         emitDiagnostic(
           diagnosticTarget,
           {
@@ -683,7 +731,7 @@ export function formatOkfBundle(
             operation: 'exportDump',
             trigger: 'call',
             entityId,
-            detail: { factId: f.id, count: factStripped.dropped },
+            detail: { factId: f.id, keys: receipt.keys, count: receipt.keys.length },
           },
         );
       }
@@ -694,7 +742,7 @@ export function formatOkfBundle(
           // §A7/§B8: the stored raw lines go out verbatim, after the builder's
           // keys; the option is omitted so an extras-free row keeps the exact
           // pre-v0.3 bytes.
-          emission.rawBlocks.length > 0 ? { rawBlocks: emission.rawBlocks } : undefined,
+          factEmission!.rawBlocks.length > 0 ? { rawBlocks: factEmission!.rawBlocks } : undefined,
         );
       } else {
         content = buildConceptDocument(factStripped.fm, factBody);
@@ -710,10 +758,12 @@ export function formatOkfBundle(
       const taskPath = `entities/${dir}/tasks/${sanitizeConceptId(t.id)}.md`;
       const taskBody = appendRelatedSection('', relatedLinksFor(taskPath, t.id));
       let content: string;
-      const taskEmission = okfExtraEmission(t.okf_extra, TASK_MAPPED);
-      const taskFmBuilt = isV3 ? taskFrontmatterV3(t, taskEmission) : taskFm(t);
+      const taskEmission = isV3 ? okfExtraEmission(t.okf_extra, TASK_MAPPED) : null;
+      const taskFmBuilt = isV3 ? taskFrontmatterV3(t, taskEmission!) : taskFm(t);
       const taskStripped = stripNonFiniteNumerics(taskFmBuilt);
-      if (taskStripped.dropped > 0) {
+      if (taskStripped.keys.length > 0) {
+        const receipt: OkfNonFiniteDropReceipt = { entityId, taskId: t.id, keys: taskStripped.keys };
+        droppedNonFinite.push(receipt);
         emitDiagnostic(
           diagnosticTarget,
           {
@@ -721,7 +771,7 @@ export function formatOkfBundle(
             operation: 'exportDump',
             trigger: 'call',
             entityId,
-            detail: { taskId: t.id, count: taskStripped.dropped },
+            detail: { taskId: t.id, keys: receipt.keys, count: receipt.keys.length },
           },
         );
       }
@@ -729,7 +779,7 @@ export function formatOkfBundle(
         content = buildConceptDocument(
           taskStripped.fm,
           taskBody,
-          taskEmission.rawBlocks.length > 0 ? { rawBlocks: taskEmission.rawBlocks } : undefined,
+          taskEmission!.rawBlocks.length > 0 ? { rawBlocks: taskEmission!.rawBlocks } : undefined,
         );
       } else {
         content = buildConceptDocument(taskStripped.fm, taskBody);
@@ -768,5 +818,5 @@ export function formatOkfBundle(
     ),
   });
 
-  return { files, droppedVerified };
+  return { files, droppedVerified, droppedNonFinite };
 }

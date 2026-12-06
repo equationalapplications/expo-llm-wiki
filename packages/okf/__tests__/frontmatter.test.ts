@@ -899,6 +899,8 @@ describe('#521 writer/parser round-trip matrix', () => {
     expect(() => serializeFrontmatter({ type: 'fact', n: -Infinity } as any)).toThrow(/non-finite/);
     // Keyed: the message names the offending key (review T4-r1 m2)
     expect(() => serializeFrontmatter({ type: 'fact', meta: { n: NaN } } as any)).toThrow(/key "n"/);
+    // Sequence items inherit the key they sit under (review T4-r3 m7)
+    expect(() => serializeFrontmatter({ type: 'fact', tags: [NaN] } as any)).toThrow(/key "tags"/);
   });
 
   it('a foreign non-finite scalar PARSES back — exactness handback, never a throw (review T4-r1 B1)', () => {

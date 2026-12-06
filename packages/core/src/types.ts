@@ -1133,6 +1133,8 @@ export interface WikiDiagnosticDetail {
   factId?: string;
   /** The task a diagnostic concerns (`okf_extra_invalid` on a task row). */
   taskId?: string;
+  /** Frontmatter key paths affected (`okf_nonfinite_row_field_omitted`). */
+  keys?: string[];
   sourceRef?: string;
   chunkIndex?: number;
   edgeType?: string;
