@@ -176,9 +176,19 @@ describe('non-finite numeric row fields export-continue (#521 review r2/r3)', ()
     const back = parseOkfBundle('demo', f1);
     expect(back.entities.demo.facts[0].id).toBe('f1');
     expect(back.entities.demo.facts[0].valid_to).toBe(0);
+
+    // NaN valid_to: the wire projection reads it as ENDED (r9 m5, r10 m2) —
+    // status: deprecated with the stored lifecycle rides the first export.
+    const nanFact = { ...baseFact, valid_to: NaN } as WikiFact;
+    const nanDiags: WikiDiagnostic[] = [];
+    const nanOut = formatOkfBundle(dumpOf([nanFact], []), { onDiagnostic: (d) => nanDiags.push(d) });
+    const nanFile = nanOut.files.find((f) => f.path.endsWith('facts/f1.md'))!;
+    expect(nanFile.content).toContain('status: deprecated');
+    expect(nanFile.content).toContain('x-llm-wiki-lifecycle: stable');
+    expect(nanFile.content).toContain('valid_to: 0');
   });
 
-  it('valid_from is receipted: +Infinity -> MAX_SAFE_INTEGER (never-live), -Infinity/NaN -> 0 (r8 T4-M2, r9 M1)', () => {
+  it('valid_from is receipted: +Infinity -> MAX_DATE_MS (never-live), -Infinity/NaN -> 0 (r8 T4-M2, r9 M1)', async () => {
     // The r8 throw contradicted the #519 export-continues ruling (one bad
     // row aborted every entity and discarded the receipts); r9 replaces it
     // with receipted finite fallbacks:
@@ -188,11 +198,20 @@ describe('non-finite numeric row fields export-continue (#521 review r2/r3)', ()
     // - -Infinity/NaN downgrade to 0 — exact for every T >= 0 under asOf
     //   too (valid_from ?? created_at).
     const { files: f1, droppedNonFinite: r1 } = formatOkfBundle(dumpOf([{ ...baseFact, valid_from: Infinity }], []));
-    expect(f1.find((f) => f.path.endsWith('facts/f1.md'))!.content).toContain(`valid_from: ${Number.MAX_SAFE_INTEGER}`);
+    expect(f1.find((f) => f.path.endsWith('facts/f1.md'))!.content).toContain('valid_from: 8640000000000000');
     expect(r1[0].keys).toEqual(['valid_from']);
     const { files: f2, droppedNonFinite: r2 } = formatOkfBundle(dumpOf([{ ...baseFact, valid_from: -Infinity }], []));
     expect(f2.find((f) => f.path.endsWith('facts/f1.md'))!.content).toContain('valid_from: 0');
     expect(r2[0].keys).toEqual(['valid_from']);
+    const { files: f3, droppedNonFinite: r3 } = formatOkfBundle(dumpOf([{ ...baseFact, valid_from: NaN }], []));
+    expect(f3.find((f) => f.path.endsWith('facts/f1.md'))!.content).toContain('valid_from: 0');
+    // Parse-back pins the never-live property: MAX_DATE_MS valid_from keeps
+    // the fact NOT live at every representable instant (r10 m3).
+    const back = parseOkfBundle('demo', f1);
+    expect(back.entities.demo.facts[0].valid_from).toBe(8_640_000_000_000_000);
+    const { isLiveAt } = await import('../src/utils/temporal');
+    expect(isLiveAt(back.entities.demo.facts[0] as any, 'current', Date.now())).toBe(false);
+    expect(isLiveAt(back.entities.demo.facts[0] as any, 'asOf', Date.now())).toBe(false);
   });
 
   it('an empty-string root key keeps its own receipt path (r6 T4-m1 / r8 m4)', () => {
@@ -254,8 +273,7 @@ describe('non-finite numeric row fields export-continue (#521 review r2/r3)', ()
   it('copy-on-write: a CLEANED nested container leaves the caller dump untouched (r4 M1, r6 m4)', () => {
     // The r3 in-place walk failed exactly here: meta is the caller's object
     // and n is non-finite — the assertion below can only pass copy-on-write.
-    const keep = { untouched: 'subtree' };
-    const fact = { ...baseFact, okf_extra: { meta: { n: Infinity }, keep } } as unknown as WikiFact;
+    const fact = { ...baseFact, okf_extra: { meta: { n: Infinity } } } as unknown as WikiFact;
     const dump = dumpOf([fact], []);
     const first = formatOkfBundle(dump);
     expect(first.droppedNonFinite[0].keys).toEqual(['meta.n']);

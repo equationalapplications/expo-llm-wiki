@@ -669,30 +669,28 @@ function stripNonFiniteNumerics(
         // (review r6 T4-m1).
         if (isRoot && hasNonFiniteFallback(key)) out[key] = NONFINITE_FALLBACK[key];
         else if (isRoot && rowKind === 'fact' && key === 'valid_to') {
-          // Sign-aware (review r7 T4-M2): -Infinity/NaN -> 0 (still ended);
+          // Sign-aware (review r7 T4-M2): -Infinity/NaN -> 0 (still ended;
+          // the wire projection's !(v > T) reads NaN as ended too, r9 m5);
           // +Infinity is semantically open -> omitted. Fact rows only — the
           // valid_to column is fact-only, so a task okf_extra key of that
-          // name is foreign data and is omitted (review r8 m2). NaN caveat
-          // (r8 m1): the wire projection reads the RAW value, and NaN <= T
-          // is false, so the file carries status: stable beside valid_to: 0
-          // — the lifecycle flips to deprecated on the next export after
-          // re-import.
+          // name is foreign data and is omitted (review r8 m2).
           if (value !== Number.POSITIVE_INFINITY) out[key] = 0;
           else delete out[key];
         }
-        else if (isRoot && rowKind === 'fact' && key === 'valid_from' && !Number.isFinite(value)) {
+        else if (isRoot && rowKind === 'fact' && key === 'valid_from') {
           // r8 T4-M2 + r9 M1 (finite fallback over the r8 throw — the throw
           // contradicted the #519 export-continues ruling and its error
           // named no row):
           // - +Infinity means NEVER-live (isLiveAt: from > t for every T).
-          //   MAX_SAFE_INTEGER preserves that for every real instant and
-          //   passes optionalEpoch on re-import; the residual (a host
-          //   comparing beyond 2^53-1) is disclosed here.
+          //   MAX_DATE_MS (8.64e15, the ECMAScript Date maximum — Date-safe
+          //   on any toISOString path) preserves that for every representable
+          //   instant and passes optionalEpoch on re-import; the residual (a
+          //   host comparing beyond it) is disclosed here.
           // - -Infinity / NaN downgrade to 0 (live since epoch 0 — exact
           //   for every T >= 0 under asOf too, review r9 m1).
           // Both are receipted (droppedNonFinite + diagnostic), so nothing
           // is silent.
-          out[key] = value === Number.POSITIVE_INFINITY ? Number.MAX_SAFE_INTEGER : 0;
+          out[key] = value === Number.POSITIVE_INFINITY ? 8_640_000_000_000_000 : 0;
         }
         else delete out[key];
         keys.push(path);

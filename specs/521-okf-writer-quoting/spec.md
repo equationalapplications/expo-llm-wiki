@@ -132,12 +132,15 @@ NaN through `Number(row.priority)`. So (r2 fold, corrected in r3):
   okf_extra key named valid_to is foreign data and is omitted; an
   okf_extra CARRIER key named valid_to on facts is filtered out by
   okfExtraEmission as a mapped key before the strip runs (probed live
-  2026-12-06). NaN caveat recorded: the wire projection reads the raw
-  value, so status reads stable beside valid_to: 0 until the next
-  export after re-import. `valid_from` +Infinity (never-live) has NO
-  finite representation — omission would resurrect the fact as valid —
-  so the strip throws keyed on fact rows instead (review r8 T4-M2;
-  explicit failure, the r1 contract).
+  2026-12-06). The wire projection reads raw values with
+  `!(valid_to > T)`, so a NaN valid_to projects `status: deprecated` on
+  the first export, aligned with isLiveAt and the strip (review r9 m5). `valid_from` is receipted on fact
+  rows (review r9 M1, superseding r8 T4-M2's throw — the throw
+  contradicted the #519 export-continues ruling and named no row):
+  -Infinity/NaN -> 0, +Infinity -> MAX_DATE_MS (8.64e15, the ECMAScript
+  Date maximum: never-live for every representable instant, Date-safe on
+  any toISOString path — the residual a host comparing beyond it is
+  disclosed in-code).
   The fallback lookup is own-property only — an okf_extra key named
   `constructor` must not inherit `Object.prototype.constructor` into the
   frontmatter (review r4 M2). One documented caveat: when a stored raw
