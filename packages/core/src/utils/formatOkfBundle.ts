@@ -581,34 +581,85 @@ function exportSanitizedVerified(
  * literal, so no shared state is touched.
  */
 const NONFINITE_FALLBACK: Record<string, number> = { deleted_at: 0 };
+// Own-property check ONLY (review r4 M2): a plain-object lookup for a key
+// like `constructor` returns the inherited function, which would be assigned
+// into the frontmatter and abort the export in serializeValue.
+const hasNonFiniteFallback = (key: string): boolean =>
+  Object.prototype.hasOwnProperty.call(NONFINITE_FALLBACK, key);
 
+/**
+ * COPY-ON-WRITE (review r4 M1, convergent): nested containers arrive by
+ * reference from the caller's dump (okf_extra values, tags, source_pointer,
+ * derived_events) — mutating them would silently edit the caller's data and
+ * make a second export return an empty receipt. Every container is cloned on
+ * FIRST change instead; untouched subtrees stay shared (zero copies on the
+ * clean path). Depth covers every container shape serializeFrontmatter can
+ * emit without an explicit depth throw (the walk may go two container levels
+ * beyond the root; deeper shapes throw in the writer regardless).
+ * Array indices in `keys` are the item's ORIGINAL position; within one array
+ * they are listed in descending order (the splice walk is backwards).
+ */
 function stripNonFiniteNumerics(fm: OkfFrontmatter): { fm: OkfFrontmatter; keys: string[] } {
   const keys: string[] = [];
-  const walk = (obj: Record<string, unknown>, prefix: string, depth: number): void => {
+  const walkRecord = (obj: Record<string, unknown>, prefix: string, depth: number): Record<string, unknown> => {
+    let out: Record<string, unknown> = obj;
+    let changed = false;
+    const ensure = (): void => {
+      if (!changed) {
+        out = { ...obj };
+        changed = true;
+      }
+    };
+    const setKey = (key: string, v: unknown): void => {
+      ensure();
+      out[key] = v;
+    };
     for (const [key, value] of Object.entries(obj)) {
       const path = prefix ? `${prefix}.${key}` : key;
       if (typeof value === 'number' && !Number.isFinite(value)) {
-        const fallback = prefix === '' ? NONFINITE_FALLBACK[key] : undefined;
-        if (fallback !== undefined) obj[key] = fallback;
-        else delete obj[key];
+        ensure();
+        if (hasNonFiniteFallback(key)) out[key] = NONFINITE_FALLBACK[key];
+        else delete out[key];
         keys.push(path);
       } else if (depth < 2 && Array.isArray(value)) {
-        for (let i = value.length - 1; i >= 0; i--) {
-          const item = value[i];
-          if (typeof item === 'number' && !Number.isFinite(item)) {
-            value.splice(i, 1);
-            keys.push(`${path}[${i}]`);
-          } else if (item !== null && typeof item === 'object') {
-            walk(item as Record<string, unknown>, `${path}[${i}]`, depth + 1);
-          }
-        }
+        const nestedArr = walkArray(value, path, depth + 1);
+        if (nestedArr !== value) setKey(key, nestedArr);
       } else if (depth < 2 && value !== null && typeof value === 'object') {
-        walk(value as Record<string, unknown>, path, depth + 1);
+        const nestedObj = walkRecord(value as Record<string, unknown>, path, depth + 1);
+        if (nestedObj !== value) setKey(key, nestedObj);
       }
     }
+    return out;
   };
-  walk(fm as Record<string, unknown>, '', 0);
-  return { fm, keys };
+  const walkArray = (arr0: unknown[], prefix: string, depth: number): unknown[] => {
+    let arr = arr0;
+    let changed = false;
+    const ensure = (): void => {
+      if (!changed) {
+        arr = [...arr];
+        changed = true;
+      }
+    };
+    for (let i = arr.length - 1; i >= 0; i--) {
+      const item = arr[i];
+      if (typeof item === 'number' && !Number.isFinite(item)) {
+        ensure();
+        arr.splice(i, 1);
+        keys.push(`${prefix}[${i}]`);
+      } else if (depth < 2 && item !== null && typeof item === 'object') {
+        const nested = Array.isArray(item)
+          ? walkArray(item, `${prefix}[${i}]`, depth + 1)
+          : walkRecord(item as Record<string, unknown>, `${prefix}[${i}]`, depth + 1);
+        if (nested !== item) {
+          ensure();
+          arr[i] = nested;
+        }
+      }
+    }
+    return arr;
+  };
+  const out = walkRecord(fm as Record<string, unknown>, '', 0);
+  return { fm: out as OkfFrontmatter, keys };
 }
 
 /** One row's non-finite numeric omissions/fallbacks (`#521` review r3). */
@@ -618,8 +669,11 @@ export interface OkfNonFiniteDropReceipt {
   factId?: string;
   /** Present when the row was a task. */
   taskId?: string;
-  /** Frontmatter key paths affected (dots for nested maps, `[i]` for array items). */
+  /** Frontmatter key paths affected (dots for nested maps, `[i]` for array
+   *  items — original positions, descending within one array). */
   keys: string[];
+  /** `keys.length`, matching the sibling `droppedVerified` shape. */
+  count: number;
 }
 
 export function formatOkfBundle(
@@ -722,7 +776,7 @@ export function formatOkfBundle(
         // #519 ruling: export-continues. Reporting is unconditional via the
         // droppedNonFinite receipt (Rule 6, review r3 M1); hosts that also
         // want the hydrated stream pass onDiagnostic.
-        const receipt: OkfNonFiniteDropReceipt = { entityId, factId: f.id, keys: factStripped.keys };
+        const receipt: OkfNonFiniteDropReceipt = { entityId, factId: f.id, keys: factStripped.keys, count: factStripped.keys.length };
         droppedNonFinite.push(receipt);
         emitDiagnostic(
           diagnosticTarget,
@@ -762,7 +816,7 @@ export function formatOkfBundle(
       const taskFmBuilt = isV3 ? taskFrontmatterV3(t, taskEmission!) : taskFm(t);
       const taskStripped = stripNonFiniteNumerics(taskFmBuilt);
       if (taskStripped.keys.length > 0) {
-        const receipt: OkfNonFiniteDropReceipt = { entityId, taskId: t.id, keys: taskStripped.keys };
+        const receipt: OkfNonFiniteDropReceipt = { entityId, taskId: t.id, keys: taskStripped.keys, count: taskStripped.keys.length };
         droppedNonFinite.push(receipt);
         emitDiagnostic(
           diagnosticTarget,

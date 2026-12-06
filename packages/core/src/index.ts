@@ -12,7 +12,7 @@ export {
   formatOkfBundle,
   type FormatOkfBundleOptions,
   type OkfFormatProfile,
-  type OkfVerifiedDropReceipt,
+  type OkfVerifiedDropReceipt, OkfNonFiniteDropReceipt,
 } from './utils/formatOkfBundle';
 export { parseOkfBundle, type OkfImportOptions } from './utils/parseOkfBundle';
 export { parseEmbedding } from './utils/embedding';

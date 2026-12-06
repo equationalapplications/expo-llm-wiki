@@ -55,7 +55,7 @@ describe('non-finite numeric row fields export-continue (#521 review r2/r3)', ()
     const task = files.find((f) => f.path.endsWith('tasks/t1.md'))!;
     expect(task.content).not.toContain('priority:');
     // Rule 6: the receipt is unconditional, the diagnostic names the keys.
-    expect(droppedNonFinite).toEqual([{ entityId: 'demo', taskId: 't1', keys: ['priority'] }]);
+    expect(droppedNonFinite).toEqual([{ entityId: 'demo', taskId: 't1', keys: ['priority'], count: 1 }]);
     expect(diagnostics.length).toBe(1);
     expect(diagnostics[0].code).toBe('okf_nonfinite_row_field_omitted');
     expect(diagnostics[0].detail).toEqual({ taskId: 't1', keys: ['priority'], count: 1 });
@@ -66,7 +66,7 @@ describe('non-finite numeric row fields export-continue (#521 review r2/r3)', ()
   it('a bare formatOkfBundle call (no hooks) still gets the droppedNonFinite receipt (r3 M1)', () => {
     const { files, droppedNonFinite } = formatOkfBundle(dumpOf([], [{ ...baseTask, priority: -Infinity }]));
     expect(files.find((f) => f.path.endsWith('tasks/t1.md'))!.content).not.toContain('priority:');
-    expect(droppedNonFinite).toEqual([{ entityId: 'demo', taskId: 't1', keys: ['priority'] }]);
+    expect(droppedNonFinite).toEqual([{ entityId: 'demo', taskId: 't1', keys: ['priority'], count: 1 }]);
   });
 
   it('a fact with access_count: NaN exports WITHOUT the key + receipt', () => {
@@ -75,7 +75,7 @@ describe('non-finite numeric row fields export-continue (#521 review r2/r3)', ()
       onDiagnostic: (d) => diagnostics.push(d),
     });
     expect(files.find((f) => f.path.endsWith('facts/f1.md'))!.content).not.toContain('access_count:');
-    expect(droppedNonFinite).toEqual([{ entityId: 'demo', factId: 'f1', keys: ['access_count'] }]);
+    expect(droppedNonFinite).toEqual([{ entityId: 'demo', factId: 'f1', keys: ['access_count'], count: 1 }]);
     expect(diagnostics[0].detail.factId).toBe('f1');
   });
 
@@ -107,7 +107,7 @@ describe('non-finite numeric row fields export-continue (#521 review r2/r3)', ()
         profile,
       });
       expect(files.find((f) => f.path.endsWith('tasks/t1.md'))!.content).not.toContain('priority:');
-      expect(droppedNonFinite).toEqual([{ entityId: 'demo', taskId: 't1', keys: ['priority'] }]);
+      expect(droppedNonFinite).toEqual([{ entityId: 'demo', taskId: 't1', keys: ['priority'], count: 1 }]);
     }
   });
 
@@ -120,6 +120,36 @@ describe('non-finite numeric row fields export-continue (#521 review r2/r3)', ()
     expect(droppedNonFinite).toEqual([]);
     expect(files.find((f) => f.path.endsWith('tasks/t1.md'))!.content).toContain('priority: 1');
     expect(files.find((f) => f.path.endsWith('facts/f1.md'))!.content).toContain('access_count: 0');
+  });
+
+  it('the strip is COPY-ON-WRITE — the caller dump is never mutated, receipt reproducible (r4 M1)', () => {
+    const task: WikiTask = { ...baseTask, okf_extra: { meta: { n: 1e999 }, tags: [1, NaN, 3] } } as unknown as WikiTask;
+    const dump = dumpOf([], [task]);
+    const before = structuredClone(dump);
+    const first = formatOkfBundle(dump);
+    expect(first.droppedNonFinite[0].keys).toEqual(['meta.n', 'tags[1]']);
+    expect(dump).toEqual(before);
+    // A second export of the SAME dump reproduces the receipt (r4 M1: the
+    // r3 in-place walk made it empty).
+    const second = formatOkfBundle(dump);
+    expect(second.droppedNonFinite).toEqual(first.droppedNonFinite);
+  });
+
+  it('an okf_extra key named like an Object prototype member cannot abort the export (r4 M2)', () => {
+    const fact = { ...baseFact, okf_extra: { constructor: Infinity } } as unknown as WikiFact;
+    const diagnostics: WikiDiagnostic[] = [];
+    const { files, droppedNonFinite } = formatOkfBundle(dumpOf([fact], []), {
+      onDiagnostic: (d) => diagnostics.push(d),
+    });
+    expect(files.find((f) => f.path.endsWith('facts/f1.md'))!.content).not.toContain('constructor:');
+    expect(droppedNonFinite[0].keys).toEqual(['constructor']);
+    expect(diagnostics[0].detail.count).toBe(1);
+  });
+
+  it('receipts carry count, matching the sibling droppedVerified shape (r4 M3)', () => {
+    const { droppedNonFinite } = formatOkfBundle(dumpOf([], [{ ...baseTask, priority: Infinity }]));
+    expect(droppedNonFinite[0].count).toBe(1);
+    expect(droppedNonFinite[0].keys).toEqual(['priority']);
   });
 
   it('parseOkfBundle clamps foreign non-finite numerics on mapped fields (T3 M1 fix at import)', () => {

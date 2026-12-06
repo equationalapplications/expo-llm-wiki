@@ -108,25 +108,43 @@ the throw CAN reach stored data. better-sqlite3 binds ±Infinity as REAL
 `priority: 1e999` parses to Infinity, and a legacy TEXT priority maps to
 NaN through `Number(row.priority)`. So (r2 fold, corrected in r3):
 - `formatOkfBundle` strips non-finite numerics from row frontmatter —
-  top-level keys AND one nested level (the writer's flow depth; the r2
-  top-level-only strip would have let a nested value abort the export,
-  a regression this PR introduced — review r3 M2). `deleted_at` falls
-  back to epoch 0 instead of being omitted: an absent tombstone
-  re-imports as live, which inverts meaning (review r3 M3).
+  COPY-ON-WRITE (review r4 M1, convergent: nested containers arrive by
+  reference from the caller's dump; the r3 in-place walk silently edited
+  the caller's data and made a second export's receipt empty) and
+  recursive to every container shape the writer can emit without an
+  explicit depth throw (the r2 strip was top-level only and let a nested
+  value abort the export — a regression this PR introduced; review r3
+  M2). `deleted_at` falls back to epoch 0 instead of being omitted: an
+  absent tombstone re-imports as live, which inverts meaning (review r3
+  M3). Fields whose absence merely downgrades the lifecycle (`valid_to`,
+  `superseded_at`, `resolved_at`) are omitted by the same policy — the
+  row re-imports degraded, not inverted (review r4 m2, policy recorded).
+  The fallback lookup is own-property only — an okf_extra key named
+  `constructor` must not inherit `Object.prototype.constructor` into the
+  frontmatter (review r4 M2). One documented caveat: when a stored raw
+  line parses to the same value, the v3 raw-block handback may re-emit
+  the literal verbatim even though the parsed mapping key was stripped —
+  the wire value survives there; the strip cleans the parsed mapping
+  (review T3 r4 m2, recorded).
 - Reporting is UNCONDITIONAL: a `droppedNonFinite` receipt rides the
-  `formatOkfBundle` return (`{ entityId, factId | taskId, keys, count }`)
-  alongside `droppedVerified`, 1-for-1 with the new
-  `okf_nonfinite_row_field_omitted` diagnostics (severity warn, keyed
-  paths) — Rule 6, review r3 M1.
+  `formatOkfBundle` return (`{ entityId, factId | taskId, keys, count }`,
+  exported from the package entry) alongside `droppedVerified`, 1-for-1
+  with the new `okf_nonfinite_row_field_omitted` diagnostics (severity
+  warn, keyed paths) — Rule 6, review r3 M1.
 - `parseOkfBundle` clamps `priority` and `access_count` to 0 when
   non-finite (same finite-guard style as the existing `optionalEpoch`
   check). The other numeric frontmatter fields are already finite-safe on
   import: `parseFrontmatterTimestamp` finite-checks before accepting, and
   the v0.2/v0.3 optional keys ride `optionalEpoch` (verified at the r3
-  fold; T3 r3 m3 closed by that read).
+  fold; T3 r3 m3 closed by that read). The clamp is silent on the parsed
+  value while the raw line rides the §A3f handback — matching the repo's
+  existing wrong-type fallback convention (review r4 m5, recorded).
 - In-memory non-finite values nested inside flow collections still parse
   to Infinity without a raw handback (main parity; no exactness check
-  exists there) — such a dump now hits the export strip.
+  exists there) — such a dump now hits the export strip. An epoch-0
+  tombstone is falsy downstream (outbox action label), a pre-existing
+  parser-era behavior this PR widens only mechanically (review T4 r4 m3,
+  recorded; no behavior change decided).
 
 Emissions for hazard-free shapes stay byte-identical to today (the quoting
 helpers fire only on the new hazard sets; `/` keys are deliberately exempt,
