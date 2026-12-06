@@ -303,8 +303,9 @@ function taskFrontmatterV2(t: WikiTask): OkfFrontmatter {
  * the caller holds the dump instant and the id→path map:
  * - `superseded_by` emits the `/`-rooted bundle path when the successor is
  *   in the dump; otherwise the stored value goes out verbatim.
- * - `ended` = `valid_to != null && valid_to <= dump.generatedAt` (a
- *   non-finite dump instant projects nothing). When `ended` and the stored
+ * - `ended` = `valid_to != null && !(valid_to > dump.generatedAt)` (a
+ *   non-finite dump instant projects nothing; a NaN valid_to reads as
+ *   ended, matching isLiveAt). When `ended` and the stored
  *   lifecycle is not `deprecated`, the wire carries `status: deprecated`
  *   with the stored value riding `x-llm-wiki-lifecycle`; otherwise the
  *   stored status goes out and no key is written. Import restores the
@@ -582,16 +583,19 @@ function exportSanitizedVerified(
  * live), mirroring the parser's own safe direction (present-but-unreadable
  * -> 0). The row's OWN `valid_to` is sign-aware (-Infinity/NaN -> 0,
  * +Infinity -> omitted — both non-inverting); the row's OWN `valid_from`
- * is receipted: -Infinity/NaN -> 0, +Infinity -> MAX_SAFE_INTEGER
- * (never-live for every real instant; residual disclosed), replacing the
- * r8 throw which contradicted the #519 export-continues ruling
- * (review r9 M1).
+ * is receipted: -Infinity/NaN -> 0, +Infinity -> OKF_MAX_DATE_MS
+ * (never-live for every representable instant), replacing the r8 throw
+ * which contradicted the #519 export-continues ruling (review r9 M1).
  * Nested keys and fields whose absence merely downgrades (resolved_at,
  * superseded_at, timestamps, and every task-row extra) are omitted, not
  * defaulted — a nested deleted_at is foreign data, not the row's tombstone
  * (review r5 M2). The input is never mutated: COPY-ON-WRITE (review r4 M1).
  */
 const NONFINITE_FALLBACK: Record<string, number> = { deleted_at: 0 };
+/** r7/r10: never-live sentinel for a receipted `valid_from` fallback — the
+ *  ECMAScript Date maximum (8.64e15): never-live for every representable
+ *  instant, Date-safe (new Date(v) does not throw), passes optionalEpoch. */
+export const OKF_MAX_DATE_MS = 8_640_000_000_000_000;
 // r7 T4-M2 (RETRACTION of the r6 rejection — its citation was wrong):
 // factFrontmatterV2 DOES emit `valid_to: f.valid_to` (formatOkfBundle.ts
 // temporal block; v3 spreads V2), so the row column reaches the strip.
@@ -682,15 +686,15 @@ function stripNonFiniteNumerics(
           // contradicted the #519 export-continues ruling and its error
           // named no row):
           // - +Infinity means NEVER-live (isLiveAt: from > t for every T).
-          //   MAX_DATE_MS (8.64e15, the ECMAScript Date maximum — Date-safe
-          //   on any toISOString path) preserves that for every representable
-          //   instant and passes optionalEpoch on re-import; the residual (a
-          //   host comparing beyond it) is disclosed here.
+          //   OKF_MAX_DATE_MS preserves that for every representable instant
+          //   and passes optionalEpoch on re-import; the residual (a host
+          //   comparing beyond it, or rendering the expanded-year form
+          //   +275760-09-13 via toISOString) is disclosed here.
           // - -Infinity / NaN downgrade to 0 (live since epoch 0 — exact
           //   for every T >= 0 under asOf too, review r9 m1).
           // Both are receipted (droppedNonFinite + diagnostic), so nothing
           // is silent.
-          out[key] = value === Number.POSITIVE_INFINITY ? 8_640_000_000_000_000 : 0;
+          out[key] = value === Number.POSITIVE_INFINITY ? OKF_MAX_DATE_MS : 0;
         }
         else delete out[key];
         keys.push(path);

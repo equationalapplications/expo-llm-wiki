@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { formatOkfBundle } from '../src/utils/formatOkfBundle';
+import { formatOkfBundle, OKF_MAX_DATE_MS } from '../src/utils/formatOkfBundle';
 import { parseOkfBundle } from '../src/utils/parseOkfBundle';
+import { isLiveAt } from '../src/utils/temporal';
 import type { MemoryDump, WikiDiagnostic, WikiFact, WikiTask } from '../src/types';
 
 // Review r2/r3 fold (T3 M1 / T4 B1 — convergent, controller-verified): a
@@ -186,14 +187,22 @@ describe('non-finite numeric row fields export-continue (#521 review r2/r3)', ()
     expect(nanFile.content).toContain('status: deprecated');
     expect(nanFile.content).toContain('x-llm-wiki-lifecycle: stable');
     expect(nanFile.content).toContain('valid_to: 0');
+    // The NaN fallback is receipted like every other (r11 minor 5)
+    expect(nanDiags.some((d) => d.code === 'okf_nonfinite_row_field_omitted' && d.detail.keys?.includes('valid_to'))).toBe(true);
+    // A TASK okf_extra key named valid_from is foreign data — omitted (r11 minor 6)
+    const task = { ...baseTask, okf_extra: { valid_from: NaN } } as unknown as WikiTask;
+    const { files: taskFiles, droppedNonFinite: taskReceipt } = formatOkfBundle(dumpOf([], [task]));
+    expect(taskFiles.find((f) => f.path.endsWith('tasks/t1.md'))!.content).not.toContain('valid_from:');
+    expect(taskReceipt[0].keys).toEqual(['valid_from']);
   });
 
-  it('valid_from is receipted: +Infinity -> MAX_DATE_MS (never-live), -Infinity/NaN -> 0 (r8 T4-M2, r9 M1)', async () => {
+  it('valid_from is receipted: +Infinity -> OKF_MAX_DATE_MS (never-live), -Infinity/NaN -> 0 (r8 T4-M2, r9 M1)', async () => {
     // The r8 throw contradicted the #519 export-continues ruling (one bad
     // row aborted every entity and discarded the receipts); r9 replaces it
     // with receipted finite fallbacks:
     // - +Infinity means NEVER-live (isLiveAt: from > t for every T);
-    //   MAX_SAFE_INTEGER preserves that for every real instant (residual:
+    //   OKF_MAX_DATE_MS preserves that for every representable instant
+    //   (residual:
     //   a host comparing beyond 2^53-1) and passes optionalEpoch on import.
     // - -Infinity/NaN downgrade to 0 — exact for every T >= 0 under asOf
     //   too (valid_from ?? created_at).
@@ -208,8 +217,7 @@ describe('non-finite numeric row fields export-continue (#521 review r2/r3)', ()
     // Parse-back pins the never-live property: MAX_DATE_MS valid_from keeps
     // the fact NOT live at every representable instant (r10 m3).
     const back = parseOkfBundle('demo', f1);
-    expect(back.entities.demo.facts[0].valid_from).toBe(8_640_000_000_000_000);
-    const { isLiveAt } = await import('../src/utils/temporal');
+    expect(back.entities.demo.facts[0].valid_from).toBe(OKF_MAX_DATE_MS);
     expect(isLiveAt(back.entities.demo.facts[0] as any, 'current', Date.now())).toBe(false);
     expect(isLiveAt(back.entities.demo.facts[0] as any, 'asOf', Date.now())).toBe(false);
   });
