@@ -584,7 +584,8 @@ function exportSanitizedVerified(
  * -> 0). The row's OWN `valid_to` is sign-aware (-Infinity/NaN -> 0,
  * +Infinity -> omitted — both non-inverting); the row's OWN `valid_from`
  * is receipted: -Infinity/NaN -> 0, +Infinity -> OKF_MAX_DATE_MS
- * (never-live for every representable instant), replacing the r8 throw
+ * (never-live for every asOf < the sentinel; AT 8.64e15 the `<=`-inclusive
+ * asOf predicate reads the fact live), replacing the r8 throw
  * which contradicted the #519 export-continues ruling (review r9 M1).
  * Nested keys and fields whose absence merely downgrades (resolved_at,
  * superseded_at, timestamps, and every task-row extra) are omitted, not
@@ -593,8 +594,10 @@ function exportSanitizedVerified(
  */
 const NONFINITE_FALLBACK: Record<string, number> = { deleted_at: 0 };
 /** r7/r10: never-live sentinel for a receipted `valid_from` fallback — the
- *  ECMAScript Date maximum (8.64e15): never-live for every representable
- *  instant, Date-safe (new Date(v) does not throw), passes optionalEpoch. */
+ *  ECMAScript Date maximum (8.64e15): never-live for every asOf < 8.64e15
+ *  the read APIs accept (AT the sentinel instant the `<=`-inclusive asOf
+ *  predicate reads the fact live — disclosed boundary, CodeRabbit round 4),
+ *  Date-safe (new Date(v) does not throw), passes optionalEpoch. */
 export const OKF_MAX_DATE_MS = 8_640_000_000_000_000;
 // r7 T4-M2 (RETRACTION of the r6 rejection — its citation was wrong):
 // factFrontmatterV2 DOES emit `valid_to: f.valid_to` (formatOkfBundle.ts
@@ -685,9 +688,11 @@ function stripNonFiniteNumerics(
           // r8 T4-M2 + r9 M1 (finite fallback over the r8 throw — the throw
           // contradicted the #519 export-continues ruling and its error
           // named no row):
-          // - +Infinity means NEVER-live (isLiveAt: from > t for every T).
-          //   OKF_MAX_DATE_MS preserves that for every representable instant
-          //   and passes optionalEpoch on re-import; the residual (a host
+          // - +Infinity means NEVER-live (isLiveAt: from > t for every T
+          //   strictly below the sentinel). OKF_MAX_DATE_MS preserves that
+          //   for every asOf < 8.64e15 and passes optionalEpoch on
+          //   re-import; the residual (asOf AT the sentinel — the
+          //   `<=`-inclusive predicate reads the fact live —, a host
           //   comparing beyond it, or rendering the expanded-year form
           //   +275760-09-13 via toISOString) is disclosed here.
           // - -Infinity / NaN downgrade to 0 (live since epoch 0 — exact

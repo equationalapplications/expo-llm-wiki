@@ -212,14 +212,15 @@ describe('non-finite numeric row fields export-continue (#521 review r2/r3)', ()
     expect(taskReceipt[0].keys).toEqual(['valid_from']);
   });
 
-  it('valid_from is receipted: +Infinity -> OKF_MAX_DATE_MS (never-live), -Infinity/NaN -> 0 (r8 T4-M2, r9 M1)', async () => {
+  it('valid_from is receipted: +Infinity -> OKF_MAX_DATE_MS (never-live for asOf < the sentinel), -Infinity/NaN -> 0 (r8 T4-M2, r9 M1)', async () => {
     // The r8 throw contradicted the #519 export-continues ruling (one bad
     // row aborted every entity and discarded the receipts); r9 replaces it
     // with receipted finite fallbacks:
-    // - +Infinity means NEVER-live (isLiveAt: from > t for every T);
-    //   OKF_MAX_DATE_MS preserves that for every representable instant
-    //   (residual:
-    //   a host comparing beyond 2^53-1) and passes optionalEpoch on import.
+    // - +Infinity means NEVER-live (isLiveAt: from > t for every T strictly
+    //   below the sentinel); OKF_MAX_DATE_MS preserves that for every
+    //   asOf < 8.64e15 (residual: asOf AT the sentinel — the `<=`-inclusive
+    //   predicate reads the fact live —, and a host comparing beyond
+    //   2^53-1) and passes optionalEpoch on import.
     // - -Infinity/NaN downgrade to 0 — exact for every T >= 0 under asOf
     //   too (valid_from ?? created_at).
     const { files: f1, droppedNonFinite: r1 } = formatOkfBundle(dumpOf([{ ...baseFact, valid_from: Infinity }], []));

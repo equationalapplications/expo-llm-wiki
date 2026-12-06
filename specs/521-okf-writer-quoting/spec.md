@@ -139,7 +139,9 @@ NaN through `Number(row.priority)`. So (r2 fold, corrected in r3):
   r8 T4-M2's throw — the throw contradicted the #519 export-continues
   ruling and named no row): -Infinity/NaN -> 0, +Infinity ->
   OKF_MAX_DATE_MS (8.64e15, the ECMAScript Date maximum: never-live for
-  every representable instant; new Date(v) does not throw — a host
+  every asOf < 8.64e15 the read APIs accept; AT the sentinel instant the
+  `<=`-inclusive asOf predicate reads the fact live — the disclosed
+  boundary, CodeRabbit round 4. new Date(v) does not throw — a host
   rendering the expanded-year form +275760-09-13 is the disclosed
   residual). The substitution is PERMANENT after re-import: the sentinel
   is a finite column value, so later exports emit it with no further
