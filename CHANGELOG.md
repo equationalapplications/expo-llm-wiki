@@ -1,3 +1,18 @@
+## [9.22.1](https://github.com/equationalapplications/expo-llm-wiki/compare/v9.22.0...v9.22.1) (2026-12-06)
+
+### Bug Fixes
+
+* **deps:** drop dead exact terser selector + correct comment facts (T4 Fable cycle-1 minors) ([2515bee](https://github.com/equationalapplications/expo-llm-wiki/commit/2515bee2212fbcf318f70eefde455ecedd020d7f))
+
+### Documentation
+
+* **deps:** reword terser exact-selector rationale + fix undici pointer (T3 cycle-2 minors) ([d12ec14](https://github.com/equationalapplications/expo-llm-wiki/commit/d12ec145a2095387c0461326dcbe173f21c3f34e))
+
+### Miscellaneous Chores
+
+* **deps:** add exact terser@5.51.2 selector + fix retirement note (CodeRabbit minors) ([cb4cdf0](https://github.com/equationalapplications/expo-llm-wiki/commit/cb4cdf0d792d853dcf73c48945557838eb803b14))
+* **deps:** force terser >=5.51.4 (GHSA-6jpm-p5cq-9q44, Dependabot [#211](https://github.com/equationalapplications/expo-llm-wiki/issues/211)) ([7fadca4](https://github.com/equationalapplications/expo-llm-wiki/commit/7fadca4f54599915fe2f55979c2ccf04ff1f0081))
+
 ## [9.22.0](https://github.com/equationalapplications/expo-llm-wiki/compare/v9.21.2...v9.22.0) (2026-12-05)
 
 ### Features
