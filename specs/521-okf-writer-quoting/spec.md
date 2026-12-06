@@ -123,11 +123,21 @@ NaN through `Number(row.priority)`. So (r2 fold, corrected in r3):
   must not read as root, review r6 T4-m1): an absent tombstone
   re-imports as live, which inverts meaning (review r3 M3). Fields
   whose absence merely downgrades the lifecycle are omitted by the same
-  policy (review r4 m2, r6 T4-M1 REJECTED with citation: `valid_to` is
-  engine-side only — no frontmatter builder emits it, wireProjectionV3
-  projects only status keys — so the proposed sign-aware fallback was
-  dead code; the only carrier is a host okf_extra key named valid_to,
-  foreign data, omitted).
+  policy (review r4 m2). r6 T4-M1's rejection is RETRACTED (r7/r8): its
+  citation missed the temporal block — factFrontmatterV2 DOES emit
+  `valid_to`, and the row column reaches the strip. Implemented
+  sign-aware on fact rows: -Infinity/NaN -> epoch 0 (still ended at
+  every T; omitting would re-import the fact OPEN — an inversion),
+  +Infinity -> omitted (semantically open, a downgrade). A task
+  okf_extra key named valid_to is foreign data and is omitted; an
+  okf_extra CARRIER key named valid_to on facts is filtered out by
+  okfExtraEmission as a mapped key before the strip runs (probed live
+  2026-12-06). NaN caveat recorded: the wire projection reads the raw
+  value, so status reads stable beside valid_to: 0 until the next
+  export after re-import. `valid_from` +Infinity (never-live) has NO
+  finite representation — omission would resurrect the fact as valid —
+  so the strip throws keyed on fact rows instead (review r8 T4-M2;
+  explicit failure, the r1 contract).
   The fallback lookup is own-property only — an okf_extra key named
   `constructor` must not inherit `Object.prototype.constructor` into the
   frontmatter (review r4 M2). One documented caveat: when a stored raw

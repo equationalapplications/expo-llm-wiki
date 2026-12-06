@@ -577,8 +577,11 @@ function exportSanitizedVerified(
  * Fallback policy: absence must never INVERT meaning. The row's OWN
  * `deleted_at` falls back to epoch 0 (an absent tombstone re-imports as
  * live), mirroring the parser's own safe direction (present-but-unreadable
- * -> 0). Nested keys and fields whose absence merely downgrades
- * (resolved_at, valid_to, superseded_at, timestamps) are omitted, not
+ * -> 0). The row's OWN `valid_to` is sign-aware (-Infinity/NaN -> 0,
+ * +Infinity -> omitted — both non-inverting); `valid_from` +Infinity
+ * (never-live) has no finite representation and THROWS on fact rows.
+ * Nested keys and fields whose absence merely downgrades (resolved_at,
+ * superseded_at, timestamps, and every task-row extra) are omitted, not
  * defaulted — a nested deleted_at is foreign data, not the row's tombstone
  * (review r5 M2). The input is never mutated: COPY-ON-WRITE (review r4 M1).
  */
@@ -605,15 +608,30 @@ const hasNonFiniteFallback = (key: string): boolean =>
  * reference from the caller's dump (okf_extra values, tags, source_pointer,
  * derived_events) — mutating them would silently edit the caller's data and
  * make a second export return an empty receipt. Every container is cloned on
- * FIRST change instead; untouched subtrees stay shared (zero copies on the
- * clean path). The walk's depth budget mirrors the writer's (see the block
- * above NONFINITE_FALLBACK): the deepest legal writer shape sits at depth 1,
- * so every shape serializeFrontmatter can emit gets stripped instead of
- * aborting the export.
+ * FIRST change instead; the caller's data is never edited. (Subtrees that
+ * need no change are shared, not copied.) Depth rules — the writer's own
+ * budget, mirrored (r6 T4-m2/T3 nit1; root->record exemption added r7
+ * T4-M1):
+ *   root->array      free (serializeFrontmatter calls serializeFlowSequence
+ *                    Value at depth 0)
+ *   root->record     free (serializeFlowMappingValue at depth 0)
+ *   record->array    +1   (serializeFlowMappingValue passes depth + 1)
+ *   record->record   +1   (same)
+ *   array->record    free (base shape: a mapping item rides the sequence's
+ *                    depth)
+ *   array->array     +1   (serializeFlowSequenceValue throws past one
+ *                    nested array)
+ * The deepest legal writer shape sits at depth 1 (root->record->array or
+ * root->array->array), so `depth < 2` covers every writer-emittable shape
+ * (and some the writer rejects — harmless over-walk) and the walk always
+ * terminates.
  * Array indices in `keys` are the item's ORIGINAL position; within one array
  * they are listed in descending order (the splice walk is backwards).
  */
-function stripNonFiniteNumerics(fm: OkfFrontmatter): { fm: OkfFrontmatter; keys: string[] } {
+function stripNonFiniteNumerics(
+  fm: OkfFrontmatter,
+  rowKind: 'fact' | 'task',
+): { fm: OkfFrontmatter; keys: string[] } {
   const keys: string[] = [];
   const walkRecord = (
     obj: Record<string, unknown>,
@@ -644,25 +662,32 @@ function stripNonFiniteNumerics(fm: OkfFrontmatter): { fm: OkfFrontmatter; keys:
         // isRoot is an explicit flag, never inferred from the prefix
         // (review r6 T4-m1).
         if (isRoot && hasNonFiniteFallback(key)) out[key] = NONFINITE_FALLBACK[key];
-        else if (isRoot && key === 'valid_to') {
-          // Sign-aware (review r7 T4-M2): see the block at NONFINITE_FALLBACK.
+        else if (isRoot && rowKind === 'fact' && key === 'valid_to') {
+          // Sign-aware (review r7 T4-M2): -Infinity/NaN -> 0 (still ended);
+          // +Infinity is semantically open -> omitted. Fact rows only — the
+          // valid_to column is fact-only, so a task okf_extra key of that
+          // name is foreign data and is omitted (review r8 m2). NaN caveat
+          // (r8 m1): the wire projection reads the RAW value, and NaN <= T
+          // is false, so the file carries status: stable beside valid_to: 0
+          // — the lifecycle flips to deprecated on the next export after
+          // re-import.
           if (value !== Number.POSITIVE_INFINITY) out[key] = 0;
           else delete out[key];
+        }
+        else if (isRoot && rowKind === 'fact' && key === 'valid_from' && value === Number.POSITIVE_INFINITY) {
+          // r8 T4-M2: +Infinity means NEVER-live (isLiveAt: from > t is true
+          // for every T) and the bundle has no finite representation for
+          // that — omission would re-import the fact as valid, an inversion.
+          // Like NaN in the r1 contract, fail explicitly with the key named.
+          throw new Error(
+            `serializeFrontmatter: valid_from +Infinity (never-live) has no finite representation and cannot be exported (key "valid_from")`,
+          );
         }
         else delete out[key];
         keys.push(path);
       } else if (depth < 2 && Array.isArray(value)) {
-        // Depth mirrors the writer's budget: a root->array hop is FREE
-        // (serializeFrontmatter calls serializeFlowSequenceValue at depth 0)
-        // while a nested mapping->array hop consumes one
-        // (serializeFlowMappingValue passes depth + 1); an array->mapping
-        // step is the base shape and consumes nothing; record->record and
-        // array->array consume one. The deepest legal writer shape sits at
-        // depth 1 (root->record->array / root->array->array), so
-        // `depth < 2` covers every writer-emittable shape exactly and the
-        // walk always terminates (review r7 T4-M1: the root->record hop
-        // must be exempt like the root->array hop, or root-mapping-led
-        // chains lose their strip).
+        // Depth rules: see the table on stripNonFiniteNumerics (r6 T4-m2/
+        // T3 nit1; root->record exemption r7 T4-M1).
         const childDepth = isRoot ? depth : depth + 1;
         const nestedArr = walkArray(value, path, childDepth);
         if (nestedArr !== value) setKey(key, nestedArr);
@@ -816,7 +841,7 @@ export function formatOkfBundle(
       const factFmBuilt = isV3
         ? factFrontmatterV3(f, factEmission!, wireProjectionV3(f, dump.generatedAt, idToConceptPath))
         : factFm(f);
-      const factStripped = stripNonFiniteNumerics(factFmBuilt);
+      const factStripped = stripNonFiniteNumerics(factFmBuilt, 'fact');
       if (factStripped.keys.length > 0) {
         // #519 ruling: export-continues. Reporting is unconditional via the
         // droppedNonFinite receipt (Rule 6, review r3 M1); hosts that also
@@ -859,7 +884,7 @@ export function formatOkfBundle(
       let content: string;
       const taskEmission = isV3 ? okfExtraEmission(t.okf_extra, TASK_MAPPED) : null;
       const taskFmBuilt = isV3 ? taskFrontmatterV3(t, taskEmission!) : taskFm(t);
-      const taskStripped = stripNonFiniteNumerics(taskFmBuilt);
+      const taskStripped = stripNonFiniteNumerics(taskFmBuilt, 'task');
       if (taskStripped.keys.length > 0) {
         const receipt: OkfNonFiniteDropReceipt = { entityId, taskId: t.id, keys: taskStripped.keys, count: taskStripped.keys.length };
         droppedNonFinite.push(receipt);

@@ -157,8 +157,8 @@ describe('non-finite numeric row fields export-continue (#521 review r2/r3)', ()
 
   it('the row COLUMN valid_to is sign-aware: -Infinity/NaN -> 0 (still ended), +Infinity -> omitted (r7 T4-M2)', () => {
     // RED pre-fix: -Infinity aborted the export (writer throw); +Infinity was
-    // emitted lossily. factFrontmatterV2 emits `valid_to: f.valid_to`
-    // (formatOkfBundle.ts:264) — the r6 rejection citation was wrong.
+    // emitted lossily. factFrontmatterV2 emits `valid_to: f.valid_to` —
+    // the r6 rejection citation was wrong.
     const ended = dumpOf([{ ...baseFact, valid_to: -Infinity }], []);
     const { files: f1, droppedNonFinite: r1 } = formatOkfBundle(ended);
     const fact1 = f1.find((f) => f.path.endsWith('facts/f1.md'))!;
@@ -176,6 +176,24 @@ describe('non-finite numeric row fields export-continue (#521 review r2/r3)', ()
     const back = parseOkfBundle('demo', f1);
     expect(back.entities.demo.facts[0].id).toBe('f1');
     expect(back.entities.demo.facts[0].valid_to).toBe(0);
+  });
+
+  it('valid_from: +Infinity (never-live) has NO representation — throws keyed, never inverts (r8 T4-M2)', () => {
+    // RED pre-fix: the strip DELETED it, and an absent valid_from re-imports
+    // live — a never-live fact resurrected as valid. No finite epoch means
+    // "never live", so the only honest export is an explicit failure.
+    expect(() => formatOkfBundle(dumpOf([{ ...baseFact, valid_from: Infinity }], [])))
+      .toThrow(/valid_from/);
+    // -Infinity/NaN ("live since no time" / garbage) downgrade to omitted.
+    const { files } = formatOkfBundle(dumpOf([{ ...baseFact, valid_from: -Infinity }], []));
+    expect(files.find((f) => f.path.endsWith('facts/f1.md'))!.content).not.toContain('valid_from:');
+  });
+
+  it('an empty-string root key keeps its own receipt path (r6 T4-m1 / r8 m4)', () => {
+    const fact = { ...baseFact, okf_extra: { '': { deleted_at: Infinity } } } as unknown as WikiFact;
+    const { droppedNonFinite } = formatOkfBundle(dumpOf([fact], []));
+    // NOT reported as the bare tombstone path — the fabricated-0 hazard is gone.
+    expect(droppedNonFinite[0].keys).toEqual(["''"].map((k) => `${k}.deleted_at`));
   });
 
   it('a NESTED deleted_at is omitted, never fabricated to 0 (r5 M2)', () => {
@@ -206,13 +224,12 @@ describe('non-finite numeric row fields export-continue (#521 review r2/r3)', ()
     expect(droppedNonFinite[0].keys).toContain('pairs[0][0]');
   });
 
-  it('valid_to never serializes — a non-finite valid_to cannot reach the writer (r6 T4-M1 rejected with citation)', () => {
-    // The engine field lives in the DTO (types.ts valid_to) but no builder
-    // emits it: wireProjectionV3 projects only status keys. A HOST okf_extra
-    // key named valid_to is filtered out by okfExtraEmission before the
-    // strip ever runs — probed live 2026-12-06 (exported file carries no
-    // valid_to at all, receipt empty). The proposed sign-aware fallback was
-    // dead code twice over.
+  it('an okf_extra key named valid_to is filtered as mapped — the strip never sees it (r8 M1: r6 title retracted)', () => {
+    // The ROW COLUMN valid_to IS emitted (factFrontmatterV2) and handled by
+    // the sign-aware fallback / throw above. What this test pins is the
+    // unrelated okf_extra carrier: okfExtraEmission filters mapped keys, so
+    // it never reaches the strip — probed live 2026-12-06 (no valid_to in
+    // the exported file, empty receipt).
     const fact = { ...baseFact, okf_extra: { valid_to: -Infinity } } as unknown as WikiFact;
     const { files, droppedNonFinite } = formatOkfBundle(dumpOf([fact], []));
     const content = files.find((f) => f.path.endsWith('facts/f1.md'))!.content;
