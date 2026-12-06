@@ -4,8 +4,9 @@ Status: Implemented
 Issue: equationalapplications/expo-llm-wiki#521
 Branch: fix/okf-writer-quoting
 Owner gate: merge held for Kurt VanDusen. Path ruled in-thread (msg 1578961135711948852):
-RED-first implementation + review ladder, because the fix stays strictly inside the
-OKF spec §2.6 writer contract (no parser change, no spec-text change).
+RED-first implementation + review ladder, because the fix stays inside the
+OKF spec §2.6 writer contract (writer quoting, plus one §A3f exactness guard —
+see item 7 — so the new throw can never fire on the parse path).
 
 ## Problem
 
@@ -51,29 +52,59 @@ over all packages: only `packages/okf` parses OKF frontmatter
 `entity-index-md.ts`). `packages/core` imports the published
 `@equationalapplications/core-okf` exports — no parser mirror. `mcp-server`,
 `react`, `schema-org` (`schema-software-org`), `benchmarks`, `integration`,
-`expo`, `core-llm-tools`: zero hits. No `graphrag-core` package exists in this
-repo or anywhere in the org (`gh repo list equationalapplications`, full sweep
-2026-12-06); the graphrag references live in `curated-thoughts-integrations`,
-which reads the CT vault and never parses elw bundles. One writer fix covers
-every consumer.
+`expo`, `core-llm-tools`: zero hits. Correction (review fold r1 m3): the repo
+ALSO has `crates/graphrag-core/` (Rust) — the original sweep covered only
+`packages/*.ts` and missed it. `crates/graphrag-core/src/okf.rs` contains zero
+`frontmatter` references (verified by grep): graphrag-core reads SQLite only
+and does not parse OKF frontmatter, so the conclusion holds — only
+`packages/okf` parses. No graphrag-core repo exists elsewhere in the org
+(full `gh repo list equationalapplications`, sweep 2026-12-06). One writer fix
+covers every consumer.
 
 ## Proposed change (writer-only)
 
-1. Extend `needsQuoting` with control characters (remaining C0, DEL, NEL,
-   U+2028, U+2029) so every scalar carrying them is quoted.
+1. Extend `needsQuoting` with control characters (remaining C0, DEL, the
+   full C1 range, U+2028/2029, U+FFFE/FFFF) so every scalar carrying them is
+   quoted.
 2. Extend `quoteString` to escape what it now must carry: `\N`, `\L`, `\P`
    for the YAML line-break family, `\xNN` for the remaining C0 controls and
-   DEL — the exact forms `unescapeFrontmatterString` already decodes.
-3. Extend `needsFlowQuoting` with `'`, `"`, and `\`.
-4. Add a flow-aware key serializer: quote a flow-mapping key when it holds any
+   DEL, `\uXXXX` for the rest of C1 and the noncharacters — the exact forms
+   `unescapeFrontmatterString` already decodes.
+3. Extend `needsQuoting` to quote any value the parser's node-start scan
+   would reject as an anchor/alias (`Notes - *draft*`, `Sales, &Marketing`) —
+   the writer reuses `hasNodeStartAnchorOrAlias` verbatim (review fold r1 M1,
+   convergent both tiers).
+4. Extend `needsFlowQuoting` with `'`, `"`, and `\`.
+5. Add a flow-aware key serializer: quote a flow-mapping key when it holds any
    of `, { } [ ] ' " \`, or when the existing rules already quote it
-   (whitespace, `needsQuoting`, ISO timestamp). `serializeFlowMappingValue`
-   uses it; the top-level `serializeKey` stays byte-for-byte unchanged.
-5. `serializeValue` throws a keyed error on `NaN`, `Infinity`, `-Infinity`.
-   The writer must fail explicitly, never emit a value it cannot represent.
+   (whitespace, `needsQuoting`, ISO timestamp). `/` is deliberately NOT in
+   the key set: unquoted `/` is inert to the parser, and quoting it would
+   change bytes for existing hazard-free keys (review fold r1 m1).
+   `serializeFlowMappingValue` uses it; the top-level `serializeKey` stays
+   byte-for-byte unchanged.
+6. `serializeValue` throws a keyed error on `NaN`, `Infinity`, `-Infinity`
+   (the message names the key when one is known). The writer must fail
+   explicitly, never emit a value it cannot represent.
+7. The parser's §A3f exactness check treats a non-finite scalar as inexact
+   (raw handback) instead of ever reaching the throw — a foreign `n: 1e999`
+   parses exactly as before this PR (review fold r1 B1, T4-only: a parser
+   regression the r1 writer diff had introduced).
 
-No parser change. No spec-text change. Emissions for hazard-free shapes stay
-byte-identical to today (the quoting helpers fire only on the new hazard set).
+Parser change: ONE guard only — the §A3f exactness check (item 7) bypasses
+`serializeValue` for non-finite scalars so the parse path can never hit the
+writer's throw. No parser acceptance change.
+
+Blast radius of the throw (accepted, recorded per review r1 m2/M2): one
+non-finite numeric row field in a hand-built dump now aborts
+`formatOkfBundle` with the keyed error instead of emitting a lossy literal.
+Stored data cannot produce this — SQLite stores non-finite as NULL and JSON
+cannot carry NaN — so the exposure is library callers passing in-memory
+objects. Explicit failure is this PR's contract; the export-continues ruling
+(#519) covers corrupt STORED data, which cannot be non-finite.
+
+Emissions for hazard-free shapes stay byte-identical to today (the quoting
+helpers fire only on the new hazard set; `/` keys are deliberately exempt,
+item 5).
 
 ## Round-trip contract (test plan, RED-first)
 
@@ -87,9 +118,18 @@ pinned only for shapes with no quoting need. Matrix, one test per family:
   `\u2028`, and the #521 repro string `Bob's review` — inside a flow mapping
   entry, inside a flow sequence item, and at top level.
 - KEYS, each hazard char: `,`, `{`, `}`, `[`, `]`, `#`, `:`, `"`, `'`, `\`,
-  internal whitespace, ISO timestamp, reserved literal — at flow-mapping level
-  AND at top level.
-- The #520 reproduction shape: `verified`-style array of one mapping holding
+  internal whitespace, ISO timestamp, reserved literal, control chars — at
+  flow-mapping level AND at top level.
+- Anchor/alias-shaped values (`Notes - *draft*`, `Q3 plan, *tentative*`,
+  `Sales, &Marketing`, `see [ *x`) at top level, flow-mapping value,
+  block-list item, and flow-sequence item positions.
+- Degenerate values (a value that is only `'`, `"`, `\`, or empty).
+- Real flow-sequence positions: a sequence nested in a flow mapping and a
+  mixed scalar+mapping array (an all-scalar top-level array is a BLOCK list —
+  the matrix names its rows accordingly; review fold r1 M2).
+- Parse-path pins: `n: 1e999`, `n: -1e999`, a 400-digit integer —
+  `parseFrontmatter` returns with a raw handback, never throws (item 7).
+- The #521 reproduction shape: `verified`-style array of one mapping holding
   `note: "Bob's review"` and key `"a,b"` — must round-trip with an empty parse
   report. Flip the boundary pin at
   `packages/core/__tests__/formatOkfExportVerified.test.ts:307`.

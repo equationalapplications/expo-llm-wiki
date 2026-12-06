@@ -803,7 +803,7 @@ describe('#521 writer/parser round-trip matrix', () => {
     ['carriage return', 'line1\rline2'],
     ['tab', 'a\tb'],
     ['NUL control', 'a\x00b'],
-    ['ESC control', 'a\x1Fb'],
+    ['unit separator (U+001F)', 'a\x1Fb'],
     ['NEL (U+0085)', 'a\u0085b'],
     ['line separator (U+2028)', 'a\u2028b'],
     ['paragraph separator (U+2029)', 'a\u2029b'],
@@ -812,30 +812,54 @@ describe('#521 writer/parser round-trip matrix', () => {
     ['only double quote', '"'],
     ['only backslash', '\\'],
     ['empty string', ''],
+    // Anchor/alias-shaped text (review T3-r1 M1 / T4-r1 M1): ordinary
+    // markdown that the parser's node-start scan rejects when bare.
+    ['alias after dash', 'Notes - *draft*'],
+    ['alias after comma', 'Q3 plan, *tentative*'],
+    ['anchor after comma', 'Sales, &Marketing'],
+    ['alias after bracket', 'see [ *x'],
+    // Full C1 range + noncharacters (review T3-r1 m3 / T4-r1 m6)
+    ['C1 control (U+0082)', 'a\u0082b'],
+    ['noncharacter (U+FFFE)', 'a\ufffeb'],
   ];
 
-  function expectRoundTrip(fm: Record<string, unknown>): void {
+  function expectRoundTrip(fm: Record<string, unknown>, label?: string): void {
     const serialized = serializeFrontmatter(fm as any);
     const { frontmatter, issues } = parseFrontmatter(serialized);
-    expect(issues).toEqual([]);
-    expect(frontmatter).toEqual(fm);
+    expect(issues, `issues for ${label ?? JSON.stringify(fm)}`).toEqual([]);
+    expect(frontmatter, `round-trip for ${label ?? JSON.stringify(fm)}`).toEqual(fm);
   }
 
   it('round-trips every hazard character as a top-level scalar', () => {
     for (const [name, v] of HAZARD_VALUES) {
-      expectRoundTrip({ type: 'fact', note: v });
+      expectRoundTrip({ type: 'fact', note: v }, `top-level scalar: ${name}`);
     }
   });
 
   it('round-trips every hazard character inside a flow mapping value', () => {
     for (const [name, v] of HAZARD_VALUES) {
-      expectRoundTrip({ type: 'fact', meta: { note: v, by: 'human:bob' } });
+      expectRoundTrip({ type: 'fact', meta: { note: v, by: 'human:bob' } }, `flow mapping value: ${name}`);
     }
   });
 
-  it('round-trips every hazard character inside a flow sequence item', () => {
+  it('round-trips every hazard character inside a BLOCK LIST item', () => {
+    // An all-scalar top-level array serializes as a block list, not a flow
+    // sequence (review T3-r1 M2 / T4-r1 m1 — the old name claimed flow).
     for (const [name, v] of HAZARD_VALUES) {
-      expectRoundTrip({ type: 'fact', tags: [v, 'plain'] });
+      expectRoundTrip({ type: 'fact', tags: [v, 'plain'] }, `block list item: ${name}`);
+    }
+  });
+
+  it('round-trips every hazard character inside a real FLOW SEQUENCE item (nested in a mapping)', () => {
+    for (const [name, v] of HAZARD_VALUES) {
+      expectRoundTrip({ type: 'fact', meta: { tags: [v, 'plain'] } }, `flow sequence item: ${name}`);
+    }
+  });
+
+  it('round-trips every hazard character inside a real FLOW SEQUENCE item (mixed array)', () => {
+    // A scalar+mapping array forces flow form at the top level.
+    for (const [name, v] of HAZARD_VALUES) {
+      expectRoundTrip({ type: 'fact', mixed: [v, { k: 1 }] }, `mixed flow sequence: ${name}`);
     }
   });
 
@@ -870,8 +894,19 @@ describe('#521 writer/parser round-trip matrix', () => {
     expect(() => serializeFrontmatter({ type: 'fact', n: NaN } as any)).toThrow(/non-finite/);
     expect(() => serializeFrontmatter({ type: 'fact', n: Infinity } as any)).toThrow(/non-finite/);
     expect(() => serializeFrontmatter({ type: 'fact', n: -Infinity } as any)).toThrow(/non-finite/);
-    // ...and a nested position too
-    expect(() => serializeFrontmatter({ type: 'fact', meta: { n: NaN } } as any)).toThrow(/non-finite/);
+    // Keyed: the message names the offending key (review T4-r1 m2)
+    expect(() => serializeFrontmatter({ type: 'fact', meta: { n: NaN } } as any)).toThrow(/key "n"/);
+  });
+
+  it('a foreign non-finite scalar PARSES back — exactness handback, never a throw (review T4-r1 B1)', () => {
+    for (const [line, expected] of [['n: 1e999', Infinity], ['n: -1e999', -Infinity], [`n: ${'9'.repeat(400)}`, Infinity]] as const) {
+      const { frontmatter, raw, issues } = parseFrontmatter(`---\ntype: fact\n${line}\n---\n`);
+      expect(issues, `issues for ${line}`).toEqual([]);
+      // Main parity: the parsed (lossy) value stays in frontmatter AND the
+      // original line is handed back raw — only the THROW is new and removed.
+      expect(frontmatter['n'], `frontmatter for ${line}`).toBe(expected);
+      expect(raw['n'], `raw handback for ${line}`).toBe(line);
+    }
   });
 
   it('hazard-free shapes stay byte-identical (no over-quoting)', () => {
