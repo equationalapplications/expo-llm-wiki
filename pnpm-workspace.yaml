@@ -278,8 +278,12 @@ overrides:
   # Retirement check: a routine regen CANNOT prove the parents floated past
   # (pnpm matches ^5.15.0 against the override itself). To retire: temporarily
   # remove BOTH selectors, regen, and confirm metro-minify-terser resolves
-  # terser past 5.51.4 on its own. The exact selector exists because a range
-  # selector does not replace an exact-pinned parent spec (see the undici
-  # entry below); drop both together.
+  # terser past 5.51.4 on its own. The exact selector is a DEFENSIVE guard,
+  # not a verified need: every current parent declares a range spec
+  # (metro-minify-terser ^5.15.0, @rollup/plugin-terser's range spec, vite's
+  # optional peer ^5.16.0), so the range selector alone covers the tree
+  # today. It exists for the case a regen resolves an EXACT-pinned 5.51.2
+  # parent spec, which a range selector cannot replace (undici precedent,
+  # entry above); it covers 5.51.2 only. Drop both together.
   'terser@>=5.0.0 <5.51.4': 5.51.4
   'terser@5.51.2': 5.51.4
