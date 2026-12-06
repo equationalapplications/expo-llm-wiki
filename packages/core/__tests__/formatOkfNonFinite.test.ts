@@ -323,4 +323,22 @@ describe('non-finite numeric row fields export-continue (#521 review r2/r3)', ()
     expect(back.entities.demo.tasks[0].priority).toBe(0);
     expect(Number.isFinite(back.entities.demo.tasks[0].priority)).toBe(true);
   });
+
+  it('a hand-built dump with non-finite bundleMetadata hits the loud writer throw — by design (#527)', () => {
+    // Reachability (526 closeout ground truths): root bundleMetadata cannot
+    // originate from SQLite — it persists via JSON.stringify (Infinity ->
+    // null) and importDump gates it through validateBundleMetadata (§B12);
+    // exportDump builds only from the DB. Only a host hand-building a
+    // MemoryDump and calling formatOkfBundle directly reaches this throw.
+    // The #527 ruling KEEPS the fail-loud for that caller-bug case (row-level
+    // fields stay keep-going + receipt because foreign/legacy DB rows must
+    // never brick a vault backup — Rule 13 — which #519/#522 cover).
+    const dump = {
+      ...dumpOf([baseFact], []),
+      bundleMetadata: { score: Infinity },
+    } as MemoryDump;
+    expect(() => formatOkfBundle(dump)).toThrow(
+      /serializeFrontmatter: non-finite number cannot be represented/,
+    );
+  });
 });
