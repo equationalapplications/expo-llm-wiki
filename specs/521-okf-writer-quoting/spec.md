@@ -118,7 +118,7 @@ NaN through `Number(row.priority)`. So (r2 fold, corrected in r3):
   writer shape sits at depth 1; r2 was top-level only and let a nested
   value abort the export, a regression this PR introduced, review r3
   M2; the r4-r6 rewrites briefly narrowed then over-widened the reach,
-  settled in r8). `deleted_at` falls back to epoch 0 — but ONLY on the
+  settled by r7 T4-M1 / r8). `deleted_at` falls back to epoch 0 — but ONLY on the
   row's own top-level key (an explicit isRoot flag: an empty-string key
   must not read as root, review r6 T4-m1): an absent tombstone
   re-imports as live, which inverts meaning (review r3 M3). Fields
@@ -134,13 +134,17 @@ NaN through `Number(row.priority)`. So (r2 fold, corrected in r3):
   okfExtraEmission as a mapped key before the strip runs (probed live
   2026-12-06). The wire projection reads raw values with
   `!(valid_to > T)`, so a NaN valid_to projects `status: deprecated` on
-  the first export, aligned with isLiveAt and the strip (review r9 m5). `valid_from` is receipted on fact
-  rows (review r9 M1, superseding r8 T4-M2's throw — the throw
-  contradicted the #519 export-continues ruling and named no row):
-  -Infinity/NaN -> 0, +Infinity -> MAX_DATE_MS (8.64e15, the ECMAScript
-  Date maximum: never-live for every representable instant, Date-safe on
-  any toISOString path — the residual a host comparing beyond it is
-  disclosed in-code).
+  the first export, aligned with isLiveAt and the strip (review r9 m5).
+  `valid_from` is receipted on fact rows (review r9 M1, superseding
+  r8 T4-M2's throw — the throw contradicted the #519 export-continues
+  ruling and named no row): -Infinity/NaN -> 0, +Infinity ->
+  OKF_MAX_DATE_MS (8.64e15, the ECMAScript Date maximum: never-live for
+  every representable instant; new Date(v) does not throw — a host
+  rendering the expanded-year form +275760-09-13 is the disclosed
+  residual). The substitution is PERMANENT after re-import: the sentinel
+  is a finite column value, so later exports emit it with no further
+  receipt. Sibling-subtree sharing on untouched containers is an
+  implementation detail, not a contract (r11 nit).
   The fallback lookup is own-property only — an okf_extra key named
   `constructor` must not inherit `Object.prototype.constructor` into the
   frontmatter (review r4 M2). One documented caveat: when a stored raw
