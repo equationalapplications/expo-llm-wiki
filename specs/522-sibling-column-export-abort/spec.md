@@ -1,6 +1,6 @@
 # Spec — #522: `okf_sources` / `okf_usage_window` can abort the whole bundle export
 
-Status: Draft
+Status: Reviewed
 Issue: equationalapplications/expo-llm-wiki#522
 Lane: okf sibling columns (the #519 hazard on `okf_verified`'s siblings)
 
@@ -52,38 +52,68 @@ Fence (#521 spec, r4 m5): the parser's silent clamp of non-finite
 `priority`/`access_count` to 0 is a recorded disposition. This lane must not
 receipt it, and must not disturb it.
 
-## Proposed change (owner rules per column)
+## Proposed change (owner rules per column) — APPROVED 2026-12-06
 
-Both columns get the #519/#520 pattern: export-continues, an unconditional
-return receipt (1-for-1 with the diagnostic emissions, Rule 6), and
-`onDiagnostic` hydrated diagnostics. No new diagnostic-union sprawl beyond one
-code per column, matching the `okf_verified_corrupt_dropped` precedent.
+The owner approved the recommended design and confirmed Q1–Q4 (Discord msg
+`1579102063327973608` + follow-ups). Both columns get the #519/#520 pattern:
+export-continues, an unconditional return receipt (1-for-1 with the diagnostic
+emissions, Rule 6), and `onDiagnostic` hydrated diagnostics. No new
+diagnostic-union sprawl beyond one code per column, matching the
+`okf_verified_corrupt_dropped` precedent.
 
-### `okf_sources` (list-valued) — option (a), per-element filter
+### Ruling Q1 — `okf_sources`: per-element filter
 
-Probe each entry's serializability during export. An entry the writer would
-throw on is omitted from the row's `sources` list; the good entries stay.
-Reporting: one `okf_sources_corrupt_dropped` diagnostic per affected row
-(operation `exportDump`, row id + count, no corrupt value content) plus a
-`droppedSources` receipt entry, same content-free identity + count contract as
-`droppedVerified`.
+Keep valid source entries; omit corrupt/unserializable ones. An entry is
+corrupt when it is not a plain object (`null`, primitives, arrays — the #519
+`[null, 42]` class: scalars never trip the writer throw, so the probe must be
+the plain-object contract, NOT "what makes `serializeFrontmatter` throw"),
+when it violates the entry contract (no non-empty string `resource` — the
+`parseSourcesFlexible` keep rule, okf-v03 §5.1/§11.2 rule 3), or when its
+structure exceeds the writer's depth budget. Valid entries stay; valid rows
+are never touched.
 
-Why per-element: `verified` set the precedent; a list can lose one bad entry
-and keep the rest, so keeping good entries is strictly better than dropping
-the column.
+### Ruling Q2 — `okf_usage_window`: whole-key omit
 
-### `okf_usage_window` (single object) — option (a) adapted, whole-key omit
+When the column is non-null and corrupt, the `usage_window` key is omitted
+whole — never emit a half-window. Corrupt means: not a plain object (array,
+primitive) or carrying a non-scalar field (`from: { deep: x }` violates the
+`{ from, to: string }` `OkfSourceUsageWindow` contract and would round-trip
+as a typed lie — probe P8's shape is IN scope, per the owner's contract
+check). A normal `null`/`undefined` window stays absent with ZERO diagnostic
+(absence is already the emitted shape for an unset window).
 
-Probe the window's serializability as one unit during export. A window the
-writer would throw on is omitted whole (the key disappears, like an empty
-`verified`); one receipt row + one `okf_usage_window_corrupt_dropped`
-diagnostic per affected row.
+### Ruling Q3 — receipts: two arrays, one item shape
 
-Why whole-key, not per-key: the window is one `{from, to}` unit; splitting it
-emits a half-window (`from` without `to`) that re-imports as a corrupted
-window. Absence only degrades freshness metadata — it never inverts meaning
-(the non-finite fallback rule). The scalar fields of a valid window are
-strings, so a valid window never trips the probe.
+Separate `droppedSources` and `droppedUsageWindow` arrays on
+`formatOkfBundle`'s return object, ALWAYS present (`[]` when clean, never
+`undefined`), reusing the exact `{ entityId, factId | taskId, count }` item
+shape the sibling receipts use (`count: 1` for `droppedUsageWindow` rows,
+entry count for `droppedSources` rows) so callers need no third receipt-item
+schema. Diagnostic detail keys are cloned cleanly per the `62b2eba4`
+copyDetail lesson (never share arrays with caller-mutable surfaces).
+
+### Ruling Q4 — diagnostic codes + semver
+
+`okf_sources_corrupt_dropped` and `okf_usage_window_corrupt_dropped`
+(`operation: 'exportDump'`, 1-for-1 with the return receipts whether or not
+`onDiagnostic` is passed). Implementation merges as `feat(core):` → MINOR
+release (`WikiDiagnosticCode` and `FormatOkfBundleResult` grow).
+
+### Contract check 1 — plain-object + round-trip contract (owner)
+
+The probe is the plain-object/round-trip contract, not merely "the writer
+throws": `okf_sources` rejects non-plain-object elements (`null`, primitives,
+arrays); `okf_usage_window` rejects non-plain-object values and windows whose
+`from`/`to` (or any field) is non-scalar — dropping beats emitting
+`{ from: { deep: x } }` just because two-level YAML serializes.
+
+### Contract check 2 — profiles (probed live + static read)
+
+`llm-wiki/1` never emits `sources` or `usage_window` at all
+(`factFrontmatterV1`/`taskFrontmatterV1` carry neither — read at `a23c5f55`),
+so only the v2/v3 builders reach the filters. In v1 a corrupt stored column
+is not emitted and not dropped — receipts stay empty there (nothing dropped
+⇒ nothing reported; pinned by test).
 
 ### Import boundary (option b) — rejected for this lane
 
@@ -104,12 +134,18 @@ replace the fix.
 - `packages/core/src/utils/formatOkfBundle.ts` — the two probes + receipt
   plumbing (mirrors `exportSanitizedVerified` / `droppedVerified`).
 - `packages/core/src/types.ts` — receipt types (`droppedSources`,
-  `droppedUsageWindow`) if they live beside `OkfVerifiedDropReceipt`.
+  `droppedUsageWindow`) and the two new `WikiDiagnosticCode` union members.
+- `packages/core/src/utils/diagnostics.ts` — `SEVERITY` map entry + message
+  per new code (one line each, added cleanly).
+- `apps/docs/src/content/docs/guides/diagnostics.md` — one table row per new
+  code (docs-table single-line rule).
 - `packages/core/src/services/ImportExportService.ts` — unchanged unless the
-  owner picks (b).
+  owner picks (b) (rejected; see below).
 - Tests: RED-first pins committed from the probe set (writer abort both
   columns, both row kinds; import-brick round trip; parser silent-drop
-  unchanged; good entries survive; receipt 1-for-1 with diagnostics;
+  unchanged; good entries survive; non-plain-object corruption classes —
+  `null`/scalar/array elements and values; receipt 1-for-1 with diagnostics
+  with and without `onDiagnostic`; always-present `[]`; v1 emits nothing;
   copy-on-write). New file `formatOkfSourcesWindows.test.ts` or extensions in
   `formatOkfNonFinite.test.ts` — implementer picks per incumbent style.
 
@@ -125,14 +161,18 @@ replace the fix.
 - Docs: if diagnostics tables list `okf_verified_corrupt_dropped`, add the two
   new codes on one line each (docs-table single-line rule).
 
-## Open questions for the owner
+## Open questions — ALL RESOLVED by owner 2026-12-06 (see Rulings Q1–Q4 above)
 
-1. `okf_sources`: per-element filter (recommended) vs whole-column omit?
-2. `okf_usage_window`: whole-key omit (recommended) vs per-key strip?
-3. Receipt naming `droppedSources` / `droppedUsageWindow` — OK, or fold both
-   into one receipt list?
-4. Diagnostic codes `okf_sources_corrupt_dropped` /
-   `okf_usage_window_corrupt_dropped` — OK?
+1. ~~`okf_sources`: per-element filter (recommended) vs whole-column omit?~~
+   → Per-element filter.
+2. ~~`okf_usage_window`: whole-key omit (recommended) vs per-key strip?~~
+   → Whole-key omit; `null`/`undefined` stays absent with zero diagnostic.
+3. ~~Receipt naming `droppedSources` / `droppedUsageWindow` — OK, or fold both
+   into one receipt list?~~ → Two separate arrays, shared
+   `{ entityId, factId | taskId, count }` item shape, always present.
+4. ~~Diagnostic codes `okf_sources_corrupt_dropped` /
+   `okf_usage_window_corrupt_dropped` — OK?~~ → Confirmed;
+   `feat(core):` MINOR release.
 
 ## Rejected alternatives
 
