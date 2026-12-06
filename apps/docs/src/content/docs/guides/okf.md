@@ -17,7 +17,8 @@ import { formatOkfBundle } from '@equationalapplications/core-llm-wiki';
 import type { WikiDiagnostic } from '@equationalapplications/core-llm-wiki';
 
 const dump = await wiki.exportDump(['user-123']);
-// `droppedVerified` always reports export omissions (INTENT rule 6);
+// `droppedVerified`/`droppedNonFinite`/`droppedSources`/`droppedUsageWindow`
+// always report export omissions (INTENT rule 6);
 // pass your engine onDiagnostic handler (WikiOptions.onDiagnostic) to
 // also receive the hydrated okf_verified_corrupt_dropped diagnostics:
 const onDiagnostic: ((d: WikiDiagnostic) => void) | undefined = options?.onDiagnostic;

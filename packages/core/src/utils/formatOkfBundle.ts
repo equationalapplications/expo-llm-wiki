@@ -1,4 +1,4 @@
-import type { MemoryDump, WikiDiagnostic, WikiEdge, WikiFact, WikiSourcePointer, WikiTask, WikiEvent } from '../types';
+import type { MemoryDump, WikiDiagnostic, WikiDiagnosticCode, WikiEdge, WikiFact, WikiSourcePointer, WikiTask, WikiEvent } from '../types';
 import {
   appendEventIdComment,
   appendRelatedSection,
@@ -14,6 +14,7 @@ import {
   type OkfIndexEntry,
   type OkfIndexSection,
   type OkfLogEntry,
+  type OkfSource,
   type OkfVerifiedEntry,
 } from '@equationalapplications/core-okf';
 import { emitDiagnostic, type DiagnosticTarget } from './diagnostics';
@@ -36,16 +37,27 @@ export type OkfVerifiedDropReceipt =
   | { entityId: string; factId: string; count: number }
   | { entityId: string; taskId: string; count: number };
 
+/** #522 Q3: the `droppedSources` item shape — deliberately the SAME
+ *  content-free `{ entityId, factId | taskId, count }` schema as
+ *  `OkfVerifiedDropReceipt` (and `droppedUsageWindow`), so callers need no
+ *  third receipt-item shape. */
+export type OkfSourcesDropReceipt = OkfVerifiedDropReceipt;
+/** #522 Q3: the `droppedUsageWindow` item shape (`count` is always 1). */
+export type OkfUsageWindowDropReceipt = OkfVerifiedDropReceipt;
+
 export interface FormatOkfBundleOptions {
   /** Defaults to 'llm-wiki/3'. Pass 'llm-wiki/1' or 'llm-wiki/2' to force the older subsets. */
   profile?: OkfFormatProfile;
   /**
-   * #519: receives one hydrated `okf_verified_corrupt_dropped` per stored
-   * row whose `okf_verified` list held elements the export had to omit
-   * (same shape as the engine's `onDiagnostic` option, so a host's
-   * existing handler wires here directly). Omitting it changes nothing
-   * about the exported bytes — the filter is unconditional; the callback
-   * only controls reporting.
+   * #519 (+ #522): receives one hydrated diagnostic per stored row the
+   * export had to fix — `okf_verified_corrupt_dropped`,
+   * `okf_sources_corrupt_dropped`, `okf_usage_window_corrupt_dropped`
+   * (one per offending row per column) and, downstream in the same call,
+   * `okf_nonfinite_row_field_omitted` (same shape as the engine's
+   * `onDiagnostic` option, so a host's existing handler wires here
+   * directly). Omitting it changes nothing about the exported bytes — the
+   * filters are unconditional; the callback only controls reporting (the
+   * return receipts fire either way).
    */
   onDiagnostic?: (diagnostic: WikiDiagnostic) => void;
 }
@@ -552,6 +564,227 @@ function exportSanitizedVerified(
 }
 
 /**
+ * #522 (owner rulings Q1–Q3, 2026-12-06 — spec
+ * `specs/522-sibling-column-export-abort`): the #519 hazard on
+ * `okf_verified`'s sibling columns. A stored `okf_sources` entry that is
+ * not a plain object (`null`, a primitive, an array — they serialize fine,
+ * so the probe is the PLAIN-OBJECT contract, not "the writer throws"),
+ * that lacks a non-empty string `resource` (the §5.1/§11.2 rule-3 keep
+ * rule), or that the frontmatter writer cannot serialize is omitted from
+ * that row's exported `sources` list; a stored `okf_usage_window` that is
+ * not a plain object or that carries a non-scalar field is omitted WHOLE
+ * (never a half-window — a mapping where the `{ from, to }` window
+ * contract wants strings would round-trip as a typed lie). A normal
+ * `null`/`undefined` window stays absent with ZERO diagnostic. Each
+ * offending row emits one hydrated diagnostic per column
+ * (`operation: 'exportDump'`, row id + count, never the values) plus the
+ * 1-for-1 unconditional receipts `droppedSources` / `droppedUsageWindow`
+ * — same `{ entityId, factId | taskId, count }` item shape as
+ * `droppedVerified` (Q3: callers need no third receipt-item schema; the
+ * detail carries only primitives, so the `62b2eba4` copyDetail aliasing
+ * lesson cannot recur). A bare valid source object wraps to a one-element
+ * list (§11.2 rule 2) without a drop; a bare scalar is one dropped entry.
+ * Clean rows pass through untouched — copy-on-write, no diagnostic.
+ */
+function exportSanitizedSiblingColumns(
+  bundle: { facts: WikiFact[]; tasks: WikiTask[] },
+  entityId: string,
+  diagnosticTarget: DiagnosticTarget,
+  droppedSources: OkfVerifiedDropReceipt[],
+  droppedUsageWindow: OkfVerifiedDropReceipt[],
+): { facts: WikiFact[]; tasks: WikiTask[] } {
+  const isScalar = (v: unknown): boolean =>
+    v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean';
+  const Corrupt = Symbol('corrupt');
+  // Probe-neutralize non-finite leaves BEFORE the serialize probe (T3 c1
+  // M1): the #521 non-finite stripper owns non-finite VALUES (field-level
+  // strip + okf_nonfinite_row_field_omitted, probed live on main —
+  // `sources[0].usage_count` was stripped, not the entry), so a non-finite
+  // leaf must not read as depth-corruption here. Depth corruption survives
+  // the neutralization and still fails the probe. Depth-capped (writer
+  // budget is 2 levels; deeper than 4 is corrupt by any reading) and
+  // cycle-safe.
+  const probeView = (value: unknown, depth = 0): unknown | typeof Corrupt => {
+    if (depth > 4) return Corrupt;
+    if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+    if (value === null || typeof value !== 'object') return value;
+    if (Array.isArray(value)) {
+      const out: unknown[] = [];
+      for (const item of value) {
+        const v = probeView(item, depth + 1);
+        if (v === Corrupt) return Corrupt;
+        out.push(v);
+      }
+      return out;
+    }
+    if (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) {
+      return Corrupt;
+    }
+    // NULL-PROTOTYPE clone (T4 c1 M1): on a prototype-carrying `{}`, the
+    // assignment `out.__proto__ = x` swaps the prototype instead of creating
+    // an own key, so a JSON-parsed own `__proto__` key would VANISH from the
+    // view — the probe would pass while the real writer throws on the
+    // original. On a null-prototype object `__proto__` is plain data.
+    const out: Record<string, unknown> = Object.create(null);
+    for (const [k, v] of Object.entries(value)) {
+      const p = probeView(v, depth + 1);
+      if (p === Corrupt) return Corrupt;
+      if (p !== undefined) out[k] = p;
+    }
+    return out;
+  };
+  const isValidSourceShape = (v: unknown): v is OkfSource =>
+    !!v &&
+    typeof v === 'object' &&
+    !Array.isArray(v) &&
+    (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null) &&
+    typeof (v as { resource?: unknown }).resource === 'string' &&
+    (v as { resource: string }).resource !== '';
+  const sourcesProbe = (element: OkfSource): boolean => {
+    const view = probeView(element);
+    if (view === Corrupt) return false;
+    try {
+      // The probe frontmatter is a real writer call on a minimal fact —
+      // same probe discipline as `exportSanitizedVerified` (the catch is
+      // deliberately TOTAL: any writer exception marks the entry
+      // unexportable; err on the side of keeping the export alive). The
+      // view is the non-finite-neutralized clone: a non-finite leaf is the
+      // #521 stripper's ownership (field-level strip + receipt downstream),
+      // not depth corruption (T3 c1 M1).
+      serializeFrontmatter({
+        type: 'fact',
+        id: 'probe',
+        title: 'probe',
+        timestamp: '1970-01-01T00:00:00.000Z',
+        sources: [view as OkfSource],
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  // Contract check 1 applied INSIDE source entries too (T4 c1 m1 re-point:
+  // the LIVE branch). A nested `usage_window` must be a plain object (or
+  // absent) — a scalar/array/non-plain value would serialize as a typed lie
+  // (`usage_window: 2026-01`) that the writer probe happily accepts. The
+  // scalar-FIELD check is deliberately absent here: a collection under the
+  // depth-1 entry mapping already fails the writer probe (depth throw), so
+  // that branch would be dead code (T4 c1 m1).
+  const entryWindowOk = (element: OkfSource): boolean => {
+    const window = (element as { usage_window?: unknown }).usage_window;
+    if (window === undefined || window === null) return true;
+    if (typeof window !== 'object' || Array.isArray(window)) return false;
+    const proto = Object.getPrototypeOf(window);
+    return proto === Object.prototype || proto === null;
+  };
+  const windowProbe = (window: Record<string, unknown>): boolean => {
+    // Q2 contract check FIRST: every field must be a scalar — or ABSENT:
+    // the writer skips `undefined` fields (the entry filter in
+    // serializeFlowMappingValue), so `{ from: '2026-01-01', to: undefined }`
+    // is a writer-tolerated shape, not a corrupt one (r1 T1.5 MAJOR 1). The
+    // P8 shape (`from: { deep: x }`) serializes fine at two levels — the
+    // writer probe alone would pass it, and a half-typed window must not
+    // ship.
+    if (!Object.values(window).every((v) => v === undefined || isScalar(v))) return false;
+    // The scalar check subsumes the serialize probe here: a window whose
+    // fields are all scalars (on a plain object, enforced by the corrupt
+    // check) cannot trip any writer throw — depth is bounded and values are
+    // representable (T4 c1 m6: the redundant second writer call removed).
+    return true;
+  };
+  const emitDrop = (
+    row: WikiFact | WikiTask,
+    key: 'factId' | 'taskId',
+    code: WikiDiagnosticCode,
+    dropped: number,
+    receipts: OkfVerifiedDropReceipt[],
+  ): void => {
+    emitDiagnostic(
+      diagnosticTarget,
+      {
+        code,
+        operation: 'exportDump',
+        trigger: 'call',
+        entityId,
+        detail:
+          key === 'factId' ? { factId: row.id, count: dropped } : { taskId: row.id, count: dropped },
+      },
+    );
+    // 1-for-1 with the emission, and unconditional (Rule 6 — the receipt
+    // lands whether or not the host passed `onDiagnostic`).
+    receipts.push(
+      key === 'factId'
+        ? { entityId, factId: row.id, count: dropped }
+        : { entityId, taskId: row.id, count: dropped },
+    );
+  };
+  const sanitize = <T extends WikiFact | WikiTask>(row: T, key: 'factId' | 'taskId'): T => {
+    let changed = false;
+    let sources: OkfSource[] | undefined;
+    // --- okf_sources (per-element, Q1) ---
+    // Truthiness guard (T3 c1 m1): the builders gate on truthiness, so a
+    // falsy scalar ('' | 0 | false) was NEVER on the wire — absent, zero
+    // diagnostic ("nothing dropped ⇒ nothing reported"). `[]` is truthy and
+    // flows through with no drops.
+    const rawSources: unknown = (row as unknown as { okf_sources?: unknown }).okf_sources;
+    if (rawSources) {
+      let list: unknown[];
+      let dropped = 0;
+      if (Array.isArray(rawSources)) {
+        list = rawSources;
+      } else if (isValidSourceShape(rawSources)) {
+        list = [rawSources]; // §11.2 rule 2: bare mapping = one-item list
+      } else {
+        list = [];
+        dropped = 1; // a bare scalar is one dropped entry
+      }
+      const kept = list.filter(
+        (entry): entry is OkfSource =>
+          isValidSourceShape(entry) && entryWindowOk(entry) && sourcesProbe(entry),
+      );
+      dropped += list.length - kept.length;
+      if (dropped > 0) {
+        emitDrop(row, key, 'okf_sources_corrupt_dropped', dropped, droppedSources);
+        changed = true;
+      } else if (!Array.isArray(rawSources)) {
+        changed = true; // wrapped bare object
+      }
+      sources = kept;
+    }
+    // --- okf_usage_window (whole-key omit, Q2) ---
+    // Same truthiness guard: falsy scalars were never emitted.
+    const rawWindow: unknown = (row as unknown as { okf_usage_window?: unknown }).okf_usage_window;
+    let windowOmitted = false;
+    if (rawWindow) {
+      const winProto = typeof rawWindow === 'object' ? Object.getPrototypeOf(rawWindow) : null;
+      const corrupt =
+        typeof rawWindow !== 'object' ||
+        Array.isArray(rawWindow) ||
+        // PLAIN object only (r2 T1.5 minor 3): a Date/Map would pass the
+        // scalar check with zero own enumerable fields and ship as
+        // `usage_window: {}` — drop it instead.
+        (winProto !== Object.prototype && winProto !== null) ||
+        !windowProbe(rawWindow as Record<string, unknown>);
+      if (corrupt) {
+        emitDrop(row, key, 'okf_usage_window_corrupt_dropped', 1, droppedUsageWindow);
+        windowOmitted = true;
+        changed = true;
+      }
+    }
+    if (!changed) return row;
+    return {
+      ...row,
+      ...(sources !== undefined ? { okf_sources: sources } : {}),
+      ...(windowOmitted ? { okf_usage_window: undefined } : {}),
+    } as T;
+  };
+  return {
+    facts: bundle.facts.map((f) => sanitize(f, 'factId')),
+    tasks: bundle.tasks.map((t) => sanitize(t, 'taskId')),
+  };
+}
+
+/**
  * Format a store dump as an OKF bundle (#519, owner ruling option 1 +
  * the `droppedVerified` return receipt, 2026-12-05): a stored
  * `okf_verified` element the writer cannot serialize — or that violates
@@ -767,7 +1000,13 @@ export interface OkfNonFiniteDropReceipt {
 export function formatOkfBundle(
   dump: MemoryDump,
   options?: FormatOkfBundleOptions,
-): { files: OkfFile[]; droppedVerified: OkfVerifiedDropReceipt[]; droppedNonFinite: OkfNonFiniteDropReceipt[] } {
+): {
+  files: OkfFile[];
+  droppedVerified: OkfVerifiedDropReceipt[];
+  droppedNonFinite: OkfNonFiniteDropReceipt[];
+  droppedSources: OkfSourcesDropReceipt[];
+  droppedUsageWindow: OkfUsageWindowDropReceipt[];
+} {
   const profile: OkfFormatProfile = options?.profile ?? DEFAULT_PROFILE;
   const isV3 = profile === 'llm-wiki/3';
   const okfVersion = profile === 'llm-wiki/1' ? '0.1' : profile === 'llm-wiki/2' ? '0.2' : '0.3';
@@ -803,19 +1042,29 @@ export function formatOkfBundle(
   const diagnosticTarget: DiagnosticTarget = { onDiagnostic: options?.onDiagnostic };
   const droppedVerified: OkfVerifiedDropReceipt[] = [];
   const droppedNonFinite: OkfNonFiniteDropReceipt[] = [];
+  const droppedSources: OkfSourcesDropReceipt[] = [];
+  const droppedUsageWindow: OkfUsageWindowDropReceipt[] = [];
 
   for (const [entityId, bundle] of Object.entries(dump.entities)) {
     const dir = sanitizeForFilename(entityId);
-    // #519: drop contract-violating `okf_verified` elements up front, per
-    // row, with a diagnostic — every later use (paths, index entries,
-    // frontmatter, v2 and v3 builders) sees the sanitized rows. The
-    // llm-wiki/1 profile omits `verified` from the wire entirely (by
-    // design), so there is nothing to drop or report there — the pass is
-    // skipped and v1 behaves exactly as before, diagnostics included.
+    // #519 (+ #522 sibling columns): drop contract-violating `okf_verified`
+    // elements up front, per row, with diagnostics — every later use (paths,
+    // index entries, frontmatter, v2 and v3 builders) sees the sanitized
+    // rows; `exportSanitizedSiblingColumns` then filters `okf_sources` /
+    // `okf_usage_window` the same way. The llm-wiki/1 profile omits all
+    // three trust columns from the wire entirely (by design), so there is
+    // nothing to drop or report there — the passes are skipped and v1
+    // behaves exactly as before, diagnostics included.
     const { facts, tasks } =
       profile === 'llm-wiki/1'
         ? bundle
-        : exportSanitizedVerified(bundle, entityId, diagnosticTarget, droppedVerified);
+        : exportSanitizedSiblingColumns(
+            exportSanitizedVerified(bundle, entityId, diagnosticTarget, droppedVerified),
+            entityId,
+            diagnosticTarget,
+            droppedSources,
+            droppedUsageWindow,
+          );
     const factIdToFilename = new Map(
       facts.map(f => [f.id, sanitizeConceptId(f.id)] as const),
     );
@@ -960,5 +1209,5 @@ export function formatOkfBundle(
     ),
   });
 
-  return { files, droppedVerified, droppedNonFinite };
+  return { files, droppedVerified, droppedNonFinite, droppedSources, droppedUsageWindow };
 }
