@@ -1,3 +1,31 @@
+## [9.22.2](https://github.com/equationalapplications/expo-llm-wiki/compare/v9.22.1...v9.22.2) (2026-12-06)
+
+### Bug Fixes
+
+* **core:** copy-on-write strip, own-property fallback lookup, receipt count — 3-3 r4 fold ([b18bcb5](https://github.com/equationalapplications/expo-llm-wiki/commit/b18bcb5d2ed5458d1c864bf59a7ccbe9392e260a))
+* **core:** export-continue on non-finite row fields + import clamp — 3-3 r2 fold ([3d203f5](https://github.com/equationalapplications/expo-llm-wiki/commit/3d203f5903a20abc7902721006b09e101d1f045f)), closes [#519](https://github.com/equationalapplications/expo-llm-wiki/issues/519)
+* **core:** isolate droppedNonFinite receipts from diagnostic-hook mutation ([62b2eba](https://github.com/equationalapplications/expo-llm-wiki/commit/62b2eba4c592b27bd406d108820e8e4351ee6a6e))
+* **core:** receipted finite fallbacks for non-finite valid_from — 3-3 r9 fold ([2732ad0](https://github.com/equationalapplications/expo-llm-wiki/commit/2732ad0f77e7ef1f589c3c8a76fa88da0eb59f99)), references [#519](https://github.com/equationalapplications/expo-llm-wiki/issues/519)
+* **core:** root->record depth exemption + sign-aware valid_to fallback — 3-3 r7 fold ([d8a2c81](https://github.com/equationalapplications/expo-llm-wiki/commit/d8a2c81fe6efb36b2529dee5e5b8a0ea1dcb166b))
+* **core:** root-only fallback via explicit isRoot flag, writer-budget depth bound — 3-3 r6 fold ([be78244](https://github.com/equationalapplications/expo-llm-wiki/commit/be78244a7010c1793191b7df897fd3f54fd21c67))
+* **core:** root-only tombstone fallback, writer-faithful depth walk — 3-3 r5 fold ([2a68618](https://github.com/equationalapplications/expo-llm-wiki/commit/2a68618386b0abdd56c14dd2cdbd17504be90106))
+* **core:** sign-aware valid_to (fact rows) + valid_from +Infinity throw — 3-3 r8 fold ([dd524cc](https://github.com/equationalapplications/expo-llm-wiki/commit/dd524cc2912d2aabf5a01796eb1d2ebf9915ead5))
+* **core:** unconditional droppedNonFinite receipt, nested strip, tombstone fallback — 3-3 r3 fold ([712c4b7](https://github.com/equationalapplications/expo-llm-wiki/commit/712c4b7e4c8c0d2e27fd051180f00b56784f6f2e)), references [#519](https://github.com/equationalapplications/expo-llm-wiki/issues/519)
+* **okf:** fold 3-3 review r1 — B1 parse-path guard, anchor-shape quoting, C1 escapes, keyed error ([7fac589](https://github.com/equationalapplications/expo-llm-wiki/commit/7fac58956e992a97a5cea6efc78b560dc3725253)), references [#521](https://github.com/equationalapplications/expo-llm-wiki/issues/521)
+* **okf:** quote flow values/keys the parser rejected — [#521](https://github.com/equationalapplications/expo-llm-wiki/issues/521) round-trip matrix ([c9fbec4](https://github.com/equationalapplications/expo-llm-wiki/commit/c9fbec433e367d34096e81795280f51448d4f667))
+
+### Documentation
+
+* **core:** qualify the OKF_MAX_DATE_MS never-live claim to asOf < the sentinel ([302fa9a](https://github.com/equationalapplications/expo-llm-wiki/commit/302fa9a2d81c58383badb33aed4ab3a6cae860b7))
+* **spec:** 521 okf writer-side quoting — round-trip matrix spec + plan ([7ea5ef1](https://github.com/equationalapplications/expo-llm-wiki/commit/7ea5ef16a48252f254ad1ef55670cf907e7913dd))
+* **spec:** fold T4-r11 + haiku-delta nits — sentinel naming, permanent-substitution note, sharing non-contract ([f7b5a4e](https://github.com/equationalapplications/expo-llm-wiki/commit/f7b5a4e4cfe0fac72237d1f6811a9c11c58b31c9))
+
+### Tests
+
+* **core:** fold T4-r11 minors — OKF_MAX_DATE_MS constant, projection pin, gate test ([a87cee0](https://github.com/equationalapplications/expo-llm-wiki/commit/a87cee058ee85cd61733b748fac65b256fa8ab85))
+* **core:** spec throw-sentence retraction, NaN projection alignment, Date-safe sentinel — 3-3 r10 fold ([56f7001](https://github.com/equationalapplications/expo-llm-wiki/commit/56f7001485758de868d7f9d6f761a4c903e6501b))
+* **okf:** fold review findings — degenerate values + control-char keys in the [#521](https://github.com/equationalapplications/expo-llm-wiki/issues/521) matrix ([006a4e8](https://github.com/equationalapplications/expo-llm-wiki/commit/006a4e8cde49b42c955217e53ac2263b521ae6d3))
+
 ## [9.22.1](https://github.com/equationalapplications/expo-llm-wiki/compare/v9.22.0...v9.22.1) (2026-12-06)
 
 ### Bug Fixes
