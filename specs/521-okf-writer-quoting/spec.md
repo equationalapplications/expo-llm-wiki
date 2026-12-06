@@ -59,12 +59,17 @@ every consumer.
 
 ## Proposed change (writer-only)
 
-1. Extend `needsFlowQuoting` with `'`, `"`, and `\`.
-2. Add a flow-aware key serializer: quote a flow-mapping key when it holds any
+1. Extend `needsQuoting` with control characters (remaining C0, DEL, NEL,
+   U+2028, U+2029) so every scalar carrying them is quoted.
+2. Extend `quoteString` to escape what it now must carry: `\N`, `\L`, `\P`
+   for the YAML line-break family, `\xNN` for the remaining C0 controls and
+   DEL — the exact forms `unescapeFrontmatterString` already decodes.
+3. Extend `needsFlowQuoting` with `'`, `"`, and `\`.
+4. Add a flow-aware key serializer: quote a flow-mapping key when it holds any
    of `, { } [ ] ' " \`, or when the existing rules already quote it
    (whitespace, `needsQuoting`, ISO timestamp). `serializeFlowMappingValue`
    uses it; the top-level `serializeKey` stays byte-for-byte unchanged.
-3. `serializeValue` throws a keyed error on `NaN`, `Infinity`, `-Infinity`.
+5. `serializeValue` throws a keyed error on `NaN`, `Infinity`, `-Infinity`.
    The writer must fail explicitly, never emit a value it cannot represent.
 
 No parser change. No spec-text change. Emissions for hazard-free shapes stay

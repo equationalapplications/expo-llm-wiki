@@ -781,3 +781,96 @@ describe('parseFrontmatter — §A3a comments inside block collections + §A3c i
     expect(issues.some((i) => i.key === 'k' && i.reason === 'anchor_or_alias')).toBe(true);
   });
 });
+
+describe('#521 writer/parser round-trip matrix', () => {
+  // Every value the writer emits must come back deep-equal with zero issues,
+  // or the writer must have thrown. Byte-identity is pinned only for
+  // hazard-free shapes (the writer legitimately re-escapes hazard characters).
+  const HAZARD_VALUES: [string, string][] = [
+    ['apostrophe', "Bob's review"],
+    ['double quote', 'He said "hi"'],
+    ['backslash', 'a\\b'],
+    ['colon', 'a:b'],
+    ['comma', 'a,b'],
+    ['open brace', 'a{b'],
+    ['close brace', 'a}b'],
+    ['open bracket', 'a[b'],
+    ['close bracket', 'a]b'],
+    ['hash', 'a #b'],
+    ['leading whitespace', '  padded'],
+    ['trailing whitespace', 'padded  '],
+    ['newline', 'line1\nline2'],
+    ['carriage return', 'line1\rline2'],
+    ['tab', 'a\tb'],
+    ['NUL control', 'a\x00b'],
+    ['ESC control', 'a\x1Fb'],
+    ['NEL (U+0085)', 'a\u0085b'],
+    ['line separator (U+2028)', 'a\u2028b'],
+    ['paragraph separator (U+2029)', 'a\u2029b'],
+  ];
+
+  function expectRoundTrip(fm: Record<string, unknown>): void {
+    const serialized = serializeFrontmatter(fm as any);
+    const { frontmatter, issues } = parseFrontmatter(serialized);
+    expect(issues).toEqual([]);
+    expect(frontmatter).toEqual(fm);
+  }
+
+  it('round-trips every hazard character as a top-level scalar', () => {
+    for (const [name, v] of HAZARD_VALUES) {
+      expectRoundTrip({ type: 'fact', note: v });
+    }
+  });
+
+  it('round-trips every hazard character inside a flow mapping value', () => {
+    for (const [name, v] of HAZARD_VALUES) {
+      expectRoundTrip({ type: 'fact', meta: { note: v, by: 'human:bob' } });
+    }
+  });
+
+  it('round-trips every hazard character inside a flow sequence item', () => {
+    for (const [name, v] of HAZARD_VALUES) {
+      expectRoundTrip({ type: 'fact', tags: [v, 'plain'] });
+    }
+  });
+
+  it('round-trips every hazard character as a flow mapping KEY', () => {
+    const keys = [',', 'a,b', '{', '}', '[', ']', '#', ':', '"', "'", '\\', 'a b', '2026-01-01T00:00:00.000Z', 'null', 'true', '5'];
+    for (const k of keys) {
+      expectRoundTrip({ type: 'fact', meta: { [k]: 1, plain: 'x' } });
+    }
+  });
+
+  it('round-trips every hazard character as a TOP-LEVEL key', () => {
+    const keys = ['a,b', 'a{b', 'a}b', 'a[b', 'a]b', 'a:b', 'a"b', "a'b", 'a\\b', 'a b', '2026-01-01T00:00:00.000Z', 'null', 'true', '5'];
+    for (const k of keys) {
+      expectRoundTrip({ type: 'fact', [k]: 1 });
+    }
+  });
+
+  it('round-trips the #521 reproduction shape (verified-style array of mappings)', () => {
+    expectRoundTrip({
+      type: 'fact',
+      okf_verified: [{ by: 'human:bob', at: '2026-01-01T00:00:00.000Z', note: "Bob's review", 'a,b': 1 }],
+    });
+  });
+
+  it('escapes control characters — no raw C0/NEL/line-separator bytes in the output', () => {
+    const serialized = serializeFrontmatter({ type: 'fact', note: 'a\x00b\u0085c\u2028d' } as any);
+    expect(serialized).not.toMatch(/[\x00\u0085\u2028]/);
+    expectRoundTrip({ type: 'fact', note: 'a\x00b\u0085c\u2028d' });
+  });
+
+  it('throws explicitly on non-finite numbers instead of emitting a lossy literal', () => {
+    expect(() => serializeFrontmatter({ type: 'fact', n: NaN } as any)).toThrow(/non-finite/);
+    expect(() => serializeFrontmatter({ type: 'fact', n: Infinity } as any)).toThrow(/non-finite/);
+    expect(() => serializeFrontmatter({ type: 'fact', n: -Infinity } as any)).toThrow(/non-finite/);
+    // ...and a nested position too
+    expect(() => serializeFrontmatter({ type: 'fact', meta: { n: NaN } } as any)).toThrow(/non-finite/);
+  });
+
+  it('hazard-free shapes stay byte-identical (no over-quoting)', () => {
+    expect(serializeFrontmatter({ type: 'fact', x: 'plain', n: 5, ok: true, empty: null } as any))
+      .toBe('---\ntype: fact\nx: plain\nn: 5\nok: true\nempty: null\n---\n');
+  });
+});

@@ -304,24 +304,20 @@ describe('#519 export keeps going on unserializable okf_verified elements', () =
     expect(reimported.okf_parse_report?.droppedValues ?? []).toEqual([]);
   });
 
-  it('writer/parser fidelity boundary: exotic keys and apostrophes inside a kept element (T4 c1 m1 — reproduced)', () => {
-    // REPRODUCED (T4 c1 m1): the writer accepts a key holding `,` and a
-    // flow value holding an apostrophe; the parser's splitFlowEntries then
-    // rejects the whole `verified` value on re-import (reported through the
-    // parse report, no throw). The probe proves WRITER acceptance only —
-    // the round-trip fidelity of exotic shapes is the writer's general
-    // domain and is filed as a follow-up issue (`sources` shares the path).
-    // This test pins the current boundary so a writer fix shows up here.
+  it('writer/parser fidelity boundary: exotic keys and apostrophes round-trip (#521 writer fix)', () => {
+    // FIXED (#521): the writer now quotes flow values holding quotes/backslashes
+    // and flow keys holding flow-structural characters, so this element
+    // round-trips with an empty parse report. The pre-fix behavior (whole
+    // `verified` value dropped and reported) is pinned in the okf package's
+    // round-trip matrix; this pin guards the consumer-level contract.
     const exotic = { by: 'human:bob', at: '2026-01-01T00:00:00.000Z', note: "Bob's review", 'a,b': 1 };
     const dump = dumpOf([fact({ okf_verified: [exotic] })]);
     const { files } = formatOkfBundle(dump);
     expect(() => parseOkfBundle('demo', files)).not.toThrow();
     const reimported = parseOkfBundle('demo', files);
-    // The exotic element does not survive the parser today (follow-up
-    // #521): the whole `verified` value is dropped and REPORTED in the
-    // parse report. Both halves pinned, so a writer fix shows up here.
     const dropped = reimported.okf_parse_report?.droppedValues ?? [];
-    expect(dropped.some((entry) => entry.key === 'verified')).toBe(true);
+    expect(dropped).toEqual([]);
+    expect(reimported.entities.demo.facts[0].okf_verified).toEqual([exotic]);
     expect(reimported.entities.demo.facts[0].id).toBe('f1');
   });
 

@@ -17,6 +17,10 @@ function isIso8601Timestamp(value: string): boolean {
 function needsQuoting(value: string): boolean {
   if (value !== value.trim()) return true;
   if (/[\n\r\t]/.test(value)) return true;
+  // #521: control characters (remaining C0, DEL, NEL, U+2028/2029) must not
+  // ride raw in a scalar — strict YAML consumers treat NEL as a line break.
+  // Quoting routes them through quoteString's \xNN / \N / \L / \P escapes.
+  if (/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\u0085\u2028\u2029]/.test(value)) return true;
   if (isIso8601Timestamp(value)) return false;
 
   // Quote strings that YAML could otherwise parse as collections/indicators.
@@ -35,7 +39,14 @@ function quoteString(value: string): string {
     .replace(/"/g, '\\"')
     .replace(/\n/g, '\\n')
     .replace(/\r/g, '\\r')
-    .replace(/\t/g, '\\t');
+    .replace(/\t/g, '\\t')
+    // YAML line-break characters beyond \n: escaped in the same forms the
+    // parser decodes (CT #231 interop with the Rust write path).
+    .replace(/\u0085/g, '\\N')
+    .replace(/\u2028/g, '\\L')
+    .replace(/\u2029/g, '\\P')
+    // Remaining C0 controls + DEL: \xNN, decoded by the parser.
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, '0')}`);
   return `"${escaped}"`;
 }
 
@@ -62,7 +73,15 @@ function serializeKey(key: string): string {
 function serializeValue(value: unknown): string {
   if (value === null) return 'null';
   if (typeof value === 'boolean') return String(value);
-  if (typeof value === 'number') return String(value);
+  if (typeof value === 'number') {
+    // #521: a non-finite number would serialize as a bare `NaN`/`Infinity`
+    // literal, which the parser reads back as a STRING — a silent type
+    // change. Fail explicitly instead (issue #521 round-trip contract).
+    if (!Number.isFinite(value)) {
+      throw new Error(`serializeFrontmatter: non-finite number cannot be represented (value: ${String(value)})`);
+    }
+    return String(value);
+  }
   if (typeof value === 'string') return serializeScalarString(value);
   if (Array.isArray(value)) return serializeFlowSequenceValue(value);
   if (typeof value === 'object') return serializeFlowMappingValue(value as Record<string, OkfFrontmatterValue>);
@@ -83,11 +102,25 @@ function serializeValue(value: unknown): string {
  * which key it's under.
  */
 function needsFlowQuoting(value: string): boolean {
-  return needsQuoting(value) || /[,{}[\]/:]/.test(value);
+  return needsQuoting(value) || /[,{}[\]/:'"\\]/.test(value);
 }
 
 function serializeFlowScalarString(value: string): string {
   return needsFlowQuoting(value) ? quoteString(value) : value;
+}
+
+/**
+ * Quote a flow-MAPPING KEY. Keys ride the same span scan as values inside
+ * `splitFlowEntries`, so a key holding `, { } [ ]` breaks entry splitting and
+ * a key holding `'`, `"`, or `\` mid-token breaks the quote-span scan — each
+ * must be quoted (issue #521). On top of that, the same rules as the
+ * top-level `serializeKey` apply (whitespace, `needsQuoting`, ISO timestamp).
+ */
+function serializeFlowKey(key: string): string {
+  if (/[,{}[\]/:'"\\]/.test(key) || /\s/.test(key) || needsQuoting(key) || isIso8601Timestamp(key)) {
+    return quoteString(key);
+  }
+  return key;
 }
 
 /** Emit a plain object as an inline flow mapping `{ k: v, k: v }`. At most one
@@ -109,7 +142,7 @@ function serializeFlowMappingValue(obj: Record<string, OkfFrontmatterValue>, dep
     } else {
       throw new Error(`serializeFlowMappingValue: unsupported value type for key "${k}"`);
     }
-    return `${serializeKey(k)}: ${rendered}`;
+    return `${serializeFlowKey(k)}: ${rendered}`;
   });
   return `{ ${parts.join(', ')} }`;
 }
