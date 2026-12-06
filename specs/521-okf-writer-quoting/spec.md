@@ -156,7 +156,10 @@ NaN through `Number(row.priority)`. So (r2 fold, corrected in r3):
   `formatOkfBundle` return (`{ entityId, factId | taskId, keys, count }`,
   exported from the package entry) alongside `droppedVerified`, 1-for-1
   with the new `okf_nonfinite_row_field_omitted` diagnostics (severity
-  warn, keyed paths) — Rule 6, review r3 M1.
+  warn, keyed paths) — Rule 6, review r3 M1. The emitted diagnostic's
+  `detail` is a defensive copy — `copyDetail` clones `keys` alongside
+  `chunkIndexes` — so a hook mutating `detail.keys` cannot corrupt the
+  returned receipt (CodeRabbit r3 m1 fold, 2026-12-06).
 - `parseOkfBundle` clamps `priority` and `access_count` to 0 when
   non-finite (same finite-guard style as the existing `optionalEpoch`
   check). The other numeric frontmatter fields are already finite-safe on

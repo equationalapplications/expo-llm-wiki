@@ -64,6 +64,22 @@ describe('non-finite numeric row fields export-continue (#521 review r2/r3)', ()
     expect(back.entities.demo.tasks[0].id).toBe('t1');
   });
 
+  it('an onDiagnostic hook mutating detail.keys cannot corrupt the droppedNonFinite receipt (CodeRabbit r3 m1)', () => {
+    const diagnostics: WikiDiagnostic[] = [];
+    const { droppedNonFinite } = formatOkfBundle(dumpOf([], [{ ...baseTask, priority: Infinity }]), {
+      onDiagnostic: (d) => {
+        diagnostics.push(d);
+        // A hostile hook mutating the diagnostic detail must not reach the
+        // returned receipt — emitDiagnostic clones detail (copyDetail).
+        if (d.detail?.keys) d.detail.keys.push('HACKED');
+      },
+    });
+    expect(diagnostics.length).toBe(1);
+    expect(diagnostics[0].detail?.keys).toContain('HACKED'); // the hook saw its own copy
+    expect(droppedNonFinite[0].keys).toEqual(['priority']);
+    expect(droppedNonFinite[0].count).toBe(1);
+  });
+
   it('a bare formatOkfBundle call (no hooks) still gets the droppedNonFinite receipt (r3 M1)', () => {
     const { files, droppedNonFinite } = formatOkfBundle(dumpOf([], [{ ...baseTask, priority: -Infinity }]));
     expect(files.find((f) => f.path.endsWith('tasks/t1.md'))!.content).not.toContain('priority:');

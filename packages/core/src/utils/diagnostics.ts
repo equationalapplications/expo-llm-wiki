@@ -208,6 +208,10 @@ const warnedNonFunction = new WeakSet<object>();
 function copyDetail(detail: WikiDiagnosticDetail): WikiDiagnosticDetail {
   const copy: WikiDiagnosticDetail = { ...detail };
   if (detail.chunkIndexes) copy.chunkIndexes = detail.chunkIndexes.slice();
+  // The non-finite receipt's `keys` array rides BOTH the emitted diagnostic
+  // and the returned `droppedNonFinite` entry — a hook mutating the detail
+  // must not corrupt the receipt (CodeRabbit r3 m1).
+  if (detail.keys) copy.keys = detail.keys.slice();
   return copy;
 }
 
