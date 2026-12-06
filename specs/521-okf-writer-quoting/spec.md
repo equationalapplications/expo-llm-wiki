@@ -111,14 +111,24 @@ NaN through `Number(row.priority)`. So (r2 fold, corrected in r3):
   COPY-ON-WRITE (review r4 M1, convergent: nested containers arrive by
   reference from the caller's dump; the r3 in-place walk silently edited
   the caller's data and made a second export's receipt empty) and
-  recursive to every container shape the writer can emit without an
-  explicit depth throw (the r2 strip was top-level only and let a nested
-  value abort the export — a regression this PR introduced; review r3
-  M2). `deleted_at` falls back to epoch 0 instead of being omitted: an
-  absent tombstone re-imports as live, which inverts meaning (review r3
-  M3). Fields whose absence merely downgrades the lifecycle (`valid_to`,
-  `superseded_at`, `resolved_at`) are omitted by the same policy — the
-  row re-imports degraded, not inverted (review r4 m2, policy recorded).
+  recursive to every container shape the writer can emit — the walk's
+  depth budget mirrors the writer's (mapping->array consumes one below
+  the root, free at the root; array->mapping/array->record are the base
+  shape; record->record and array->array consume one — the deepest legal
+  writer shape sits at depth 1; r2 was top-level only and let a nested
+  value abort the export, a regression this PR introduced, review r3
+  M2; the r4/r5 rewrites briefly narrowed then over-widened the reach,
+  settled in r6). `deleted_at` falls back to epoch 0 — but ONLY on the
+  row's own top-level key (an explicit isRoot flag: an empty-string key
+  must not read as root, review r6 T4-m1): an absent tombstone
+  re-imports as live, which inverts meaning (review r3 M3). Fields
+  whose absence merely downgrades the lifecycle are omitted by the same
+  policy (review r4 m2, r6 T4-M1 REJECTED with citation: `valid_to` is
+  engine-side only — no frontmatter builder emits it, wireProjectionV3
+  projects only status keys — so the proposed sign-aware fallback was
+  dead code; the only carrier is a host okf_extra key named valid_to,
+  foreign data, omitted). The fallback lookup is own-property only
+  (review r4 M2).
   The fallback lookup is own-property only — an okf_extra key named
   `constructor` must not inherit `Object.prototype.constructor` into the
   frontmatter (review r4 M2). One documented caveat: when a stored raw
@@ -188,7 +198,17 @@ pinned only for shapes with no quoting need. Matrix, one test per family:
 - `packages/okf/src/frontmatter.ts`
 - `packages/okf/__tests__/frontmatter.test.ts`
 - `packages/core/__tests__/formatOkfExportVerified.test.ts`
-- `specs/521-okf-writer-quoting/` (spec, plan, LEDGER)
+- `packages/core/src/utils/formatOkfBundle.ts` (r2/r3 consumer guard:
+  strip + receipt)
+- `packages/core/src/utils/parseOkfBundle.ts` (r2: import clamp)
+- `packages/core/src/utils/diagnostics.ts`, `packages/core/src/types.ts`
+  (new diagnostic code + detail.keys)
+- `packages/core/src/index.ts` (receipt type export)
+- `packages/core/__tests__/formatOkfNonFinite.test.ts` (r2/r3 suite)
+- `apps/docs/src/content/docs/guides/diagnostics.md` (r3: table row +
+  prose)
+- `specs/521-okf-writer-quoting/spec.md` (plan.md/LEDGER.md per the
+  specs/README lifecycle: deleted before the ready flip)
 
 ## Gates
 

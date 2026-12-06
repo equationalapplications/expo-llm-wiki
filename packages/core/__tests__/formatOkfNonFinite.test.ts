@@ -153,20 +153,52 @@ describe('non-finite numeric row fields export-continue (#521 review r2/r3)', ()
     expect(droppedNonFinite[0].keys).toContain('meta.deleted_at');
   });
 
-  it('strips every shape the writer can emit — deep array/mapping chains (r5 T4-M1)', () => {
-    // array -> mapping -> array -> mapping -> scalar, the deepest legal shape
-    const fact = { ...baseFact, okf_extra: { chain: [{ inner: [Infinity] }] } } as unknown as WikiFact;
+  it('strips every shape the writer can emit — deep array/mapping chains (r5 T4-M1, r6 m5)', () => {
+    // array -> mapping -> array -> mapping -> scalar: the deepest legal
+    // writer shape (serializeFlowSequenceValue throws on a second nested
+    // array, so nothing deeper is reachable).
+    const fact = { ...baseFact, okf_extra: { chain: [{ inner: [{ x: Infinity }] }] } } as unknown as WikiFact;
     const { files, droppedNonFinite } = formatOkfBundle(dumpOf([fact], []));
-    expect(files.find((f) => f.path.endsWith('facts/f1.md'))!.content).not.toContain('Infinity');
-    expect(droppedNonFinite[0].keys).toContain('chain[0].inner[0]');
+    const factFile = files.find((f) => f.path.endsWith('facts/f1.md'))!;
+    expect(factFile.content).not.toContain('Infinity');
+    expect(droppedNonFinite[0].keys).toContain('chain[0].inner[0].x');
+    // ...and the stripped output still parses back cleanly
+    const back = parseOkfBundle('demo', files);
+    expect(back.entities.demo.facts[0].id).toBe('f1');
   });
 
-  it('untouched subtrees stay reference-shared (copy-on-write clean path, r4 M1)', () => {
-    const extras = { keep: 'me' };
-    const fact = { ...baseFact, okf_extra: { keep: extras, n: 1e999 } } as unknown as WikiFact;
+  it('a budget-consuming nested array ([[Infinity]]) is stripped too (r6 m5)', () => {
+    const fact = { ...baseFact, okf_extra: { pairs: [[Infinity]] } } as unknown as WikiFact;
+    const { files, droppedNonFinite } = formatOkfBundle(dumpOf([fact], []));
+    expect(files.find((f) => f.path.endsWith('facts/f1.md'))!.content).not.toContain('Infinity');
+    expect(droppedNonFinite[0].keys).toContain('pairs[0][0]');
+  });
+
+  it('valid_to never serializes — a non-finite valid_to cannot reach the writer (r6 T4-M1 rejected with citation)', () => {
+    // The engine field lives in the DTO (types.ts valid_to) but no builder
+    // emits it: wireProjectionV3 projects only status keys. A HOST okf_extra
+    // key named valid_to is filtered out by okfExtraEmission before the
+    // strip ever runs — probed live 2026-12-06 (exported file carries no
+    // valid_to at all, receipt empty). The proposed sign-aware fallback was
+    // dead code twice over.
+    const fact = { ...baseFact, okf_extra: { valid_to: -Infinity } } as unknown as WikiFact;
+    const { files, droppedNonFinite } = formatOkfBundle(dumpOf([fact], []));
+    const content = files.find((f) => f.path.endsWith('facts/f1.md'))!.content;
+    expect(droppedNonFinite).toEqual([]);
+    expect(content).not.toContain('valid_to');
+    expect(content).not.toContain('Infinity');
+  });
+
+  it('copy-on-write: a CLEANED nested container leaves the caller dump untouched (r4 M1, r6 m4)', () => {
+    // The r3 in-place walk failed exactly here: meta is the caller's object
+    // and n is non-finite — the assertion below can only pass copy-on-write.
+    const fact = { ...baseFact, okf_extra: { meta: { n: Infinity } } } as unknown as WikiFact;
     const dump = dumpOf([fact], []);
-    formatOkfBundle(dump);
-    expect((dump.entities.demo.facts[0] as any).okf_extra.keep).toBe(extras);
+    const first = formatOkfBundle(dump);
+    expect(first.droppedNonFinite[0].keys).toEqual(['meta.n']);
+    expect((dump.entities.demo.facts[0] as any).okf_extra.meta.n).toBe(Infinity);
+    const second = formatOkfBundle(dump);
+    expect(second.droppedNonFinite).toEqual(first.droppedNonFinite);
   });
 
   it('parseOkfBundle clamps foreign non-finite numerics on mapped fields (T3 M1 fix at import)', () => {

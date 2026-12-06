@@ -570,11 +570,14 @@ function exportSanitizedVerified(
  * diagnostic stream alone is NOT unconditional, review r3 M1), and keep the
  * row.
  *
- * Depth accounting mirrors the writer (review r5 T4-M1): an array under a
- * mapping and a mapping inside a sequence are the BASE shape and consume no
- * budget; only array->array hops consume one — so every shape
- * serializeFrontmatter can emit gets stripped instead of aborting the
- * export.
+ * Depth accounting mirrors the writer's budget (review r6 T4-m2/T3 nit1:
+ * the r5 free-array-hop let alternating chains recurse without bound): a
+ * mapping->array step consumes one below the root (free AT the root, where
+ * serializeFrontmatter calls serializeFlowSequenceValue at depth 0);
+ * array->mapping and array->record steps are the base shape and consume
+ * nothing; record->record and array->array consume one. The deepest legal
+ * writer shape sits at depth 1, so the depth < 2 bound covers it exactly
+ * and the walk always terminates.
  *
  * Fallback policy: absence must never INVERT meaning. The row's OWN
  * `deleted_at` falls back to epoch 0 (an absent tombstone re-imports as
@@ -585,6 +588,14 @@ function exportSanitizedVerified(
  * (review r5 M2). The input is never mutated: COPY-ON-WRITE (review r4 M1).
  */
 const NONFINITE_FALLBACK: Record<string, number> = { deleted_at: 0 };
+// T4-r6-M1 proposed a sign-aware valid_to fallback — REJECTED with
+// citation: valid_to is engine-side only. The DTO carries it (types.ts
+// valid_to?: number | null) but NO frontmatter builder ever emits it —
+// wireProjectionV3 projects only `status` / `x-llm-wiki-lifecycle` keys —
+// so a non-finite valid_to can never reach serializeValue and the fallback
+// would be dead code. The downgrade->omit policy covers the only reachable
+// carrier (a host okf_extra key that happens to be named valid_to:
+// foreign data, omitted).
 // Own-property check ONLY (review r4 M2): a plain-object lookup for a key
 // like `constructor` returns the inherited function, which would be assigned
 // into the frontmatter and abort the export in serializeValue.
@@ -597,15 +608,21 @@ const hasNonFiniteFallback = (key: string): boolean =>
  * derived_events) — mutating them would silently edit the caller's data and
  * make a second export return an empty receipt. Every container is cloned on
  * FIRST change instead; untouched subtrees stay shared (zero copies on the
- * clean path). Depth covers every container shape serializeFrontmatter can
- * emit without an explicit depth throw (the walk may go two container levels
- * beyond the root; deeper shapes throw in the writer regardless).
+ * clean path). The walk's depth budget mirrors the writer's (see the block
+ * above NONFINITE_FALLBACK): the deepest legal writer shape sits at depth 1,
+ * so every shape serializeFrontmatter can emit gets stripped instead of
+ * aborting the export.
  * Array indices in `keys` are the item's ORIGINAL position; within one array
  * they are listed in descending order (the splice walk is backwards).
  */
 function stripNonFiniteNumerics(fm: OkfFrontmatter): { fm: OkfFrontmatter; keys: string[] } {
   const keys: string[] = [];
-  const walkRecord = (obj: Record<string, unknown>, prefix: string, depth: number): Record<string, unknown> => {
+  const walkRecord = (
+    obj: Record<string, unknown>,
+    prefix: string,
+    depth: number,
+    isRoot = false,
+  ): Record<string, unknown> => {
     let out: Record<string, unknown> = obj;
     let changed = false;
     const ensure = (): void => {
@@ -624,15 +641,24 @@ function stripNonFiniteNumerics(fm: OkfFrontmatter): { fm: OkfFrontmatter; keys:
         ensure();
         // Root-only (review r5 M2): the tombstone rationale is the row's own
         // column; a NESTED deleted_at is foreign data — omitted, not fabricated.
-        if (prefix === '' && hasNonFiniteFallback(key)) out[key] = NONFINITE_FALLBACK[key];
+        // An empty-string key must not read as root (review r6 T4-m1):
+        // isRoot is an explicit flag, never inferred from the prefix.
+        if (isRoot && hasNonFiniteFallback(key)) out[key] = NONFINITE_FALLBACK[key];
         else delete out[key];
         keys.push(path);
-      } else if (depth < 4 && Array.isArray(value)) {
-        // An array under a mapping is the BASE shape (serializeFlowSequence
-        // Value at the same depth) — no budget consumed (review r5 T4-M1).
-        const nestedArr = walkArray(value, path, depth);
+      } else if (depth < 2 && Array.isArray(value)) {
+        // Depth mirrors the WRITER's budget (review r6 T4-m2/T3 nit1: the r5
+        // free-array-hop let alternating chains recurse unbounded): a
+        // mapping->array step consumes one below the root and is free at the
+        // root (serializeFrontmatter calls serializeFlowSequenceValue at
+        // depth 0); an array->mapping step is the base shape and consumes
+        // nothing; record->record and array->array consume one. The deepest
+        // legal writer shape sits at depth 1, so `depth < 2` covers it
+        // exactly and the walk always terminates.
+        const childDepth = isRoot ? depth : depth + 1;
+        const nestedArr = walkArray(value, path, childDepth);
         if (nestedArr !== value) setKey(key, nestedArr);
-      } else if (depth < 4 && value !== null && typeof value === 'object') {
+      } else if (depth < 2 && value !== null && typeof value === 'object') {
         const nestedObj = walkRecord(value as Record<string, unknown>, path, depth + 1);
         if (nestedObj !== value) setKey(key, nestedObj);
       }
@@ -654,9 +680,10 @@ function stripNonFiniteNumerics(fm: OkfFrontmatter): { fm: OkfFrontmatter; keys:
         ensure();
         arr.splice(i, 1);
         keys.push(`${prefix}[${i}]`);
-      } else if (depth < 4 && item !== null && typeof item === 'object') {
+      } else if (depth < 2 && item !== null && typeof item === 'object') {
         // A mapping item inside a sequence is the base shape — no budget
-        // consumed; a NESTED array does consume one (review r5 T4-M1).
+        // consumed; a NESTED array consumes one (writer: serializeFlow-
+        // SequenceValue throws past one level of nested arrays).
         const nested = Array.isArray(item)
           ? walkArray(item, `${prefix}[${i}]`, depth + 1)
           : walkRecord(item as Record<string, unknown>, `${prefix}[${i}]`, depth);
@@ -668,7 +695,7 @@ function stripNonFiniteNumerics(fm: OkfFrontmatter): { fm: OkfFrontmatter; keys:
     }
     return arr;
   };
-  const out = walkRecord(fm as Record<string, unknown>, '', 0);
+  const out = walkRecord(fm as Record<string, unknown>, '', 0, true);
   return { fm: out as OkfFrontmatter, keys };
 }
 
