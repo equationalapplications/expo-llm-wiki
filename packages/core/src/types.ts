@@ -1107,6 +1107,7 @@ export type WikiDiagnosticCode =
   | 'derived_events_invalid'
   | 'okf_extra_invalid'
   | 'okf_verified_corrupt_dropped'
+  | 'okf_nonfinite_row_field_omitted'
   | 'okf_bundle_metadata_invalid'
   | 'source_store_source_too_large'
   | 'source_store_budget_exceeded'

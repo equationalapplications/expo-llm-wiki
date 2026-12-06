@@ -558,6 +558,28 @@ function exportSanitizedVerified(
  * amendment); hosts that also want the hydrated diagnostic stream pass
  * `options.onDiagnostic`.
  */
+
+/**
+ * #521 review r2 (T3 M1 / T4 B1, convergent): a non-finite number in a row
+ * field (a foreign `priority: 1e999` persisted as REAL — better-sqlite3
+ * stores ±Infinity, only NaN binds as NULL — or a legacy TEXT priority
+ * mapped through `Number(row.priority)`) used to abort the WHOLE export:
+ * serializeValue throws and nothing on the concept path catches. The #519
+ * ruling is export-continues: strip the offending keys and count them; the
+ * caller emits one diagnostic per row. Clean frontmatter is returned
+ * UNTOUCHED (same object, zero allocations on the hot path).
+ */
+function stripNonFiniteNumerics(fm: OkfFrontmatter): { fm: OkfFrontmatter; dropped: number } {
+  let dropped = 0;
+  for (const [key, value] of Object.entries(fm)) {
+    if (typeof value === 'number' && !Number.isFinite(value)) {
+      delete fm[key];
+      dropped++;
+    }
+  }
+  return { fm, dropped };
+}
+
 export function formatOkfBundle(
   dump: MemoryDump,
   options?: FormatOkfBundleOptions,
@@ -646,10 +668,28 @@ export function formatOkfBundle(
       const factPath = `entities/${dir}/facts/${factIdToFilename.get(f.id)!}.md`;
       const factBody = appendRelatedSection(f.body, relatedLinksFor(factPath, f.id));
       let content: string;
+      // One okfExtraEmission per row (it carries the rawBlocks handback).
+      const emission = okfExtraEmission(f.okf_extra, FACT_MAPPED);
+      const factFmBuilt = isV3
+        ? factFrontmatterV3(f, emission, wireProjectionV3(f, dump.generatedAt, idToConceptPath))
+        : factFm(f);
+      const factStripped = stripNonFiniteNumerics(factFmBuilt);
+      if (factStripped.dropped > 0) {
+        // #519 ruling: export-continues, omission + unconditional diagnostic.
+        emitDiagnostic(
+          diagnosticTarget,
+          {
+            code: 'okf_nonfinite_row_field_omitted',
+            operation: 'exportDump',
+            trigger: 'call',
+            entityId,
+            detail: { factId: f.id, count: factStripped.dropped },
+          },
+        );
+      }
       if (isV3) {
-        const emission = okfExtraEmission(f.okf_extra, FACT_MAPPED);
         content = buildConceptDocument(
-          factFrontmatterV3(f, emission, wireProjectionV3(f, dump.generatedAt, idToConceptPath)),
+          factStripped.fm,
           factBody,
           // §A7/§B8: the stored raw lines go out verbatim, after the builder's
           // keys; the option is omitted so an extras-free row keeps the exact
@@ -657,7 +697,7 @@ export function formatOkfBundle(
           emission.rawBlocks.length > 0 ? { rawBlocks: emission.rawBlocks } : undefined,
         );
       } else {
-        content = buildConceptDocument(factFm(f), factBody);
+        content = buildConceptDocument(factStripped.fm, factBody);
       }
       files.push({ path: factPath, content });
     }
@@ -670,15 +710,29 @@ export function formatOkfBundle(
       const taskPath = `entities/${dir}/tasks/${sanitizeConceptId(t.id)}.md`;
       const taskBody = appendRelatedSection('', relatedLinksFor(taskPath, t.id));
       let content: string;
+      const taskEmission = okfExtraEmission(t.okf_extra, TASK_MAPPED);
+      const taskFmBuilt = isV3 ? taskFrontmatterV3(t, taskEmission) : taskFm(t);
+      const taskStripped = stripNonFiniteNumerics(taskFmBuilt);
+      if (taskStripped.dropped > 0) {
+        emitDiagnostic(
+          diagnosticTarget,
+          {
+            code: 'okf_nonfinite_row_field_omitted',
+            operation: 'exportDump',
+            trigger: 'call',
+            entityId,
+            detail: { taskId: t.id, count: taskStripped.dropped },
+          },
+        );
+      }
       if (isV3) {
-        const emission = okfExtraEmission(t.okf_extra, TASK_MAPPED);
         content = buildConceptDocument(
-          taskFrontmatterV3(t, emission),
+          taskStripped.fm,
           taskBody,
-          emission.rawBlocks.length > 0 ? { rawBlocks: emission.rawBlocks } : undefined,
+          taskEmission.rawBlocks.length > 0 ? { rawBlocks: taskEmission.rawBlocks } : undefined,
         );
       } else {
-        content = buildConceptDocument(taskFm(t), taskBody);
+        content = buildConceptDocument(taskStripped.fm, taskBody);
       }
       files.push({ path: taskPath, content });
     }

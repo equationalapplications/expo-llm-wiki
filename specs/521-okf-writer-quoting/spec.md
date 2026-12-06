@@ -61,7 +61,7 @@ and does not parse OKF frontmatter, so the conclusion holds — only
 (full `gh repo list equationalapplications`, sweep 2026-12-06). One writer fix
 covers every consumer.
 
-## Proposed change (writer-only)
+## Proposed change
 
 1. Extend `needsQuoting` with control characters (remaining C0, DEL, the
    full C1 range, U+2028/2029, U+FFFE/FFFF) so every scalar carrying them is
@@ -73,7 +73,10 @@ covers every consumer.
 3. Extend `needsQuoting` to quote any value the parser's node-start scan
    would reject as an anchor/alias (`Notes - *draft*`, `Sales, &Marketing`) —
    the writer reuses `hasNodeStartAnchorOrAlias` verbatim (review fold r1 M1,
-   convergent both tiers).
+   convergent both tiers). Scope note: the writer scans the raw value while
+   the parser scans the emitted value tail — identical strings for plain
+   scalars, and flow-quoted values quote anyway via item 4; if
+   `needsFlowQuoting` ever narrows, this equivalence must be re-checked.
 4. Extend `needsFlowQuoting` with `'`, `"`, and `\`.
 5. Add a flow-aware key serializer: quote a flow-mapping key when it holds any
    of `, { } [ ] ' " \`, or when the existing rules already quote it
@@ -90,21 +93,35 @@ covers every consumer.
    parses exactly as before this PR (review fold r1 B1, T4-only: a parser
    regression the r1 writer diff had introduced).
 
-Parser change: ONE guard only — the §A3f exactness check (item 7) bypasses
-`serializeValue` for non-finite scalars so the parse path can never hit the
-writer's throw. No parser acceptance change.
+Parser behavior changes (both narrow, both pinned):
+- §A3f exactness (item 7): non-finite scalars take the raw handback. Before
+  this PR the same line ALSO took the raw handback (via the exactness
+  mismatch); the r1 diff briefly turned it into a throw — r2 restores
+  main parity.
+- C1/noncharacter widening (item 1): a foreign plain scalar holding a raw
+  C1 byte is now "inexact" and takes the raw handback instead of parsing to
+  a value (review r2, T4 m2) — pinned by the matrix.
 
-Blast radius of the throw (accepted, recorded per review r1 m2/M2): one
-non-finite numeric row field in a hand-built dump now aborts
-`formatOkfBundle` with the keyed error instead of emitting a lossy literal.
-Stored data cannot produce this — SQLite stores non-finite as NULL and JSON
-cannot carry NaN — so the exposure is library callers passing in-memory
-objects. Explicit failure is this PR's contract; the export-continues ruling
-(#519) covers corrupt STORED data, which cannot be non-finite.
+Consumer guard (review r2, T3 M1 / T4 B1, convergent — verified live):
+the throw CAN reach stored data. better-sqlite3 binds ±Infinity as REAL
+(only NaN becomes NULL — probed empirically 2026-12-06), a foreign
+`priority: 1e999` parses to Infinity, and a legacy TEXT priority maps to
+NaN through `Number(row.priority)`. So `formatOkfBundle` now strips
+non-finite numerics from row frontmatter (omit the key, one
+`okf_nonfinite_row_field_omitted` diagnostic per row) — the #519
+export-continues ruling — and `parseOkfBundle` clamps `priority` and
+`access_count` to 0 when non-finite (same guard style as the existing
+`optionalEpoch` finite check). In-memory non-finite values nested inside
+flow collections still parse to Infinity without a raw handback (main
+parity; no exactness check exists there) — a hand-built dump with such a
+value now hits the export strip instead of a lossy literal.
 
 Emissions for hazard-free shapes stay byte-identical to today (the quoting
-helpers fire only on the new hazard set; `/` keys are deliberately exempt,
-item 5).
+helpers fire only on the new hazard sets; `/` keys are deliberately exempt,
+item 5). The top-level `serializeKey` SOURCE is unchanged; its OUTPUT can
+change for keys holding the new hazard characters (control chars, C1,
+node-start `&`/`*`) — those keys did not round-trip before, so quoting them
+is the fix, not a regression (review r2 m2/m4).
 
 ## Round-trip contract (test plan, RED-first)
 

@@ -94,7 +94,7 @@ function serializeValue(value: unknown, keyHint?: string): string {
     return String(value);
   }
   if (typeof value === 'string') return serializeScalarString(value);
-  if (Array.isArray(value)) return serializeFlowSequenceValue(value);
+  if (Array.isArray(value)) return serializeFlowSequenceValue(value, 0, keyHint);
   if (typeof value === 'object') return serializeFlowMappingValue(value as Record<string, OkfFrontmatterValue>);
   throw new Error(`Unsupported frontmatter value type: ${typeof value}`);
 }
@@ -149,7 +149,7 @@ function serializeFlowMappingValue(obj: Record<string, OkfFrontmatterValue>, dep
     else if (v === null || typeof v === 'boolean' || typeof v === 'number') rendered = serializeValue(v, k);
     else if (Array.isArray(v)) {
       if (depth >= 1) throw new Error(`serializeFlowMappingValue: nesting deeper than one level is not supported (key "${k}")`);
-      rendered = serializeFlowSequenceValue(v, depth + 1);
+      rendered = serializeFlowSequenceValue(v, depth + 1, k);
     } else if (typeof v === 'object') {
       if (depth >= 1) throw new Error(`serializeFlowMappingValue: nesting deeper than one level is not supported (key "${k}")`);
       rendered = serializeFlowMappingValue(v as Record<string, OkfFrontmatterValue>, depth + 1);
@@ -168,18 +168,20 @@ function serializeFlowMappingValue(obj: Record<string, OkfFrontmatterValue>, dep
  *  `parameters` field in v0.2 §10 is a sequence of values, not a sequence
  *  of mappings, and recursing with the same depth would let a hostile
  *  `[[[[...]]]]` exhaust the JS stack. */
-function serializeFlowSequenceValue(arr: unknown[], depth = 0): string {
+function serializeFlowSequenceValue(arr: unknown[], depth = 0, keyHint?: string): string {
   if (arr.length === 0) return '[]';
   const parts = arr.map((item) => {
     if (typeof item === 'string') return serializeFlowScalarString(item);
-    if (item === null || typeof item === 'boolean' || typeof item === 'number') return serializeValue(item);
+    // A bare non-finite number item has no key of its own — the hint names
+    // the key the sequence sits under (review r2 m1/m3).
+    if (item === null || typeof item === 'boolean' || typeof item === 'number') return serializeValue(item, keyHint);
     if (item !== null && typeof item === 'object' && !Array.isArray(item)) {
       // Sequence item that is itself a mapping: same depth (base shape, not nesting).
       return serializeFlowMappingValue(item as Record<string, OkfFrontmatterValue>, depth);
     }
     if (Array.isArray(item)) {
       if (depth >= 1) throw new Error(`serializeFlowSequenceValue: nested array deeper than one level is not supported`);
-      return serializeFlowSequenceValue(item, depth + 1);
+      return serializeFlowSequenceValue(item, depth + 1, keyHint);
     }
     throw new Error('serializeFlowSequenceValue: unsupported item type');
   });
@@ -211,7 +213,7 @@ export function serializeFrontmatter(fm: OkfFrontmatter, options?: SerializeFron
         // items — the §A3 parser reads that form now, but the serializer
         // still emits the one-line flow form (T26 note; the old
         // "cannot round-trip" sentence is obsolete).
-        lines.push(`${serializeKey(key)}: ${serializeFlowSequenceValue(value as unknown[])}`);
+        lines.push(`${serializeKey(key)}: ${serializeFlowSequenceValue(value as unknown[], 0, key)}`);
       } else {
         // Plain scalar array: existing v0.1 block-sequence form, unchanged.
         lines.push(`${serializeKey(key)}:`);

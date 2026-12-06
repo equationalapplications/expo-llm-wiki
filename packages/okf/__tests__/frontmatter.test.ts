@@ -821,6 +821,9 @@ describe('#521 writer/parser round-trip matrix', () => {
     // Full C1 range + noncharacters (review T3-r1 m3 / T4-r1 m6)
     ['C1 control (U+0082)', 'a\u0082b'],
     ['noncharacter (U+FFFE)', 'a\ufffeb'],
+    ['noncharacter (U+FFFF)', 'a\uffffb'],
+    ['C1 boundary (U+0080)', 'a\u0080b'],
+    ['C1 boundary (U+009F)', 'a\u009fb'],
   ];
 
   function expectRoundTrip(fm: Record<string, unknown>, label?: string): void {
@@ -864,14 +867,14 @@ describe('#521 writer/parser round-trip matrix', () => {
   });
 
   it('round-trips every hazard character as a flow mapping KEY', () => {
-    const keys = [',', 'a,b', '{', '}', '[', ']', '#', ':', '"', "'", '\\', 'a b', '2026-01-01T00:00:00.000Z', 'null', 'true', '5', 'a\x01b', 'a\nb', 'a '];
+    const keys = [',', 'a,b', '{', '}', '[', ']', '#', ':', '"', "'", '\\', 'a b', '2026-01-01T00:00:00.000Z', 'null', 'true', '5', 'a\x01b', 'a\nb', 'a ', 'a\u0082b', 'x, *y'];
     for (const k of keys) {
       expectRoundTrip({ type: 'fact', meta: { [k]: 1, plain: 'x' } });
     }
   });
 
   it('round-trips every hazard character as a TOP-LEVEL key', () => {
-    const keys = ['a,b', 'a{b', 'a}b', 'a[b', 'a]b', 'a:b', 'a"b', "a'b", 'a\\b', 'a b', '2026-01-01T00:00:00.000Z', 'null', 'true', '5', 'a\x01b', 'a\nb'];
+    const keys = ['a,b', 'a{b', 'a}b', 'a[b', 'a]b', 'a:b', 'a"b', "a'b", 'a\\b', 'a b', '2026-01-01T00:00:00.000Z', 'null', 'true', '5', 'a\x01b', 'a\nb', 'a\u0082b', 'x, *y'];
     for (const k of keys) {
       expectRoundTrip({ type: 'fact', [k]: 1 });
     }
