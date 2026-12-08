@@ -158,7 +158,7 @@ overrides:
   # proto-key cache bypass) is patched ONLY in 11.0.10, published
   # 2026-11-30 19:39Z — clears the 14-day gate 2026-12-14, inside the
   # 2026-12-16 bump PR window; floor raise 11.0.8 → 11.0.10 rides that
-  # PR (scope recorded in .github/workflows/test.yml). Low severity —
+  # PR (durable scope record on issue #278). Low severity —
   # invisible to the CI gate (`pnpm audit --audit-level=high`).
   # glob / minimatch wave 2 (2026-12-03): the 2026-11-16 forced majors are
   # themselves now vulnerable — glob 14.0.2 sits in GHSA-qxr8-q827-836c
@@ -207,10 +207,10 @@ overrides:
   # 3.7, advisory DB 2026-12-01): RSA multi-prime private keys are read
   # as two-prime keys and signatures leak a factor of the modulus.
   # Patched ONLY in 1.4.4, published 2026-11-23 05:37Z — cleared the
-  # 14-day gate 2026-12-07 05:37Z (15.0 days), the first mature fix of
-  # the 2026-12-08 wave (tar 8.0.x clears 2026-12-12 and minimatch
-  # 11.0.10 2026-12-14; both ride the 2026-12-16 bump PR — scope
-  # recorded in the full-deps audit step in .github/workflows/test.yml).
+  # 14-day gate 2026-12-07 05:37Z (15.0 days at bump time), the first
+  # mature fix of the 2026-12-08 wave (tar 8.0.x clears 2026-12-12 and
+  # minimatch 11.0.10 2026-12-14; both ride the 2026-12-16 bump PR —
+  # durable scope record on issue #278).
   # Parents unchanged: @expo/cli@58.1.21 and
   # @expo/code-signing-certificates@0.0.7 both declare ^1.4.0, so 1.4.4
   # resolves in-range. Reach unchanged: @expo/cli dev tooling, never
