@@ -147,7 +147,8 @@ overrides:
   # NOT retirable). All other in-scope parents now admit 11.0.10:
   # @eslint/config-array@0.23.6 `^11.0.5` (the 2026-11-18 blocker
   # cleared), eslint@10.15.0 `^11.0.5`, @typescript-eslint/
-  # typescript-estree@8.73.0 `^11.0.1`; the locked @expo/cli@58.1.21 /
+  # typescript-estree@8.73.0 `^11.0.1`, and glob@14.0.6 (itself
+  # override-forced from workbox-build) `^11.0.5`; the locked @expo/cli@58.1.21 /
   # @expo/config@58.0.12 / @expo/config-plugins@58.0.13 /
   # @expo/metro-config@58.0.23 declare no direct minimatch. Retire this
   # line the day @expo/fingerprint declares ^11.
@@ -207,8 +208,8 @@ overrides:
   # 3.7, advisory DB 2026-12-01): RSA multi-prime private keys are read
   # as two-prime keys and signatures leak a factor of the modulus.
   # Patched ONLY in 1.4.4, published 2026-11-23 05:37Z — cleared the
-  # 14-day gate 2026-12-07 05:37Z (15.0 days at bump time), the first
-  # mature fix of the 2026-12-08 wave (tar 8.0.x clears 2026-12-12 and
+  # 14-day gate 2026-12-07 05:37Z (≈15.3 days at bump time), the first
+  # mature fix of the 2026-12-08 wave (tar ^8.0.2 clears 2026-12-12 and
   # minimatch 11.0.10 2026-12-14; both ride the 2026-12-16 bump PR —
   # durable scope record on issue #278).
   # Parents unchanged: @expo/cli@58.1.21 and

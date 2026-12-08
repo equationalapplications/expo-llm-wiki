@@ -201,10 +201,12 @@ jobs:
           # steer (2026-11-25): "Fewer PRs. Fewer issues. Fix the finding
           # in the PR that is open." — disclosed in the #512 body.
           # 2026-12-08 (#278 cooldown pass 3): +GHSA-343g-5v7x-x325 and
-          # +GHSA-5qxq-cgm8-6j7r — two more tar HIGHs entered the advisory
-          # DB 2026-12-07 15:34Z (reddening main again the next day).
-          # Same tar@7.5.22 onnxruntime-node reach, same 8.0.x fix burst;
-          # ride the identical 2026-12-16 bump PR and demolition deadline.
+          # +GHSA-5qxq-cgm8-6j7r (both patched >=8.0.0 per the advisory
+          # DB, so the planned ^8.0.2 floor covers them and clears the
+          # 14-day gate 2026-12-12 — no waiver needed before the
+          # demolition deadline) — two more tar HIGHs entered the
+          # advisory DB 2026-12-07 15:34Z (reddening main again the next
+          # day). Same tar@7.5.22 onnxruntime-node reach.
           # Folded per the same standing steer — disclosed in the #532
           # body (this PR).
           # 2026-12-16 bump PR scope record (owner-approved mature-only
