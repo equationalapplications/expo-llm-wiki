@@ -1,3 +1,14 @@
+## [9.23.1](https://github.com/equationalapplications/expo-llm-wiki/compare/v9.23.0...v9.23.1) (2026-12-08)
+
+### Bug Fixes
+
+* **deps:** bump node-forge floor to 1.4.4 (GHSA-w73w-hhm4-q25p) + fold 2 new tar HIGHs into the audit bridge ([bc6822c](https://github.com/equationalapplications/expo-llm-wiki/commit/bc6822cb8f4ae25a4f09fa67e44b2339d70f8601)), references [#278](https://github.com/equationalapplications/expo-llm-wiki/issues/278)
+
+### Miscellaneous Chores
+
+* **review:** fold 3 T3-Opus minors (comment precision) ([f0400d5](https://github.com/equationalapplications/expo-llm-wiki/commit/f0400d531b92abfa51da79e28b02c784012e3455)), references [#512](https://github.com/equationalapplications/expo-llm-wiki/issues/512) [#532](https://github.com/equationalapplications/expo-llm-wiki/issues/532) [#278](https://github.com/equationalapplications/expo-llm-wiki/issues/278) [#278](https://github.com/equationalapplications/expo-llm-wiki/issues/278)
+* **review:** fold 4 T4-Fable minors (comment precision + patched-version record) ([cef1107](https://github.com/equationalapplications/expo-llm-wiki/commit/cef1107b0a3aecd970a020842b54d3d58c5e7e22))
+
 ## [9.23.0](https://github.com/equationalapplications/expo-llm-wiki/compare/v9.22.2...v9.23.0) (2026-12-06)
 
 ### Features
