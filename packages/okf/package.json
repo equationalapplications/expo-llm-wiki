@@ -1,6 +1,6 @@
 {
   "name": "@equationalapplications/core-okf",
-  "version": "9.23.0",
+  "version": "9.23.1",
   "description": "Zero-dependency Open Knowledge Format (OKF) v0.1–v0.3 primitives: frontmatter serialization (with flow mappings / sequences and raw-line re-emission), concept documents, index.md and log.md builders, trust-tier and staleness helpers.",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
