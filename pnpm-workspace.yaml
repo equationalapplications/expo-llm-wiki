@@ -290,11 +290,16 @@ overrides:
   # fully subsumed by the >=7.0.0 <7.30.1 → 7.30.1 override above.)
   uuid@<11.1.1: 11.1.1
   # Dependabot #151/#152/#153 (MEDIUM, GHSA-587h-7wmj-h5pm): vite <8.1.6 /
-  # 8.3.0-8.3.2. 8.1.6 published 2026-10-06 04:51 UTC, clears the 14-day age
-  # gate 2026-10-20 04:51 UTC (14.92 days); 8.3.3 (scopelab devDep) published
-  # 2026-10-06 04:10 UTC, clears 2026-10-20 04:10 UTC. Dev-only: vite never
-  # ships to production bundles here.
-  vite@>=8.0.0 <8.1.6: 8.1.6
+  # 8.3.0-8.3.2, superseded by Dependabot #233 (CRITICAL, GHSA-p4f5-76q4-ffq7):
+  # vite network-exposed dev server RCE; 8.x lines >=8.0.0 <8.1.7,
+  # >=8.2.0 <8.2.5, >=8.3.0 <8.3.7. This override now carries the #233 fix for
+  # the 8.0/8.1 line: 8.1.7 published 2026-11-09 11:02 UTC (37d at adoption,
+  # gate-clear). The 8.3 line is covered by the direct devDep pins
+  # (apps/scopelab + apps/wiki-demo @ 8.3.8 >= 8.3.7, patched); no 8.2.x copy
+  # exists in the resolved tree. Dev-only: vite never ships to production
+  # bundles here. Drop once no importer resolves vite <8.3.7 (check the
+  # lockfile's vite@ packages entries after a clean regen).
+  vite@>=8.0.0 <8.1.7: 8.1.7
   # ws wave 2 (2026-12-03, GHSA-37g9-w4hg-h9qr HIGH DoS): the 2026-10 pins
   # (8.21.0 / 7.5.11) are themselves in the new vulnerable ranges.
   # Patched 8.23.0 / 7.5.14, both published 2026-11-12 (cleared the
