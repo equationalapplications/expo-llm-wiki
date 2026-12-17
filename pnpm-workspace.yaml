@@ -168,11 +168,39 @@ overrides:
   # compile; range >=11.0.0 <=11.0.6) plus GHSA-c859-jr93-m5j4 (MEDIUM,
   # range extends through 11.0.7). Floors raised to 14.0.6 (published
   # 2026-11-12, cleared the gate 2026-11-26) and 11.0.8 (published
-  # 2026-11-11, cleared 2026-11-25). Same dev-only reach as the original
-  # pins (never shipped; see the reach audit in the original comment
-  # below). Drop conditions unchanged, re-checked every cooldown sweep.
+  # 2026-11-11, cleared 2026-11-25). TARGET RAISED 11.0.8 → 11.0.10
+  # 2026-12-17 (alert #226, GHSA-3924-r96c-gp9w — patched ONLY in
+  # 11.0.10, so 11.0.8 itself is in the vulnerable range): 11.0.10
+  # published 2026-11-30T19:39:15Z, cleared the 14-day gate 2026-12-14.
+  # The first key holds @expo/fingerprint (declares ^10.2.6 — outside
+  # the '>=11.0.1 <11.0.10' selector below) at a patched 11.x; the
+  # second pins any parent whose declared spec natively resolves in
+  # >=11.0.1 <11.0.10. Both target EXACTLY 11.0.10 — the 11.0.13
+  # sub-gate newcomer (published <14 days) is never resolved. Remove
+  # both keys at the next cooldown sweep once all minimatch parents
+  # declare >=11.0.10 natively.
   'glob@>=9.0.0 <14.0.6': 14.0.6
-  'minimatch@>=7.0.0 <11.0.8': 11.0.8
+  'minimatch@>=7.0.0 <11.0.8': 11.0.10
+  # Alert #226 second leg (2026-12-17): catches parents whose declared
+  # spec natively resolves in >=11.0.1 <11.0.10 (e.g. ^11.0.1) and pins
+  # them to EXACTLY 11.0.10 (pub 2026-11-30T19:39:15Z, mature
+  # 2026-12-14) — never the 11.0.13 sub-gate newcomer. Removal trigger
+  # shared with the key above.
+  'minimatch@>=11.0.1 <11.0.10': 11.0.10
+  # tar alert #216 (runtime scope — the fastembed@3.0.0 → onnxruntime-
+  # node@1.21.0 postinstall parent chain): raise 7.5.22 → EXACTLY 7.5.24
+  # (published 2026-11-26T17:40:05Z, cleared the 14-day gate 2026-12-10).
+  # Selector is range-scoped to the 7.5.x window so tar 8.x-range parents
+  # are untouched — tar@8.x is FORBIDDEN (owner ruling 2026-12-07); all
+  # other tar alerts (#204-#229 minus #216) need 8.0.0/8.0.2 and STAY
+  # OPEN until that ruling is revisited (~2026-12-22 per D11). Chosen
+  # over a plain `pnpm update` regen: the update moved tar in-range but
+  # also re-resolved six unrelated packages (rollup, eta, path-scurry,
+  # lru-cache, regexpu-core, regjsparser) — the override gives a
+  # minimal two-package lockfile diff. onnxruntime-node declares
+  # ^7.0.1, so 7.5.24 is in declared range. REMOVE when onnxruntime-
+  # node (or a successor parent) pins >=7.5.24 natively.
+  'tar@>=7.5.21 <7.5.24': 7.5.24
   # See the "ws wave 2" entry at the bottom of the overrides block for the
   # active ws pins (8.23.0 / 7.5.14); the original 2026-10 pins sat here.
   # GHSA-ghv9-86vm-4v8m (CRITICAL, cross-spawn): patched 7.1.0, with
